@@ -2340,9 +2340,8 @@ export function row(
  *   alone, since each fills most of a place's 0.41 m budget;
  * - the lab island's top: the radio set with its sheet beside it, alone,
  *   since its 0.54 m fit no round table's place;
- * - the fifth round table's four places (0.43.0), turned out the same way:
- *   the flask, the can closed, the can opened and the water cup, one to a
- *   place.
+ * - the fifth round table's places 0, 1 and 3 (0.43.0), turned out the same
+ *   way: the flask, the foam can and the water cup. Place 2 is free.
  *
  * Every seed is `seedFor(seed, "curio", kind, variant)`, and the output is
  * sorted by `CURIO_ORDER`.
@@ -2453,10 +2452,9 @@ function heroHallCurios(seed: number, room: RoomSpec): Curio[] {
     one("decor-round-table-2", "report-sheets", 2, 0, 3),
     one("decor-round-table-3", "radio-set", 0, 1, 3),
     one("decor-lab-island-0", "radio-set", 1),
-    // 0.43.0: the fifth table's four places.
+    // 0.43.0: three of the fifth table's four places, place 2 is free.
     one("decor-round-table-0", "chip-flask", 0, 2, 4),
     one("decor-round-table-1", "foam-can", 0, 3, 4),
-    one("decor-round-table-2", "foam-can", 1, 0, 4),
     one("decor-round-table-3", "water-cup", 0, 1, 4),
   ].sort(CURIO_ORDER);
 }

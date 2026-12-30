@@ -1,29 +1,37 @@
 /**
- * The vault curios' shape tests: the chip in its flask, and the can, closed
- * and opened. The budget, the envelope at every turn, the winding and the
+ * The vault curios' shape tests: the chip in its flask, and the can, shut
+ * and open. The budget, the envelope at every turn, the winding and the
  * loose parts are `curioModels.test.ts`'s job.
  */
 
 import { describe, expect, it } from "vitest";
 
+import { CAN_S, CAN_TWIST_S } from "../../../world/propUse";
+import { createBuilder, type V3 } from "../../geometry";
 import { frameAt } from "../../kit";
+import { LOOK } from "../../looks";
 import {
   boxOfParts,
   cellsOf,
+  cross,
   curioPartsOf,
+  dot,
   expectBox,
   inked,
+  recordingKitAt,
   shape,
   toLocal,
   touching,
   trimmed,
   type Part,
 } from "../../modelChecks";
-import type { V3 } from "../../geometry";
+import { REST_POSE, swungPoint } from "../../parts";
+import { surfaces } from "../common";
+import { buildCurio } from ".";
 import { textRows, WIDE_M, WIDE_N } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import { GLASS_EDGE } from "./finds";
-import { CAN, FLASK, makerLines } from "./vault";
+import { CAN, canPoses, canShell, FLASK, makerLines } from "./vault";
 
 const AT = frameAt([0, 0, 0], 0);
 /** A part's points in the curio's own `[a, d, h]`. */
@@ -36,12 +44,63 @@ const span = (parts: readonly Part[], i: 0 | 1 | 2): [number, number] => {
 /** Whether two parts touch. */
 const touch = (p: Part, q: Part) => touching(shape(p.points), shape(q.points));
 
+const unit = (v: V3): V3 => {
+  const l = Math.hypot(...v);
+  return [v[0] / l, v[1] / l, v[2] / l];
+};
+
+/** What is drawn of the foam can while it is shut. */
+function shutCan(): Part[] {
+  const parts: Part[] = [];
+  const kitAt = recordingKitAt(createBuilder(), parts);
+  buildCurio(kitAt, "foam-can", 0, LOOK, false);
+  canShell(kitAt, surfaces(LOOK), AT);
+  return parts;
+}
+
+/**
+ * What an eye far off sees along `dir`: a function from a point its line of
+ * sight goes through to the part it meets first, null for none. Only faces
+ * turned to the eye count, as the renderer culls the others. A line across
+ * a triangle is found by its place in the plane square to `dir`.
+ */
+function seenAlong(parts: readonly Part[], dir: V3): (q: V3) => Part | null {
+  const right = unit(cross(dir, [0, 1, 0]));
+  const up = cross(right, dir);
+  const flat = (q: V3) => [dot(q, right), dot(q, up), dot(q, dir)] as const;
+  const faces = parts.flatMap((part) =>
+    Array.from({ length: part.points.length / 3 }, (_, i) => {
+      const [a, b, c] = part.points.slice(3 * i, 3 * i + 3) as [V3, V3, V3];
+      const [p, q, r] = [flat(a), flat(b), flat(c)];
+      const area =
+        (q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1]);
+      return { part, p, q, r, area };
+    }).filter((f) => f.area > 1e-12),
+  );
+  return (at) => {
+    const [x, y] = flat(at);
+    let best: Part | null = null;
+    let near = Infinity;
+    for (const { part, p, q, r, area } of faces) {
+      const v = (x - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (y - p[1]);
+      if (v < -1e-15) continue;
+      const w = (q[0] - p[0]) * (y - p[1]) - (x - p[0]) * (q[1] - p[1]);
+      if (w < -1e-15 || v + w > area + 1e-15) continue;
+      const far = p[2] + ((q[2] - p[2]) * v + (r[2] - p[2]) * w) / area;
+      if (far >= near) continue;
+      near = far;
+      best = part;
+    }
+    return best;
+  };
+}
+
 describe("the vault curios", () => {
-  it("stand on their host in their sizes, the opened can the taller", () => {
-    // Mutation caught: the can's two variants built to one height.
+  it("stand on their host in their sizes, the can as high as it opens", () => {
+    // Mutation caught: a can that opens past the room the generator left it.
     expectBox(boxOfParts(curioPartsOf("chip-flask")), [0.14, 0.1], [0, 0.22]);
-    expectBox(boxOfParts(curioPartsOf("foam-can", 0)), [0.07, 0.07], [0, 0.19]);
-    expectBox(boxOfParts(curioPartsOf("foam-can", 1)), [0.07, 0.07], [0, 0.26]);
+    expectBox(boxOfParts(shutCan()), [0.07, 0.07], [0, 0.19]);
+    expectBox(boxOfParts(curioPartsOf("foam-can")), [0.07, 0.07], [0, 0.26]);
   });
 });
 
@@ -224,8 +283,8 @@ function topEdge(p: Part): [number, number] {
 }
 
 describe("the foam can", () => {
-  const closed = curioPartsOf("foam-can", 0);
-  const open = curioPartsOf("foam-can", 1);
+  const closed = shutCan();
+  const open = curioPartsOf("foam-can");
 
   it("winds its stripes round it without a step, rising to the right", () => {
     // Mutation caught: stripes that fall, or a step from side to side. The
@@ -302,31 +361,152 @@ describe("the foam can", () => {
     }
   });
 
-  it("leaves both cans room for the wordmark in the budget", () => {
+  it("leaves the can room for the wordmark in the budget", () => {
     // Mutation caught: faces nobody can see built again. The word takes at
     // least 112 of the 1500 triangles a curio may have.
     for (const parts of [closed, open]) {
       const n = parts.reduce((sum, p) => sum + p.points.length / 3, 0);
-      expect(n).toBeLessThan(1500 - 130);
+      expect(n).toBeLessThan(1500 - 112);
     }
   });
 
-  it("shows nothing of its secret when closed but the seam over the foot", () => {
-    // Mutation caught: the rack left in the closed can, or no seam.
-    for (const c of [CAN.liquid, CAN.vialCap, CAN.disc, CAN.label])
+  it("shows nothing of its secret when shut but the seam over the foot", () => {
+    // Mutation caught: the rack left in the shut can, or no seam.
+    for (const c of [
+      CAN.liquid,
+      CAN.vialCap,
+      CAN.disc,
+      CAN.label,
+      CAN.base,
+      CAN.ring,
+      CAN.flute,
+    ])
       expect(inked(closed, c)).toEqual([]);
     const seam = span(inked(closed, CAN.seam), 2);
     expect(seam[1] - seam[0]).toBeLessThan(0.004);
     expect(seam[0]).toBeCloseTo(span(inked(closed, CAN.foot), 2)[1], 9);
   });
 
-  it("raises the same can by 7 cm when opened", () => {
-    // Mutation caught: an opened can that is shorter or printed otherwise.
-    const of = (parts: readonly Part[], lift: number) =>
+  it("is closed all round when shut: no hole, and nothing of its inside", () => {
+    // Mutations caught: a gap over the foot or under the rim that shows the
+    // column or the desk behind, a column that comes near the shell.
+    const column = inked(closed, CAN.column);
+    expect(column).toHaveLength(1);
+    const [colLow, colHigh] = span(column, 2);
+    expect(colLow).toBeGreaterThanOrEqual(span(inked(closed, CAN.foot), 2)[0]);
+    expect(colHigh).toBeLessThan(CAN.field[0]);
+    for (const [a, d] of column.flatMap(local))
+      expect(Math.hypot(a, d)).toBeLessThan(0.0325 - 0.01);
+    const bad: string[] = [];
+    let met = 0;
+    for (let side = 0; side < 8; side++)
+      for (const down of [0, 0.3, 0.8]) {
+        const turn = (side * Math.PI) / 4 + 0.07;
+        const [c, s] = [Math.cos(down), Math.sin(down)];
+        const seen = seenAlong(closed, [
+          -Math.sin(turn) * c,
+          -s,
+          -Math.cos(turn) * c,
+        ]);
+        for (let h = 0.001; h < 0.152; h += 0.0013)
+          for (const w of [-0.028, -0.014, 0, 0.014, 0.028]) {
+            // Through the can's axis, `h` up it, and `w` beside it.
+            const part = seen([w * Math.cos(turn), h, -w * Math.sin(turn)]);
+            // Looking down, the lowest lines pass over the foot's near edge.
+            if (part === null && h > 0.036 * Math.tan(down) + 0.001)
+              bad.push(
+                `hole: side ${String(side)}, ${String(down)}, ${String(h)}, ${String(w)}`,
+              );
+            if (part?.tint?.join() === CAN.column.join())
+              bad.push(
+                `column: side ${String(side)}, ${String(down)}, ${String(h)}, ${String(w)}`,
+              );
+            if (part !== null) met++;
+          }
+      }
+    expect(bad).toEqual([]);
+    expect(met).toBeGreaterThan(10_000);
+  });
+
+  it("turns the same can by two of its sides and raises it by 7 cm to open it", () => {
+    // Mutation caught: an open can that is shorter or printed otherwise.
+    const of = (parts: readonly Part[], turn: number, lift: number) =>
       bandsOf(parts).map((p) =>
-        local(p).map(([a, d, h]) => [a, d, h - lift].map((x) => x.toFixed(6))),
+        p.points.map(([x, y, z]) => {
+          const q = swungPoint([x, y, z], [0, 0, 0], turn);
+          return [q[0], q[1] + lift, q[2]].map((v) => Math.round(v * 1e6) + 0);
+        }),
       );
-    expect(of(open, 0.07)).toEqual(of(closed, 0));
+    expect(of(closed, Math.PI / 4, 0.07)).toEqual(of(open, 0, 0));
+  });
+
+  it("turns before it rises, softly, and shows its inside only off the foot", () => {
+    // Mutations caught: the turn and the rise at once, a jump at an end, or
+    // an inside that is there while the shell is still in its seat.
+    const share = CAN_TWIST_S / CAN_S;
+    expect(canPoses(0)).toEqual({ shell: REST_POSE, inside: null });
+    for (let i = 0; i <= 20; i++) {
+      const { shell, inside } = canPoses((share * i) / 20);
+      expect(shell.offset[1]).toBe(0);
+      expect(inside).toBeNull();
+    }
+    expect(canPoses(share).shell.yaw).toBeCloseTo(Math.PI / 4, 9);
+    const high = (at: number) => canPoses(at).shell.offset[1];
+    for (let at = share + 0.01; at < 1; at += 0.01) {
+      expect(high(at)).toBeGreaterThan(high(at - 0.01));
+      expect(canPoses(at).inside).toEqual(REST_POSE);
+    }
+    expect(high(1)).toBeCloseTo(0.07, 9);
+    // Slow at both ends of the rise against its middle.
+    const middle = (1 + share) / 2;
+    const pace = (at: number) => high(at + 0.01) - high(at - 0.01);
+    expect(pace(share + 0.02)).toBeLessThan(pace(middle) / 2);
+    expect(pace(0.98)).toBeLessThan(pace(middle) / 2);
+  });
+
+  it("shows no jump as the inside comes in: the shell still hides all of it", () => {
+    // Mutation caught: a seal that stands out into the seam, so the line over
+    // the foot turns red from one frame to the next.
+    const inside = open.filter(
+      (p) =>
+        ![CAN.foot, CAN.seam, CAN.column].some(
+          (c) => c.join() === p.tint?.join(),
+        ),
+    );
+    const rack = inside.filter((p) => span([p], 2)[1] < 0.0845 - 1e-6);
+    expect(rack.length).toBeGreaterThan(20);
+    for (let side = 0; side < 16; side++) {
+      const turn = (side * Math.PI) / 8 + 0.07;
+      const [c, s] = [Math.cos(0.5), Math.sin(0.5)];
+      const seen = seenAlong(
+        [...closed, ...rack],
+        [-Math.sin(turn) * c, -s, -Math.cos(turn) * c],
+      );
+      for (let h = 0.001; h < 0.06; h += 0.0007)
+        for (const w of [-0.03, -0.02, -0.01, 0, 0.01, 0.02, 0.03]) {
+          const part = seen([w * Math.cos(turn), h, -w * Math.sin(turn)]);
+          expect(part !== null && rack.includes(part)).toBe(false);
+        }
+    }
+  });
+
+  it("slides its shell over the base without the two meeting", () => {
+    // Mutation caught: the base as wide as the wall, whose faces then flicker
+    // through each other while the can rises.
+    const wall = Math.min(
+      ...bandsOf(closed)
+        .flatMap(local)
+        .map(([a, d]) => Math.hypot(a, d)),
+    );
+    const parts = [
+      CAN.ring,
+      CAN.base,
+      CAN.flute,
+      CAN.liquid,
+      CAN.vialCap,
+    ].flatMap((c) => inked(open, c));
+    for (const [a, d] of parts.flatMap(local))
+      expect(Math.hypot(a, d)).toBeLessThan(wall - 0.0005);
   });
 
   it("stands ten vials in a ring between the foot and the can, each held at both ends", () => {

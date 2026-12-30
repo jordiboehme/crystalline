@@ -4,8 +4,8 @@
  * which is ridden, the flying cloud, which is sent off (`flight.ts`), the
  * big gun, which fires (`render/flash.ts`), the field pack and the computer
  * tower, which start up, and the small things on a desk or a bench: a lit
- * sword, whose blade goes in and out (`switchBlade`), and a handheld, which
- * starts up too. A tower that reads the room is a computer and not a use
+ * sword, whose blade goes in and out, and a foam can, which opens and shuts
+ * (both by one switch, `flipSwitch`), and a handheld, which starts up too. A tower that reads the room is a computer and not a use
  * here (`propUsesOf`).
  *
  * Session side and pure: a room goes in, use points come out
@@ -30,20 +30,22 @@ import { CELL } from "./units";
 
 /** What a prop does on Space, by the prop that does it. */
 export type PropUseKind =
-  "board" | "cloud" | "sword" | "gun" | "pack" | "tower" | "handheld";
+  "board" | "cloud" | "sword" | "gun" | "pack" | "tower" | "handheld" | "can";
 
 /**
- * What the HUD offers at a use of `kind`: `retracted` when it is a sword
- * whose blade is in or on its way in.
+ * What the HUD offers at a use of `kind`: `switched` when it is a sword whose
+ * blade is in or on its way in, or a can that is open or on its way there.
  */
-export function promptOf(kind: PropUseKind, retracted = false): string {
+export function promptOf(kind: PropUseKind, switched = false): string {
   switch (kind) {
     case "board":
       return "SPACE RIDE";
     case "cloud":
       return "SPACE SEND OFF";
     case "sword":
-      return retracted ? "SPACE EXTEND" : "SPACE RETRACT";
+      return switched ? "SPACE EXTEND" : "SPACE RETRACT";
+    case "can":
+      return switched ? "SPACE CLOSE" : "SPACE OPEN";
     case "gun":
       return "SPACE FIRE";
     case "pack":
@@ -96,12 +98,13 @@ function heroUse(h: Hero): PropUseKind | null {
 /** What a curio is used as, or null: a sword in its cradle has no blade to switch. */
 function curioUse(c: Curio): PropUseKind | null {
   if (c.kind === "pocket-console") return "handheld";
+  if (c.kind === "foam-can") return "can";
   return c.kind === "light-sword" && c.variant > 0 ? "sword" : null;
 }
 
 /**
  * Every prop use of the room: its hoverboards, clouds, big guns and field
- * packs, then its lit swords and handhelds, then its computer towers. A
+ * packs, then its lit swords, foam cans and handhelds, then its computer towers. A
  * tower among `computers` reads the room, so Space there is the
  * computer's and the tower is not listed again. The gun on its rack hangs
  * on a wall and is used from its front only; everything else is used from
@@ -254,55 +257,83 @@ export function heroAfter(
 export const BLADE_OUT_S = 0.35;
 export const BLADE_IN_S = 0.45;
 
-/** A sword's blade since it was last switched: heading `to` 1 (out) or 0 (in) from the stretch `from` it had `at` that time, in seconds. */
-export interface Blade {
+/** How long a foam can takes to open, and to shut, in seconds. */
+export const CAN_S = 0.9;
+/** How much of it the can turns before it rises, in seconds; it shuts the same way back. */
+export const CAN_TWIST_S = 0.25;
+
+/** The uses that switch their thing between two ends. */
+export type SwitchKind = Extract<PropUseKind, "sword" | "can">;
+
+/** The end a thing nobody touched is at, and how long it takes to end 1 and to end 0, in seconds. */
+const SWITCHES: Readonly<
+  Record<SwitchKind, { start: 0 | 1; up: number; down: number }>
+> = {
+  /** A blade is out (1) or in (0). */
+  sword: { start: 1, up: BLADE_OUT_S, down: BLADE_IN_S },
+  /** A can is open (1) or shut (0). */
+  can: { start: 0, up: CAN_S, down: CAN_S },
+};
+
+/** A thing since it was last switched: heading `to` one end from the place `from` it had `at` that time, in seconds. */
+export interface Switched {
+  kind: SwitchKind;
   to: 0 | 1;
   from: number;
   at: number;
 }
 
-/** How much of the blade is out at `seconds`, 0 to 1; there at once when `still`, for reduced motion. */
-export function bladeStretch(
-  blade: Blade,
+/** Where the thing is between its ends at `seconds`, 0 to 1; there at once when `still`, for reduced motion. */
+export function switchAt(
+  thing: Switched,
   seconds: number,
   still: boolean,
 ): number {
-  if (still) return blade.to;
+  if (still) return thing.to;
+  const { up, down } = SWITCHES[thing.kind];
   // A frame can carry a time from just before the press.
-  const gone = Math.max(0, seconds - blade.at);
-  return blade.to === 1
-    ? Math.min(1, blade.from + gone / BLADE_OUT_S)
-    : Math.max(0, blade.from - gone / BLADE_IN_S);
+  const gone = Math.max(0, seconds - thing.at);
+  return thing.to === 1
+    ? Math.min(1, thing.from + gone / up)
+    : Math.max(0, thing.from - gone / down);
 }
 
-/** The blade switched at `seconds`, from where it is; `undefined` is one nobody touched, which is out. */
-export function switchBlade(
-  blade: Blade | undefined,
+/** The thing switched at `seconds`, from where it is; `undefined` is one nobody touched. */
+export function flipSwitch(
+  kind: SwitchKind,
+  thing: Switched | undefined,
   seconds: number,
   still: boolean,
-): Blade {
-  if (blade === undefined) return { to: 0, from: still ? 0 : 1, at: seconds };
-  const to = blade.to === 1 ? 0 : 1;
-  // Switched at once: the blade is there, and does not run later either.
+): Switched {
+  const { start } = SWITCHES[kind];
+  const was = thing ?? { kind, to: start, from: start, at: seconds };
+  const to = was.to === 1 ? 0 : 1;
+  // Switched at once: the thing is there, and does not run later either.
   return {
+    kind,
     to,
-    from: still ? to : bladeStretch(blade, seconds, still),
+    from: still ? to : switchAt(was, seconds, still),
     at: seconds,
   };
 }
 
+/** Whether the thing is away from the end it starts at, or on its way there. */
+export function isSwitched(thing: Switched | undefined): boolean {
+  return thing !== undefined && thing.to !== SWITCHES[thing.kind].start;
+}
+
 /**
- * The switched blades, by curio index in `was`, by their index in `room`:
- * the dark room lays its curios out anew, so a sword is known by what it is
+ * The switched things, by curio index in `was`, by their index in `room`:
+ * the dark room lays its curios out anew, so a thing is known by what it is
  * and where it stands. One that is no longer there is forgotten.
  */
-export function bladesAfter(
-  blades: ReadonlyMap<number, Blade>,
+export function switchesAfter(
+  switches: ReadonlyMap<number, Switched>,
   was: RoomSpec,
   room: RoomSpec,
-): Map<number, Blade> {
-  const after = new Map<number, Blade>();
-  for (const [index, blade] of blades) {
+): Map<number, Switched> {
+  const after = new Map<number, Switched>();
+  for (const [index, thing] of switches) {
     const old = was.curios[index];
     const now = room.curios.findIndex(
       (c) =>
@@ -312,7 +343,7 @@ export function bladesAfter(
         c.y === old.y &&
         c.h === old.h,
     );
-    if (now >= 0) after.set(now, blade);
+    if (now >= 0) after.set(now, thing);
   }
   return after;
 }

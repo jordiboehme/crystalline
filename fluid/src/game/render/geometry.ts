@@ -9,7 +9,7 @@
  * renderer to slide, blink, scale or turn, and after them every hero's
  * moving parts (`buildHeroMovers`: a police box's two door leaves, the whole
  * hoverboard and the whole flying cloud, keyed by the hero's index in
- * `room.heroes`), every curio's (`buildCurioMovers`: a lit sword's blade, by
+ * `room.heroes`), every curio's (`buildCurioMovers`: a lit sword's blade, a foam can's parts, by
  * the curio's index in `room.curios`) and last the console room
  * fittings' (`buildInteriorMovers`, by the piece's index in
  * `room.interior`). The heroes, the curios and the fittings are drawn

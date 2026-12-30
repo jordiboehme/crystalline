@@ -12,7 +12,7 @@
  * kind's blink bank (`CURIO_BANK`), which its blinking lights pulse with.
  *
  * A curio's moving part (a lit sword's blade, the rings on the water in the
- * cup) is not in its instanced mesh: `buildCurioMovers` builds it as a mover
+ * cup, a foam can's shell and what is in it) is not in its instanced mesh: `buildCurioMovers` builds it as a mover
  * in world space at the curio's anchor, height and turn, which
  * `buildRoomMesh` hands the renderer with the heroes' movers. `buildCurio`
  * builds it in place by default, so the model checks see the whole curio;
@@ -47,7 +47,7 @@ import { GEAR_RECIPES, bladeMovers } from "./gear";
 import { KEEPSAKE_RECIPES } from "./keepsakes";
 import { OFFICE_RECIPES } from "./office";
 import { RETRO_RECIPES } from "./retro";
-import { VAULT_RECIPES } from "./vault";
+import { VAULT_RECIPES, canMovers } from "./vault";
 
 /** Every curio kind's recipe, whatever its batch. */
 const RECIPES = {
@@ -114,9 +114,11 @@ export function buildCurioMesh(
 /**
  * The moving parts of the curio at `index` in `room.curios`, as movers in
  * world space at its anchor, height and turn: a lit light sword's blade
- * (`bladeMovers`) and the water cup's rings (`cupMovers`), nothing for every
+ * (`bladeMovers`), the water cup's rings (`cupMovers`) and the foam can's
+ * shell and inside (`canMovers`, built shut), nothing for every
  * other kind and for the sword without a blade. Together with
- * `buildCurioMesh` they make exactly the whole curio `buildCurio` builds.
+ * `buildCurioMesh` they make exactly the whole curio `buildCurio` builds, the
+ * can once it is open (`canPoses`).
  */
 export function buildCurioMovers(
   curio: Curio,
@@ -126,6 +128,8 @@ export function buildCurioMovers(
   switch (curio.kind) {
     case "light-sword":
       return bladeMovers(curio, index, look);
+    case "foam-can":
+      return canMovers(curio, index, look);
     case "water-cup":
       return cupMovers(curio, index, look);
     default:

@@ -71,7 +71,7 @@ export interface ModelContext {
  * console room's `rotor` (the mechanism that
  * rises and falls on the clock) and a `prop` (a hero, a curio or a part of
  * one that the session may move: the hoverboard, the flying cloud, a lit
- * sword's blade).
+ * sword's blade, a foam can's shell and what is in it).
  */
 export type MoverPart =
   | "leaf"
@@ -116,14 +116,16 @@ export function poseKey(list: "heroes" | "curios", index: number): string {
  *   world metres, by `swing * open`: `swing` the radians it turns when
  *   fully open (the sign picks the way it turns), 0 for every part but a
  *   wing. A prop is moved, turned, scaled and stretched about its pivot by
- *   the pose the session gives it, and is drawn as built without one.
+ *   the pose the session gives it, and is drawn as built without one, or
+ *   not at all when its rest gain is 0.
  *   Every other part has pivot null and is never scaled or turned.
  * - A rotor is drawn offset by `axis * travel` times its phase on the
  *   clock (`rotorPhase` in `render/parts.ts`), at rest at phase 0.
  * - Every part has a rest gain, `rest`: the gain it is drawn with while no
  *   fault frame names the fixture. It is 1 for a leaf, a lid or an open
  *   disc, the lamp's idle glow, 0 for sparks (which are then not drawn at
- *   all) and the dim glow of a sealed disc. A fault frame blinks the lamp,
+ *   all) and for a prop that only a pose brings out, and the dim glow of a
+ *   sealed disc. A fault frame blinks the lamp,
  *   lights the sparks and flickers a disc, whose frame gain is scaled by
  *   its rest gain.
  * - `bank` is the slot of the blink bank its blinking lights pulse with

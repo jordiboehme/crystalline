@@ -32,7 +32,8 @@
  *   patch, stopped by the director): two tones that take turns, the second
  *   above the first.
  * - **The props**: a blade's hum with a short edge of noise, rising as it
- *   comes out and falling as it goes in, the flying cloud's whoosh, the big
+ *   comes out and falling as it goes in, a foam can's dull twist and the
+ *   soft metal click it stops with, the flying cloud's whoosh, the big
  *   gun's shot, and three start-ups: the pack's fall into a rumble, the
  *   tower's beeps around its count and the handheld's two notes. The snow
  *   screen breathes its hiss once as its line comes up, and the thud that
@@ -44,6 +45,7 @@
 
 import { seedFor } from "../core/seed";
 import { LIFT_RIDE_MS } from "../timing";
+import { CAN_S, CAN_TWIST_S } from "../world/propUse";
 import type { DoorSound, PropSound } from "./cues";
 import { arpeggio, midiHz, type Patch, type Step, type Voice } from "./patch";
 
@@ -521,6 +523,62 @@ function bladePatch(out: boolean): Patch {
 }
 
 /**
+ * A foam can opening (`open`) or shutting: the dull rub of its twist, first
+ * as it opens and last as it shuts, and at the end of its travel a soft
+ * click of metal, two short high tones over a tick of noise, lower as it
+ * comes home. It holds nothing under 200 Hz, so a small speaker plays it all.
+ */
+function canPatch(open: boolean): Patch {
+  const twistAt = open ? 0 : CAN_S - CAN_TWIST_S;
+  const ring = open ? 1 : 0.8;
+  const tone = (hz: number, gain: number, r: number) =>
+    voice(
+      "sine",
+      gain,
+      0.01,
+      { a: 0.001, d: 0.03, s: 0.3, r },
+      { at: CAN_S, pitch: [{ at: 0, value: hz * ring }] },
+    );
+  return {
+    name: open ? "can open" : "can close",
+    voices: [
+      voice(
+        "noise",
+        0.3,
+        CAN_TWIST_S - 0.08,
+        { a: 0.04, d: 0.1, s: 0.6, r: 0.08 },
+        {
+          at: twistAt,
+          filter: {
+            type: "bandpass",
+            cutoff: open
+              ? sweep(420, 760, twistAt, twistAt + CAN_TWIST_S)
+              : sweep(760, 420, twistAt, twistAt + CAN_TWIST_S),
+            q: 1.4,
+          },
+        },
+      ),
+      tone(1850, 0.12, 0.12),
+      tone(2990, 0.06, 0.07),
+      voice(
+        "noise",
+        0.26,
+        0.012,
+        { a: 0.001, d: 0.015, s: 0.2, r: 0.03 },
+        {
+          at: CAN_S,
+          filter: {
+            type: "bandpass",
+            cutoff: [{ at: 0, value: 2400 * ring }],
+            q: 1.1,
+          },
+        },
+      ),
+    ],
+  };
+}
+
+/**
  * The flying cloud as it leaves: a soft whoosh that opens over the first
  * second, while the cloud rises, then goes dull and fades as it moves off,
  * with a slow swing in it for the rounds it flies. A second, thinner layer
@@ -830,6 +888,10 @@ export function propPatch(sound: PropSound): Patch {
       return bladePatch(true);
     case "blade-in":
       return bladePatch(false);
+    case "can-open":
+      return canPatch(true);
+    case "can-close":
+      return canPatch(false);
     case "gun":
       return gunPatch();
     case "pack":

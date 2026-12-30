@@ -1,6 +1,6 @@
 /**
  * The vault curios' recipes (0.43.0): the chip in its flask, and the foam
- * can, closed and opened. Every colour the tests look for is a tint of its
+ * can, which opens. Every colour the tests look for is a tint of its
  * own (`FLASK`, `CAN`).
  *
  * - The flask is a level glass cylinder between two bowed metal arms that
@@ -19,19 +19,37 @@
  *   spiral, and their ends are hidden in the shoulder's rim and the can's
  *   lip. The print has one seam, at the back, as a real can has. The dark
  *   blue field over the stripes (`CAN.field`) is the wordmark's place.
- * - Closed, the can stands on its silver foot with a thin dark seam between
- *   them. Opened, the same can stands 7 cm higher on a silver column, and a
+ * - Shut, the can stands on its silver foot with a thin dark seam between
+ *   them. Open, the same can stands 7 cm higher on a silver column, and a
  *   ring of ten vials stands round the column in two discs, over a fluted
  *   base with a red seal.
+ * - The can is built in three pieces. The foot, the seam and the column
+ *   stand still in the curio's own mesh, the column well inside the shut can.
+ *   The can itself (`canShell`) is a mover, built shut, that turns and rises
+ *   (`canPoses`). What stands round the column (`rack`) reaches almost to the
+ *   shell, too near to lie behind it unseen, so it is a mover of its own that
+ *   is drawn only while the shell is off the foot.
  * - The can stands on desks, benches and tables only, always under the
  *   eye, so the undersides of its foot, its lip and its discs are left out.
  */
 
-import type { CurioKind } from "../../../world/types";
-import type { Surface } from "../../geometry";
-import { frameAt, type Frame, type Kit } from "../../kit";
-import type { Rgb } from "../../looks";
-import { profileAlong, yawed, type KitAt, type Surfaces } from "../common";
+import { CAN_S, CAN_TWIST_S } from "../../../world/propUse";
+import type { Curio, CurioKind } from "../../../world/types";
+import { CELL } from "../../../world/units";
+import { createBuilder, type Surface } from "../../geometry";
+import { createKit, frameAt, type Frame, type Kit } from "../../kit";
+import type { Look, Rgb } from "../../looks";
+import { REST_POSE, type MoverPose } from "../../parts";
+import {
+  placedFrame,
+  poseKey,
+  profileAlong,
+  surfaces,
+  yawed,
+  type KitAt,
+  type Mover,
+  type Surfaces,
+} from "../common";
 import {
   MARK_PROUD,
   pixelPanel,
@@ -318,8 +336,9 @@ const WALL_FACE = WALL_R * Math.cos(Math.PI / SIDES);
 const WALL_HALF = WALL_R * Math.sin(Math.PI / SIDES);
 /** Where the closed can's lip starts: everything over the seam. */
 const CAN_FOOT = 0.0145;
-/** How far the opened can stands higher. */
+/** How far the open can stands higher, and how far it is turned, in radians: an eighth of a turn, two of its sides. */
 const RAISED = 0.07;
+const TWIST = Math.PI / 4;
 /** A stripe's height. Four of them climb once round, so red meets red and white meets white. */
 const STRIPE = 0.0138;
 /** The uppermost stripe's top on the middle of the front. */
@@ -334,17 +353,18 @@ const FLAG = [0.131, 0.147] as const;
 
 /** Where on the wall texture a quad of the print starts: clear of the texture's lines, which run at 0. */
 const CLEAR = 0.2;
-/** The can's round parts are built in this frame, so their texture's line is at the back, on the print's seam. */
-const BACK: Frame = yawed(ORIGIN, 0, 0, Math.PI);
+/** The frame the round parts of a can in `from` are built in, so their texture's line is at the back, on the print's seam. */
+const backOf = (from: Frame): Frame => yawed(from, 0, 0, Math.PI);
 
-/** The frame of the can's side whose middle is `angle` round from the front, rising by `slope` along it. */
-function slanted(angle: number, slope: number): Frame {
-  const f = yawed(ORIGIN, 0, 0, -angle);
+/** The frame of the side of a can in `from` whose middle is `angle` round from the front, rising by `slope` along it. */
+function slanted(from: Frame, angle: number, slope: number): Frame {
+  const f = yawed(from, 0, 0, -angle);
   return { ...f, along: [f.along[0], slope, f.along[2]] };
 }
 
-/** The can from its lip up, its print and all, raised by `up`. */
-function can(k: Kit, kitAt: KitAt, s: Surfaces, up: number): void {
+/** The can from its lip up, its print and all, in the frame `from`: what moves as it opens. */
+export function canShell(kitAt: KitAt, s: Surfaces, from: Frame): void {
+  const k = kitAt(backOf(from));
   const [navy, red, white] = [CAN.navy, CAN.red, CAN.white].map((c) =>
     s.tinted(c),
   ) as [Surface, Surface, Surface];
@@ -353,7 +373,7 @@ function can(k: Kit, kitAt: KitAt, s: Surfaces, up: number): void {
   for (let i = 0; i < SIDES; i++) {
     // From the seam at the back round the front to the seam again.
     const angle = (i + 0.5) * step - Math.PI;
-    const wall = kitAt(slanted(angle, slope));
+    const wall = kitAt(slanted(from, angle, slope));
     const first = STRIPE_TOP + (4 * STRIPE * angle) / (2 * Math.PI);
     const band = (h0: number, h1: number, ink: Surface) => {
       const low = Math.max(h0, WALL_LOW);
@@ -362,8 +382,8 @@ function can(k: Kit, kitAt: KitAt, s: Surfaces, up: number): void {
         -WALL_HALF,
         WALL_HALF,
         WALL_FACE,
-        low + up,
-        h1 + up,
+        low,
+        h1,
         ink,
         2 * WALL_HALF,
         h1 - low,
@@ -384,12 +404,12 @@ function can(k: Kit, kitAt: KitAt, s: Surfaces, up: number): void {
       // Wider than a side by its lift, so its four quads meet.
       const face = WALL_FACE + MARK_PROUD;
       const half = face * Math.tan(step / 2);
-      kitAt(slanted(angle, 0)).panel(
+      kitAt(slanted(from, angle, 0)).panel(
         -half,
         half,
         face,
-        FLAG[0] + up,
-        FLAG[1] + up,
+        FLAG[0],
+        FLAG[1],
         red,
         2 * half,
         FLAG[1] - FLAG[0],
@@ -402,14 +422,7 @@ function can(k: Kit, kitAt: KitAt, s: Surfaces, up: number): void {
     profile: readonly (readonly [number, number])[],
     sides: number,
     ink: Rgb,
-  ) =>
-    k.lathe(
-      0,
-      0,
-      profile.map(([r, h]) => [r, h + up] as const),
-      sides,
-      s.tinted(ink),
-    );
+  ) => k.lathe(0, 0, profile, sides, s.tinted(ink));
   turned(
     [
       [0.0335, CAN_FOOT],
@@ -442,15 +455,7 @@ function can(k: Kit, kitAt: KitAt, s: Surfaces, up: number): void {
     12,
     CAN.nozzle,
   );
-  k.box(
-    -0.004,
-    0.004,
-    -0.0205,
-    -0.01,
-    0.1795 + up,
-    0.1855 + up,
-    s.tinted(CAN.nozzle),
-  );
+  k.box(-0.004, 0.004, -0.0205, -0.01, 0.1795, 0.1855, s.tinted(CAN.nozzle));
 }
 
 /** The rack in the opened can: the base's top, the discs' bottoms and their thickness. */
@@ -463,16 +468,22 @@ const DISC_R = 0.0265;
 const VIALS = 10;
 const VIAL_RING = 0.0245;
 const VIAL_SIDES = 5;
+/** The base's radius: a little inside the shell, which slides over it. */
+const BASE_R = 0.0315;
 
-/** What stands between the foot and the raised can. */
-function rack(k: Kit, kitAt: KitAt, s: Surfaces): void {
+/** What stands round the column between the foot and the raised can, in the frame `from`. */
+function rack(kitAt: KitAt, s: Surfaces, from: Frame): void {
+  const k = kitAt(backOf(from));
+  // The seal lies over the seam, behind the shut can's lip: the rising can
+  // uncovers it, where a seal in the seam would be there from one frame to
+  // the next.
   k.lathe(
     0,
     0,
     [
-      [0.0325, 0.012],
-      [0.0338, 0.0137],
-      [0.0325, 0.0155],
+      [BASE_R, CAN_FOOT],
+      [0.0319, 0.0156],
+      [BASE_R, 0.0168],
     ],
     SIDES,
     s.tinted(CAN.ring),
@@ -481,19 +492,19 @@ function rack(k: Kit, kitAt: KitAt, s: Surfaces): void {
     0,
     0,
     [
-      [0.0325, 0.0155],
-      [0.0325, 0.025],
-      [0.0312, BASE_TOP],
+      [BASE_R, 0.0166],
+      [BASE_R, 0.025],
+      [BASE_R - 0.0012, BASE_TOP],
       [0, BASE_TOP],
     ],
     SIDES,
     s.tinted(CAN.base),
   );
   for (let i = 0; i < SIDES; i++)
-    kitAt(slanted(((i + 0.5) * 2 * Math.PI) / SIDES, 0)).panel(
+    kitAt(slanted(from, ((i + 0.5) * 2 * Math.PI) / SIDES, 0)).panel(
       -0.0022,
       0.0022,
-      WALL_FACE + MARK_PROUD / 2,
+      BASE_R * Math.cos(Math.PI / SIDES) + MARK_PROUD / 2,
       0.0172,
       0.0238,
       s.tinted(CAN.flute),
@@ -502,17 +513,6 @@ function rack(k: Kit, kitAt: KitAt, s: Surfaces): void {
       CLEAR,
       CLEAR,
     );
-  // The column runs up into the can's bottom.
-  k.cylinder(
-    0,
-    0,
-    BASE_TOP - 0.001,
-    CAN_FOOT + RAISED + 0.001,
-    0.01,
-    10,
-    s.tinted(CAN.column),
-    false,
-  );
   for (const h of DISCS)
     k.lathe(
       0,
@@ -571,8 +571,8 @@ function rack(k: Kit, kitAt: KitAt, s: Surfaces): void {
   }
 }
 
-const foamCan: CurioRecipe = ({ kitAt, s, variant }) => {
-  const k = kitAt(BACK);
+/** What never moves: the foot, the seam over it, and the column that runs up into the open can's bottom. */
+function canFoot(k: Kit, s: Surfaces): void {
   k.lathe(
     0,
     0,
@@ -580,20 +580,111 @@ const foamCan: CurioRecipe = ({ kitAt, s, variant }) => {
       [0.034, 0],
       [0.034, 0.0105],
       [0.0325, 0.012],
-      // The opened can's seal and base cover the foot's top.
-      ...(variant === 0 ? [[0, 0.012] as const] : []),
     ],
     SIDES,
     s.tinted(CAN.foot),
   );
-  if (variant === 0) {
-    k.cylinder(0, 0, 0.012, CAN_FOOT, 0.0312, SIDES, s.tinted(CAN.seam), false);
-    can(k, kitAt, s, 0);
-    return;
-  }
-  rack(k, kitAt, s);
-  can(k, kitAt, s, RAISED);
+  // It leans in over the foot's rim, so it closes the foot's top too.
+  k.lathe(
+    0,
+    0,
+    [
+      [0.0325, 0.012],
+      [0.0312, CAN_FOOT],
+    ],
+    SIDES,
+    s.tinted(CAN.seam),
+  );
+  k.cylinder(
+    0,
+    0,
+    0.012,
+    CAN_FOOT + RAISED + 0.001,
+    0.01,
+    10,
+    s.tinted(CAN.column),
+    false,
+  );
+}
+
+/** The foam can, whole while `movers` are built in place: open, as high as its size says. */
+const foamCan: CurioRecipe = ({ kitAt, s, movers }) => {
+  canFoot(kitAt(backOf(ORIGIN)), s);
+  if (!movers) return;
+  const open = yawed(ORIGIN, 0, 0, -TWIST);
+  canShell(kitAt, s, { ...open, origin: [0, RAISED, 0] });
+  rack(kitAt, s, ORIGIN);
 };
+
+/** Slow at both ends, 0 to 1. */
+const eased = (x: number): number => {
+  const t = Math.min(1, Math.max(0, x));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * Where a can's shell and its inside are drawn when it is `open` (0 shut, 1
+ * open, even in time): the shell turns first and rises then, and the inside
+ * is there while the shell is off the foot. Shutting runs the same way back.
+ */
+export function canPoses(open: number): {
+  shell: MoverPose;
+  inside: MoverPose | null;
+} {
+  const t = open * CAN_S;
+  const lift = RAISED * eased((t - CAN_TWIST_S) / (CAN_S - CAN_TWIST_S));
+  return {
+    shell: {
+      ...REST_POSE,
+      offset: [0, lift, 0],
+      yaw: TWIST * eased(t / CAN_TWIST_S),
+    },
+    inside: lift > 0 ? REST_POSE : null,
+  };
+}
+
+/** The pose key of what is inside the can at `index` in `room.curios`; its shell has the curio's own. */
+export function insideKey(index: number): string {
+  return `${poseKey("curios", index)}:inside`;
+}
+
+/**
+ * The foam can at `index` in `room.curios` as two movers in world space, both
+ * about its axis: its shell, built shut, and its inside, which its rest gain
+ * of 0 keeps out of sight until a pose brings it out.
+ */
+export function canMovers(curio: Curio, index: number, look: Look): Mover[] {
+  const at: [number, number, number] = [
+    curio.x * CELL,
+    curio.h,
+    curio.y * CELL,
+  ];
+  const frame = placedFrame(ORIGIN, curio.turn, at);
+  const mover = (
+    key: string,
+    rest: number,
+    build: (kitAt: KitAt, s: Surfaces, from: Frame) => void,
+  ): Mover => {
+    const b = createBuilder();
+    build((f) => createKit(b, f), surfaces(look), frame);
+    return {
+      key,
+      part: "prop",
+      fixture: -1,
+      mesh: b.build(),
+      axis: [0, 0, 0],
+      travel: 0,
+      pivot: at,
+      rest,
+      swing: 0,
+      bank: 0,
+    };
+  };
+  return [
+    mover(poseKey("curios", index), 1, canShell),
+    mover(insideKey(index), 0, rack),
+  ];
+}
 
 /** This file's recipes. */
 export const VAULT_RECIPES = {

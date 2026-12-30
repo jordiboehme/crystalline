@@ -55,6 +55,7 @@ import { DECAL_LIFT, createKit, frameAt } from "./kit";
 import { LAYER, TEXT_BASE, layerPlan } from "./layers";
 import { LOOK, accentFor, propLook, type Rgb } from "./looks";
 import { positions, toLocal, worstWinding } from "./modelChecks";
+import { insideKey } from "./models/curios/vault";
 import { poseKey } from "./models/common";
 import { buildHeroMesh } from "./models/heroes";
 import { buildInteriorMesh } from "./models/interior";
@@ -515,7 +516,7 @@ describe("buildRoomMesh's hero movers", () => {
 });
 
 describe("buildRoomMesh's prop movers", () => {
-  it("lists the hoverboard, the flying cloud, each lit blade and the cup's rings once, keyed by its place in the room", () => {
+  it("lists the hoverboard, the flying cloud, each lit blade, the can's two parts and the cup's rings once, keyed by its place in the room", () => {
     // Mutation caught: a prop mover not emitted (the prop would just be
     // missing), emitted twice, keyed by the wrong index or list, or a
     // blade without the slot of its slow pulse.
@@ -529,13 +530,15 @@ describe("buildRoomMesh's prop movers", () => {
       c.kind === "light-sword" && c.variant > 0 ? [poseKey("curios", i)] : [],
     );
     const moving = room.curios.flatMap((c, i) =>
-      c.kind === "water-cup" || blades.includes(poseKey("curios", i))
-        ? [poseKey("curios", i)]
-        : [],
+      c.kind === "foam-can"
+        ? [poseKey("curios", i), insideKey(i)]
+        : c.kind === "water-cup" || blades.includes(poseKey("curios", i))
+          ? [poseKey("curios", i)]
+          : [],
     );
     expect(boards).toHaveLength(2);
     expect(blades).toHaveLength(2);
-    expect(moving).toHaveLength(3);
+    expect(moving).toHaveLength(5);
     const { movers } = buildRoomMesh(room, LOOK);
     const props = movers.filter((m) => m.part === "prop");
     expect(props.map((m) => m.key)).toEqual([...boards, ...moving]);

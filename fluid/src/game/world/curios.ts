@@ -574,15 +574,13 @@ export const CURIO_CATALOGUE: Readonly<Record<CurioKind, CurioEntry>> = {
     sizes: [{ width: 0.14, depth: 0.1, top: 0.22 }],
   },
   "foam-can": {
-    // v0 closed, v1 opened.
+    // As high as the open can: it stands shut, and there is always room to
+    // open it (`world/propUse.ts`).
     slot: "vault",
-    variants: 2,
+    variants: 1,
     facing: "fixed",
     classes: ["desk", "bench", "table"],
-    sizes: [
-      { width: 0.07, depth: 0.07, top: 0.19 },
-      { width: 0.07, depth: 0.07, top: 0.26 },
-    ],
+    sizes: [{ width: 0.07, depth: 0.07, top: 0.26 }],
   },
   "water-cup": {
     slot: "cup",

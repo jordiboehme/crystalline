@@ -28,7 +28,9 @@
  * `MoverPose` the session gives it by its key: moved, turned about its
  * pivot's vertical, scaled and stretched in height about the pivot. With no
  * pose it is drawn as it was built, so an untouched room looks as if the
- * prop were instanced with the others. No other part reads a pose.
+ * prop were instanced with the others, unless its rest gain is 0 (what is
+ * inside a shut foam can): then only a pose brings it out. No other part
+ * reads a pose.
  * A null result means the part is not drawn this frame.
  *
  * `restDraw` is the identity every other draw uses: the static room and
@@ -101,7 +103,8 @@ export const REST_POSE: MoverPose = {
 
 /**
  * The props' poses by their mover's key (`poseKey` in `models/common.ts`):
- * no entry is a prop at rest, null one that is not drawn.
+ * no entry is a prop at rest (not drawn when its rest gain is 0), null one
+ * that is not drawn.
  */
 export type Poses = ReadonlyMap<string, MoverPose | null>;
 
@@ -166,7 +169,7 @@ export function restDraw(seconds: number): MoverDraw {
  * (`doorOpen`, from `DoorState` by the mover's key, 0 when missing), the
  * running fault frame of its fixture (undefined while none runs), the
  * frame's time in seconds (which alone drives a rotor) and the pose the
- * session gives it (`Poses`: undefined at rest, null not drawn), which only
+ * session gives it, `posed` (`Poses`: undefined at rest, null not drawn), which only
  * a prop reads. `still` is reduced motion: a beacon then burns steadily.
  * See the module doc for each part; null means the part is not
  * drawn.
@@ -176,9 +179,10 @@ export function moverDraw(
   doorOpen: number,
   frame: FaultFrame | undefined,
   seconds: number,
-  pose: MoverPose | null = REST_POSE,
+  posed?: MoverPose | null,
   still = false,
 ): MoverDraw | null {
+  const pose = posed === undefined ? REST_POSE : posed;
   const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
   const at = (k: number): V3 => [
     m.slide[0] * k,
@@ -243,12 +247,13 @@ export function moverDraw(
       return plain(at(rotorPhase(seconds)), 1);
     case "prop":
       if (pose === null || pose.scale <= 0 || pose.stretch <= 0) return null;
+      if (posed === undefined && m.rest === 0) return null;
       return {
         offset: pose.offset,
         pivot: m.pivot ?? [0, 0, 0],
         scale: pose.scale,
         stretch: pose.stretch,
-        gain: m.rest,
+        gain: 1,
         yaw: pose.yaw,
         time: seconds,
       };

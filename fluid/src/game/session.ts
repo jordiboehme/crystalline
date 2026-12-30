@@ -135,9 +135,10 @@
  * (`hoverEye`), the player glides and makes no footstep. Space at a flying
  * cloud sends it off for the rest of the visit (`sent`): it is `gone` at once
  * too, while it is drawn on its way out for `FLIGHT_S` (`flightPose`). Space
- * at a lit sword draws its blade in, or out again (`blades`). Both run on the
+ * at a lit sword draws its blade in, or out again, and at a foam can opens it
+ * or shuts it (`switches`). All of it runs on the
  * station's clock and are worked out for each frame (`extrasAt`); with
- * reduced motion the cloud is gone and the blade switched at once, and both
+ * reduced motion the cloud is gone and the thing switched at once, and both
  * stay so when the setting is switched off again. Space at the big gun fires
  * it: one soft green flash over the picture (`flashAt`, handed to each frame,
  * weaker in a dark room) and its sound. For `FLASH_PAUSE_S` no gun is on
@@ -159,7 +160,7 @@
  * room and a lost GPU keep it, and a reshape does while the new room has a
  * board. It goes on under an overlay and holds still in a pause, since the
  * float runs on the station's clock. A cloud stays away through the same; a
- * blade is out again after a reshape.
+ * blade is out and a can shut again after a reshape.
  *
  * Space at a lift (M3 C26) opens its stops when the host passed `onLift`
  * (the game route): the session is modal while they are open, as with the
@@ -283,7 +284,7 @@
  * load error or a new place), so the ride's hum never outlasts it. `box`
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
- * `prop` when a cloud is sent off, a blade switched, the big gun fired or
+ * `prop` when a cloud is sent off, a blade or a can switched, the big gun fired or
  * the snow screen starts to read its line, placed at it, and for a far thud
  * that ripples the water in the room's cup, placed at the cup. `terminal`
  * carries `dial` at a terminal that shows a handle (`handleOf`). `escape` for
@@ -347,6 +348,7 @@ import { handleOf } from "./render/handles";
 import { createLights, type LightState } from "./render/lights";
 import { poseKey } from "./render/models/common";
 import { ripplePose } from "./render/models/curios/cup";
+import { canPoses, insideKey } from "./render/models/curios/vault";
 import { REST_POSE, type MoverPose } from "./render/parts";
 import {
   createRenderer,
@@ -429,17 +431,19 @@ import { flightPose } from "./world/flight";
 import { CELL } from "./world/units";
 import {
   aimedUse,
-  bladeStretch,
-  bladesAfter,
   boardAfter,
   heroAfter,
   promptOf,
   propFocus,
   propUsesOf,
-  switchBlade,
+  flipSwitch,
+  isSwitched,
   propUseKey,
-  type Blade,
+  switchAt,
+  switchesAfter,
   type PropUse,
+  type Switched,
+  type SwitchKind,
 } from "./world/propUse";
 import {
   computerFocus,
@@ -878,8 +882,8 @@ export interface SpaceView {
   consoles: readonly ComputerPoint[];
   uses: readonly PropUse[];
   busy: ReadonlySet<string>;
-  /** The keys of the swords whose blade is in or on its way in. */
-  retracted: ReadonlySet<string>;
+  /** The keys of the swords and the cans that are not as they start (`isSwitched`). */
+  switched: ReadonlySet<string>;
   computers: readonly ComputerPoint[];
   /** Whether the player rides the hoverboard. */
   riding: boolean;
@@ -916,7 +920,7 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
   const propTarget = (use: PropUse): SpaceTarget => ({
     kind: "prop",
     use,
-    prompt: promptOf(use.kind, view.retracted.has(propUseKey(use))),
+    prompt: promptOf(use.kind, view.switched.has(propUseKey(use))),
   });
   /** The small thing looked right at, nearer to the view's middle than `rival`. */
   const aimedAt = (rival: WallPoint): PropUse | null =>
@@ -1049,8 +1053,8 @@ export function createSession(opts: SessionOptions): Session {
    * the station's clock.
    */
   let sent: ReadonlyMap<number, number> = new Map();
-  /** The blades switched this visit, by curio index; any other one is out. */
-  let blades: ReadonlyMap<number, Blade> = new Map();
+  /** The swords and cans switched this visit, by curio index; any other one is as it starts. */
+  let switches: ReadonlyMap<number, Switched> = new Map();
   /**
    * The big gun's last shot, in seconds on the station's clock: its pause
    * counts from here. It is the session's, so no other gun and no other
@@ -1453,9 +1457,9 @@ export function createSession(opts: SessionOptions): Session {
     flashFrom = -Infinity;
     for (const [index, since] of sent)
       if (since !== -Infinity) sent = new Map(sent).set(index, -Infinity);
-    for (const [index, blade] of blades)
-      if (blade.from !== blade.to)
-        blades = new Map(blades).set(index, { ...blade, from: blade.to });
+    for (const [index, thing] of switches)
+      if (thing.from !== thing.to)
+        switches = new Map(switches).set(index, { ...thing, from: thing.to });
   };
 
   /**
@@ -1505,7 +1509,7 @@ export function createSession(opts: SessionOptions): Session {
     const rings = ringsAt(seconds);
     if (
       room === null ||
-      (gone.size === 0 && blades.size === 0 && glow === 0 && rings === null)
+      (gone.size === 0 && switches.size === 0 && glow === 0 && rings === null)
     ) {
       const rest = still ? UNTOUCHED_STILL : UNTOUCHED;
       return screen.line ? { ...rest, screen } : rest;
@@ -1521,11 +1525,17 @@ export function createSession(opts: SessionOptions): Session {
           : flightPose(room, cloud, seconds - since),
       );
     }
-    for (const [index, blade] of blades)
-      poses.set(poseKey("curios", index), {
-        ...REST_POSE,
-        stretch: bladeStretch(blade, seconds, still),
-      });
+    for (const [index, thing] of switches) {
+      const at = switchAt(thing, seconds, still);
+      const key = poseKey("curios", index);
+      if (thing.kind === "sword") {
+        poses.set(key, { ...REST_POSE, stretch: at });
+        continue;
+      }
+      const { shell, inside } = canPoses(at);
+      poses.set(key, shell);
+      poses.set(insideKey(index), inside);
+    }
     if (rings !== null)
       poses.set(poseKey("curios", rings.index), ripplePose(rings.phase));
     return { poses, flash: glow, still, screen };
@@ -1594,11 +1604,16 @@ export function createSession(opts: SessionOptions): Session {
     applyGone();
   };
 
-  /** Switches the blade of the sword at curio `index`, and answers where it heads. */
-  const turnBlade = (index: number): Blade["to"] => {
-    const blade = switchBlade(blades.get(index), stationSeconds(), keepStill());
-    blades = new Map(blades).set(index, blade);
-    return blade.to;
+  /** Switches the sword or the can at curio `index`, and answers where it heads. */
+  const turnSwitch = (kind: SwitchKind, index: number): Switched["to"] => {
+    const thing = flipSwitch(
+      kind,
+      switches.get(index),
+      stationSeconds(),
+      keepStill(),
+    );
+    switches = new Map(switches).set(index, thing);
+    return thing.to;
   };
 
   /**
@@ -1684,7 +1699,7 @@ export function createSession(opts: SessionOptions): Session {
    * `darkNow` enters the darkened one (C19). `sameVisit` (`keep` unless
    * given, true for a reshape) keeps a ride on the hoverboard and the eye's
    * height, as long as `built` has a board (`boardAfter`), and a cloud that
-   * was sent off away; the blades keep their state with `keep` alone. Every
+   * was sent off away; the swords and the cans keep their state with `keep` alone. Every
    * entry sends a `room` cue with the room's ambience.
    *
    * The renderer is asked first. When it refuses the room, nothing of the
@@ -1718,8 +1733,8 @@ export function createSession(opts: SessionOptions): Session {
       struck = null;
     }
     sent = sameVisit ? sentAfter(built) : new Map();
-    blades =
-      keep && room !== null ? bladesAfter(blades, room, built) : new Map();
+    switches =
+      keep && room !== null ? switchesAfter(switches, room, built) : new Map();
     room = built;
     blockers = blockersFor(room);
     lights = createLights(room.lights);
@@ -2740,6 +2755,7 @@ export function createSession(opts: SessionOptions): Session {
       case "handheld":
         return startingUp(use.kind);
       case "sword":
+      case "can":
         return false;
     }
   };
@@ -2752,11 +2768,11 @@ export function createSession(opts: SessionOptions): Session {
   const busyUses = (): ReadonlySet<string> =>
     new Set(propUses.filter(isBusy).map(propUseKey));
 
-  /** The swords whose blade is in or on its way in. */
-  const retracted = (): ReadonlySet<string> =>
+  /** The swords and the cans that are not as they start. */
+  const switched = (): ReadonlySet<string> =>
     new Set(
       propUses
-        .filter((u) => u.kind === "sword" && blades.get(u.index)?.to === 0)
+        .filter((u) => u.list === "curios" && isSwitched(switches.get(u.index)))
         .map(propUseKey),
     );
 
@@ -2779,8 +2795,13 @@ export function createSession(opts: SessionOptions): Session {
         cue({ kind: "prop", sound: "cloud", ...at });
         break;
       case "sword": {
-        const out = turnBlade(use.index) === 1;
+        const out = turnSwitch(use.kind, use.index) === 1;
         cue({ kind: "prop", sound: out ? "blade-out" : "blade-in", ...at });
+        break;
+      }
+      case "can": {
+        const open = turnSwitch(use.kind, use.index) === 1;
+        cue({ kind: "prop", sound: open ? "can-open" : "can-close", ...at });
         break;
       }
       case "gun":
@@ -2918,7 +2939,7 @@ export function createSession(opts: SessionOptions): Session {
           consoles: gravityConsoles,
           uses: propUses,
           busy: busyUses(),
-          retracted: retracted(),
+          switched: switched(),
           computers,
           riding: hovering !== null,
           eye: eyeAt(player, rideEye.lift, now()),

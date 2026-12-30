@@ -107,8 +107,10 @@ import {
   type ComputerPoint,
 } from "./world/reading";
 import { FLIGHT_S } from "./world/flight";
-import { propUsesOf } from "./world/propUse";
+import { CAN_S, propUsesOf } from "./world/propUse";
 import { poseKey } from "./render/models/common";
+import { insideKey } from "./render/models/curios/vault";
+import { REST_POSE } from "./render/parts";
 import { FLASH_PAUSE_S, FLASH_PEAK, FLASH_PEAK_DARK } from "./render/flash";
 import { curioMid, hostSurfaces, SWORD_HILT_MID } from "./world/curios";
 import { dressingSites, wallAnchor } from "./world/sites";
@@ -7414,6 +7416,38 @@ describe("live changes (M4 C13 to C19)", () => {
       expect(hud.prompt).toHaveBeenLastCalledWith("SPACE EXTEND");
     });
 
+    it("keeps a can open through a text change and forgets it with a reshape that takes it away", async () => {
+      // Mutation caught: the can shut by a re-check, or its pose left on
+      // whatever curio takes its place in the list.
+      let there = true;
+      facing.edit = (r) => {
+        const can: Curio = {
+          ...heroHallRoom().curios.find((c) => c.kind === "foam-can")!,
+          x: r.spawn.x + 0.5 - (Math.sin(r.spawn.yaw) * 1.2) / CELL,
+          y: r.spawn.y + 0.5 - (Math.cos(r.spawn.yaw) * 1.2) / CELL,
+          h: 0.8,
+        };
+        return { ...r, curios: there ? [can] : [] };
+      };
+      const session = await standIn();
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+      tapSpace();
+      frames(40);
+      answers.set("hall", engramOf(retexted()));
+      session.changed(frameOf());
+      await run(1000);
+      expect(bladeOf(0)?.offset[1]).toBeCloseTo(0.07, 9);
+      expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
+      there = false;
+      answers.set("hall", engramOf(redoored()));
+      session.changed(frameOf());
+      await run(3000);
+      expect(bladeOf(0)).toBeUndefined();
+      expect(renderer.draw.mock.calls.at(-1)?.[6].poses.has(insideKey(0))).toBe(
+        false,
+      );
+    });
+
     it("puts the blades out again with a reshape", async () => {
       const session = await bladeless();
       answers.set("hall", engramOf(redoored()));
@@ -10063,6 +10097,136 @@ describe("the swords", () => {
   });
 });
 
+describe("the foam can", () => {
+  const hall = heroHallRoom();
+  const found = hall.curios.find((c) => c.kind === "foam-can")!;
+  const spawn = { x: 11, y: 14, yaw: 0 };
+  /** An open hall with one can on nothing, 1.2 m north of the player. */
+  const withCan: RoomSpec = {
+    ...hall,
+    spawn,
+    fixtures: [],
+    heroes: [],
+    decor: [],
+    props: [],
+    curios: [
+      { ...found, x: spawn.x + 0.5, y: spawn.y + 0.5 - 1.2 / CELL, h: 0.8 },
+    ],
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stand(options: Parameters<typeof start>[0] = {}) {
+    const { cues, sink } = recordSound();
+    const session = start({ client: null, sound: sink, ...options });
+    session.showRoom(withCan);
+    frames(1);
+    return { session, cues };
+  }
+  const lift = () => bladeOf(0)?.offset[1];
+  const yaw = () => bladeOf(0)?.yaw;
+  const inside = () =>
+    renderer.draw.mock.calls.at(-1)?.[6].poses.get(insideKey(0));
+  /** 0.9 s at the tick's rate, a few over for the press's own tick. */
+  const WHOLE = Math.ceil(CAN_S * 35) + 3;
+
+  it("starts shut, turns, rises and shuts again, with one sound a press", () => {
+    // Mutations caught: the prompt the wrong way round, the wrong sound or
+    // two of them, a can that jumps, stops short or rises before it turned.
+    const { cues } = stand();
+    expect(bladeOf(0)).toBeUndefined();
+    expect(inside()).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+    tapSpace();
+    frames(5);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE CLOSE");
+    expect(yaw()!).toBeGreaterThan(0.05);
+    expect(lift()).toBe(0);
+    expect(inside()).toBeNull();
+    let last = 0;
+    frames(5);
+    for (let t = 0; t < 15; t++) {
+      frames(1);
+      expect(lift()!).toBeGreaterThan(last);
+      last = lift()!;
+    }
+    frames(WHOLE);
+    expect(yaw()).toBeCloseTo(Math.PI / 4, 9);
+    expect(lift()).toBeCloseTo(0.07, 9);
+    expect(inside()).toEqual(REST_POSE);
+    expect(propSounds(cues)).toEqual(["can-open"]);
+    tapSpace();
+    frames(1);
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+    frames(WHOLE);
+    expect(bladeOf(0)).toEqual(REST_POSE);
+    expect(inside()).toBeNull();
+    expect(propSounds(cues)).toEqual(["can-open", "can-close"]);
+    expect(renderer.setGone).not.toHaveBeenCalled();
+  });
+
+  it("turns round where it is on a press in the middle", () => {
+    // Mutation caught: a press that lets the can finish first, or starts
+    // from one of its ends.
+    const { cues } = stand();
+    tapSpace();
+    frames(18);
+    const mid = lift()!;
+    expect(mid).toBeGreaterThan(0.01);
+    expect(mid).toBeLessThan(0.06);
+    tapSpace();
+    frames(1);
+    expect(Math.abs(lift()! - mid)).toBeLessThan(0.01);
+    frames(4);
+    expect(lift()!).toBeLessThan(mid);
+    frames(WHOLE);
+    expect(bladeOf(0)).toEqual(REST_POSE);
+    expect(propSounds(cues)).toEqual(["can-open", "can-close"]);
+  });
+
+  it("changes at once with reduced motion, and does not run later", () => {
+    const reduced = { on: true };
+    stubReducedMotion(reduced);
+    stand();
+    tapSpace();
+    expect(lift()).toBeCloseTo(0.07, 9);
+    reduced.on = false;
+    frames(1);
+    expect(lift()).toBeCloseTo(0.07, 9);
+    reduced.on = true;
+    tapSpace();
+    frames(1);
+    expect(lift()).toBe(0);
+    expect(inside()).toBeNull();
+  });
+
+  it("holds still in a pause", () => {
+    const { session } = stand({ onPause: () => undefined });
+    tapSpace();
+    frames(18);
+    const mid = lift()!;
+    session.pause();
+    now += 10_000;
+    session.resume();
+    frames(1);
+    expect(Math.abs(lift()! - mid)).toBeLessThan(0.01);
+  });
+
+  it("is shut again on the next visit", () => {
+    const { session } = stand();
+    tapSpace();
+    frames(WHOLE);
+    expect(lift()).toBeCloseTo(0.07, 9);
+    session.showRoom(withCan);
+    frames(1);
+    expect(bladeOf(0)).toBeUndefined();
+    expect(inside()).toBeUndefined();
+    expect(hud.prompt).toHaveBeenLastCalledWith("SPACE OPEN");
+  });
+});
+
 describe("the start-ups", () => {
   const hall = heroHallRoom();
   const spawn = { x: 11, y: 14, yaw: 0 };
@@ -10335,7 +10499,7 @@ describe("what Space means", () => {
       consoles: gravityConsolesOf(room),
       uses: propUsesOf(room, computers),
       busy: NO_KEYS,
-      retracted: NO_KEYS,
+      switched: NO_KEYS,
       computers,
       escape: undefined,
       riding: false,
@@ -10633,10 +10797,10 @@ describe("what Space means", () => {
       decor: [],
     };
     const spot = [w.x + w.inward[0] * 1.5, w.z + w.inward[1] * 1.5] as const;
-    const seen = (height: number, retracted: ReadonlySet<string>) => {
+    const seen = (height: number, switched: ReadonlySet<string>) => {
       const at = [sword.x * CELL, height, sword.y * CELL] as const;
       const player = looking(spot, at, EYE_HEIGHT);
-      return spaceTarget({ ...viewOf(room, player), retracted }).prompt;
+      return spaceTarget({ ...viewOf(room, player), switched }).prompt;
     };
     const hilt = sword.h + SWORD_HILT_MID;
     const drawn = new Set([poseKey("curios", 0)]);
@@ -10678,12 +10842,12 @@ describe("what Space means", () => {
       decor: [],
     };
     const spot = by(0.35 + 1.1, 0.55);
-    for (const [retracted, words] of [
+    for (const [switched, words] of [
       [NO_KEYS, "SPACE RETRACT"],
       [new Set([poseKey("curios", 0)]), "SPACE EXTEND"],
     ] as const) {
       const seen = (player: Player) =>
-        spaceTarget({ ...viewOf(room, player), retracted }).prompt;
+        spaceTarget({ ...viewOf(room, player), switched }).prompt;
       const ahead = looking(spot, [x, EYE_HEIGHT, z], EYE_HEIGHT);
       for (let down = 3; down <= 30; down += 0.5)
         expect(

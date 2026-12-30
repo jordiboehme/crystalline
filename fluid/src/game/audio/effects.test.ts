@@ -18,6 +18,7 @@ import {
   terminalPatch,
 } from "./effects";
 import { FLASH_RISE_S } from "../render/flash";
+import { CAN_S } from "../world/propUse";
 import { midiHz, patchLength, valueAt, type Patch, type Voice } from "./patch";
 import { FIVE_TONES } from "./signature";
 
@@ -32,6 +33,8 @@ const PROPS = Object.keys({
   cloud: true,
   "blade-out": true,
   "blade-in": true,
+  "can-open": true,
+  "can-close": true,
   gun: true,
   pack: true,
   tower: true,
@@ -177,6 +180,46 @@ describe("effects", () => {
       expect(edge).toHaveLength(1);
       expect(edge[0]!.length + edge[0]!.env.r).toBeLessThan(0.4);
     }
+  });
+
+  // Mutations caught: one sound for both ways, a click before the can has
+  // stopped, a sound a laptop's speakers cannot play, or one as loud as the
+  // escape hatch's lid.
+  it("twists dully and ends in a soft metal click as the can stops", () => {
+    const [open, close] = [propPatch("can-open"), propPatch("can-close")];
+    expect(open.voices).not.toEqual(close.voices);
+    const loudest = (p: Patch) => Math.max(...p.voices.map((v) => v.gain));
+    for (const patch of [open, close]) {
+      expect(patch.loop).not.toBe(true);
+      expect(patchLength(patch)).toBeLessThan(CAN_S + 0.4);
+      expect(loudest(patch)).toBeLessThan(loudest(escapePatch(false)) * 0.75);
+      for (const v of patch.voices) {
+        const steps = v.wave === "noise" ? v.filter!.cutoff : v.pitch;
+        for (const step of steps) expect(step.value).toBeGreaterThan(200);
+      }
+      const click = patch.voices.filter((v) => v.at >= CAN_S - 0.02);
+      const twist = patch.voices.filter((v) => v.at < CAN_S - 0.02);
+      expect(click.length).toBeGreaterThan(1);
+      expect(twist.length).toBeGreaterThan(0);
+      for (const v of click) expect(v.env.a).toBeLessThanOrEqual(0.003);
+      expect(
+        Math.max(
+          ...click
+            .filter((v) => v.wave !== "noise")
+            .map((v) => valueAt(v.pitch, v.at)),
+        ),
+      ).toBeGreaterThan(1000);
+      for (const v of twist) {
+        expect(v.wave).toBe("noise");
+        expect(Math.max(...v.filter!.cutoff.map((x) => x.value))).toBeLessThan(
+          1200,
+        );
+      }
+    }
+    // The twist goes first as it opens and last as it shuts.
+    const first = (p: Patch) => Math.min(...p.voices.map((v) => v.at));
+    expect(first(open)).toBe(0);
+    expect(first(close)).toBeGreaterThan(0.5);
   });
 
   // Mutation caught: a whoosh that starts with a click, stays as bright as it

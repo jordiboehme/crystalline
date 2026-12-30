@@ -2192,13 +2192,11 @@ describe("the vault and the cup slots", () => {
     });
     expect(CURIO_CATALOGUE["foam-can"]).toEqual({
       slot: "vault",
-      variants: 2,
+      variants: 1,
       facing: "fixed",
       classes,
-      sizes: [
-        { width: 0.07, depth: 0.07, top: 0.19 },
-        { width: 0.07, depth: 0.07, top: 0.26 },
-      ],
+      // As high as the open can, so there is always room to open it.
+      sizes: [{ width: 0.07, depth: 0.07, top: 0.26 }],
     });
     expect(CURIO_CATALOGUE["water-cup"]).toEqual({
       slot: "cup",
@@ -2319,17 +2317,6 @@ describe("the vault and the cup slots", () => {
       expect([...free].sort()).toEqual([0, 1, 2, 3]);
     },
   );
-
-  it("opens the can by the curio's seed", () => {
-    const variants = new Set<number>();
-    for (let i = 0; i < 40; i++)
-      for (const c of placeCurios(
-        reseed(ROOMS[0]!.room, "can", i),
-        only("foam-can"),
-      ))
-        variants.add(c.variant);
-    expect([...variants].sort()).toEqual([0, 1]);
-  });
 });
 
 /**
