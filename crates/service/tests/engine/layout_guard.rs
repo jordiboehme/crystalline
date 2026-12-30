@@ -211,6 +211,13 @@ fn every_domain_walk_asks_the_layout() {
             "remote/src/changes.rs",
             "the_walk_keeps_the_os_code_the_4395_check_reads",
         ),
+        // Helpers of the `#[cfg(test)]` unit tests of the batched walk, over a
+        // temporary folder: the order of the entries is what they are after.
+        ("remote/src/changes.rs", "in_walk_order"),
+        (
+            "remote/src/changes.rs",
+            "the_stats_of_a_batched_walk_come_in_the_order_of_its_entries",
+        ),
         // Lists every file of a Reflection folder that is about to be copied
         // and replaced, hidden and stray ones included: whatever the layout
         // would call each one, none may be lost.

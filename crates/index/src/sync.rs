@@ -1900,8 +1900,8 @@ pub(crate) mod apply_seam {
 /// [`reindex_domains`] owns the loop, and the two callers of it need different
 /// things around each domain: the daemon claims the file-host lock before it
 /// touches a domain in collaboration mode and refreshes the generated index
-/// files after a domain changed, while the daemonless CLI does neither. Both
-/// hooks default to doing nothing, so a caller with no per-domain business
+/// files after a domain changed, while the daemonless CLI does neither. Every
+/// hook defaults to doing nothing, so a caller with no per-domain business
 /// passes [`NoReindexHooks`] and reads the driver as a plain loop.
 ///
 /// The `before_domain` hook runs with the store lock held and is handed the
@@ -1921,8 +1921,17 @@ pub trait ReindexHooks: Send + Sync {
 
     /// Called after a domain's apply committed, with no store lock held, and
     /// once more with the report of its reparse when that changed something
-    /// ([`crate::reparse`]).
+    /// ([`crate::reparse`]) and [`ReindexHooks::reparse`] did not do it.
     async fn after_apply(&self, _name: &str, _report: &SyncReport) {}
+
+    /// Called, with no store lock held, where an incremental run compares a
+    /// domain after a parser change ([`crate::reparse`]), once every domain is
+    /// walked. `None` leaves the reparse to the driver. `Some` means the hook
+    /// did it, or left it out on purpose, and announced what changed and what
+    /// failed itself: the driver only folds the report into the domain's own.
+    async fn reparse(&self, _name: &str, _domain: DomainId, _root: &Path) -> Option<SyncReport> {
+        None
+    }
 
     /// Called, with no store lock held, when a walk of `name` was not
     /// applied; `why` says why. `host_lost` when another instance took the
@@ -2080,6 +2089,10 @@ pub async fn reindex_domains(
     // walked, so none waits for the comparison of a large one.
     if !force {
         for ((name, root), (domain, report)) in walked.into_iter().zip(&mut applied) {
+            if let Some(reparsed) = hooks.reparse(name, *domain, root).await {
+                report.add_reparse(reparsed);
+                continue;
+            }
             let mut reparsed = SyncReport {
                 domain: name.clone(),
                 ..SyncReport::default()
@@ -2185,8 +2198,9 @@ impl SyncReport {
         self.links_resolved += reparsed.links_resolved;
         // The walk may have failed on the same files already.
         self.unread = self.unread.max(reparsed.unread);
+        let mut named: HashSet<String> = self.failed.iter().map(|(path, _)| path.clone()).collect();
         for failure in reparsed.failed {
-            if !self.failed.iter().any(|(path, _)| *path == failure.0) {
+            if named.insert(failure.0.clone()) {
                 self.failed.push(failure);
             }
         }
@@ -3107,5 +3121,27 @@ pub(crate) mod upgrade_fixture {
             PARSE_GENERATION
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), WRAPPED);
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    /// The walk and the reparse may fail on the same file: it is named once,
+    /// with the reason of the walk.
+    #[test]
+    fn add_reparse_keeps_one_line_per_failed_path() {
+        let failed = |failed: &[(&str, &str)]| SyncReport {
+            failed: failed
+                .iter()
+                .map(|(path, why)| (path.to_string(), why.to_string()))
+                .collect(),
+            ..SyncReport::default()
+        };
+        let mut report = failed(&[("a", "walk"), ("b", "walk")]);
+        report.add_reparse(failed(&[("b", "reparse"), ("c", "reparse")]));
+        let expected = failed(&[("a", "walk"), ("b", "walk"), ("c", "reparse")]);
+        assert_eq!(report.failed, expected.failed);
     }
 }

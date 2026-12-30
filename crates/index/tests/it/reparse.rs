@@ -1749,6 +1749,69 @@ parity!(
     a_reindex_walks_every_domain_first
 );
 
+/// A caller that reparses itself, as the daemon does.
+#[derive(Default)]
+struct ReparsesItself {
+    told: Told,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl crystalline_index::ReindexHooks for ReparsesItself {
+    async fn after_apply(&self, name: &str, report: &SyncReport) {
+        self.told.after_apply(name, report).await;
+    }
+
+    async fn reparse(&self, name: &str, _domain: DomainId, _root: &Path) -> Option<SyncReport> {
+        self.asked.lock().unwrap().push(name.to_string());
+        let change = crystalline_index::PathChange {
+            kind: crystalline_index::PathChangeKind::Modified,
+            path: "a.md".to_string(),
+            from: None,
+            from_permalink: None,
+            permalink: None,
+            checksum: None,
+        };
+        Some(SyncReport {
+            domain: name.to_string(),
+            updated: 1,
+            changes: vec![change],
+            ..SyncReport::default()
+        })
+    }
+}
+
+/// A hook that reparses a domain keeps the driver from it: the driver folds
+/// its report in and tells nobody about it. A forced run parses every file, so
+/// it asks no hook.
+async fn a_hook_that_reparses(store: Arc<StoreLock<dyn Store>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("one");
+    let domain = three_staged_as(&*store.lock().await, "one", &root).await;
+    std::fs::write(root.join("new.md"), OTHER).unwrap();
+    let targets = [("one".to_string(), root)];
+    let hooks = ReparsesItself::default();
+    let reports = crystalline_index::reindex_domains(&*store, &targets, &params(), None, &hooks)
+        .await
+        .unwrap();
+    let new = ("one".to_string(), vec!["new.md".to_string()]);
+    assert_eq!(*hooks.told.0.lock().unwrap(), [new], "the walk's alone");
+    assert_eq!(*hooks.asked.lock().unwrap(), ["one"]);
+    assert_eq!((reports[0].added, reports[0].updated), (1, 1));
+    assert!(reports[0].changes.iter().any(|c| c.path == "a.md"));
+    assert_eq!(generation(&*store.lock().await, domain).await, 0);
+
+    let full = Some(crystalline_index::RebuildKind::Full);
+    crystalline_index::reindex_domains(&*store, &targets, &params(), full, &hooks)
+        .await
+        .unwrap();
+    assert_eq!(hooks.asked.lock().unwrap().len(), 1);
+}
+parity!(
+    a_hook_that_reparses_keeps_the_driver_from_reparsing,
+    a_hook_that_reparses
+);
+
 // --- engrams that move while the reparse runs ------------------------------------------
 
 /// Move files and their rows as a rename on disk and the walk that settles it

@@ -4065,7 +4065,7 @@ async fn reindex_dispatch(
             print_value(&data, json);
             print_embed_scheduled(&data, json);
             print_embed_paused(&data, json);
-            Ok(())
+            cmd::reindex_failure(&data).map_or(Ok(()), Err)
         }
         // An index that will not open is the one failure where this verb has
         // something to say that the shared wording cannot: `--full` opens

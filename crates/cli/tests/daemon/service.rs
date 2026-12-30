@@ -7926,3 +7926,84 @@ fn a_loopback_public_url_keeps_auth_mcp_off() {
     let _ = env.run(&["ctl", "shutdown"]);
     let _ = child.wait();
 }
+
+/// `crystalline reindex` on a daemon that cannot compare one domain after a
+/// parser change: the answer names the domain and the reason and has the other
+/// one, and the command ends with an error that names the domain, so a script
+/// does not take the index for complete.
+#[test]
+fn a_reindex_with_a_domain_that_cannot_be_compared_goes_on_and_ends_with_an_error() {
+    let env = Env::new("reparsefail");
+    env.setup_domain("eng");
+    env.setup_domain("ops");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let db = env.state_dir().join("index.db");
+        let database = turso::Builder::new_local(db.to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let conn = database.connect().unwrap();
+        for sql in [
+            "UPDATE domain SET parse_generation = 0",
+            "CREATE TRIGGER refuse_eng BEFORE UPDATE OF parse_generation ON domain \
+             WHEN NEW.name = 'eng' BEGIN SELECT RAISE(ABORT, 'eng is refused'); END",
+        ] {
+            conn.execute(sql, ()).await.unwrap();
+        }
+    });
+    let mut mcp = Mcp::spawn(&env);
+    mcp.initialize();
+    env.wait_ready();
+
+    // While the daemon's first sync still compares `eng`, a reindex leaves it
+    // to that sync, which is no failure.
+    let started = Instant::now();
+    let (answer, err) = loop {
+        let (ok, out, err) = env.run_full(&["reindex", "--json"]);
+        let answer: Value = serde_json::from_str(&out).expect("the answer is printed");
+        assert_eq!(ok, answer["failed"] == json!([]), "{out}{err}");
+        if !ok || started.elapsed() > Duration::from_secs(20) {
+            break (answer, err);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(err.contains("could not be reindexed: eng"), "{err}");
+    assert!(!err.contains("scanned"), "{err}");
+    assert_eq!(answer["failed"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["failed"][0]["domain"], "eng", "{answer}");
+    let why = answer["failed"][0]["error"].as_str().unwrap();
+    assert!(why.contains("eng is refused"), "{answer}");
+    let reports = answer["reports"].as_array().unwrap();
+    assert!(reports.iter().any(|r| r["domain"] == "ops"), "{answer}");
+
+    drop(mcp);
+    let _ = env.run(&["ctl", "shutdown"]);
+}
+
+/// A single file that cannot be read is in the answer of `crystalline reindex`
+/// and is no reason to end with an error.
+#[test]
+fn a_reindex_with_an_unreadable_file_ends_well() {
+    let env = Env::new("reindexfile");
+    env.setup_domain("eng");
+    let mut mcp = Mcp::spawn(&env);
+    mcp.initialize();
+    env.wait_ready();
+    std::fs::write(
+        env.dir.join("kb-eng/broken.md"),
+        "---\ntype: [engram\n---\n\n# Broken\n",
+    )
+    .unwrap();
+    let (ok, out, err) = env.run_full(&["reindex", "--json"]);
+    assert!(ok, "{out}{err}");
+    let answer: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(answer["failed"], json!([]), "{answer}");
+    assert_eq!(
+        answer["reports"][0]["failed"][0][0], "broken.md",
+        "{answer}"
+    );
+
+    drop(mcp);
+    let _ = env.run(&["ctl", "shutdown"]);
+}
