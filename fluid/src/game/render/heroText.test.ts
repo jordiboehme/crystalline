@@ -378,7 +378,9 @@ const codeOf = (src: string): string =>
  * `CONSOLE_PLAY` from before 2.6d, 2.6d's own `SAUCER_PICTURE`,
  * `CAPSULE_LOGO`, `SIGNATURE`, `SPACE_BADGE` and `COMPUTER_LOGO`, and
  * 2.6f's own `HAMMER_RUNES`, and the garden gnome behind the escape hatch
- * (`GNOME`), and the dots on the hanging figure's drums (`DRUM_DOTS`).
+ * (`GNOME`), the dots on the hanging figure's drums (`DRUM_DOTS`), and the photo
+ * console's photograph and the bars under it (`CONSOLE_PHOTO`,
+ * `CONSOLE_READOUT`).
  * `PLAQUE_LINES`
  * (`finds.ts`) is left out on purpose: it is `readonly (readonly
  * string[])[]` built from `textRows`, so its digits and letters are
@@ -389,6 +391,8 @@ const APPROVED_PICTURES = new Set([
   "QUESTION_MARK",
   "CONSOLE_TITLE",
   "CONSOLE_PLAY",
+  "CONSOLE_PHOTO",
+  "CONSOLE_READOUT",
   "SAUCER_PICTURE",
   "CAPSULE_LOGO",
   "SIGNATURE",

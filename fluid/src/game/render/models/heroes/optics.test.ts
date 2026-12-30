@@ -6,11 +6,11 @@
  * too, the slab keeps its 1 : 4 : 9, the turret's eye looks out of its
  * front and a seam splits its shell, the eye panel is a portrait plate
  * at the original's true size with a small dot at the middle of its
- * lens, the photo console's picture leans back, and the laser desk's
+ * lens, the photo console's cross lies over its photograph, and the laser desk's
  * laser stands on the floor behind its stool and fires into the sitter's
  * back (0.25.1). The marks: the eye panel's two words on its badge, the
  * first on the black and the last on the blue field, the photo console's
- * wordmark on the lip beside its print slot, and the laser desk
+ * wordmark on the plate under its tube, and the laser desk
  * terminal's two blue lines and its boxed mark on its screen.
  */
 
@@ -95,12 +95,11 @@ const EYE_PANEL_SIZE = {
 };
 
 /**
- * The photo console's lip under its screen, as `PHOTO_CONSOLE` builds it:
- * the upright strip of the hood at d 0.45 from the deck's back edge (h
- * 0.95) to the screen face's foot (h 1.0), out to the hood's half width;
- * the print slot takes `a` -0.2 to 0.2 of it.
+ * The photo console's small plate under its tube, as `PHOTO_CONSOLE`
+ * builds it: its span and height band and its front, 8 mm proud of the
+ * case's face at d 0.6.
  */
-const LIP = { d: 0.45, h0: 0.95, h1: 1.0, slot: 0.2, half: 0.52 };
+const PLATE = { d: 0.608, a0: -0.222, a1: 0.002, h0: 0.905, h1: 0.975 };
 
 /** The one part of a list, failing the test when there is not exactly one. */
 function one(parts: readonly Part[]): Part {
@@ -108,6 +107,14 @@ function one(parts: readonly Part[]): Part {
   const p = parts[0];
   if (!p) throw new Error("no part");
   return p;
+}
+
+/** The one box of a list, failing the test when there is not exactly one. */
+function only(boxes: readonly { lo: V3; hi: V3 }[]): { lo: V3; hi: V3 } {
+  expect(boxes).toHaveLength(1);
+  const b = boxes[0];
+  if (!b) throw new Error("no box");
+  return b;
 }
 
 /** The bounds of a list of local points. */
@@ -446,23 +453,30 @@ describe("optics hero models", () => {
     }
   });
 
-  it("the photo console's picture leans back", () => {
+  it("the photo console's cross crosses in the middle of its photograph, in front of it", () => {
+    // Mutation caught: the cross off the middle, behind the picture, or the
+    // picture not filling the tube.
     const glows = partsOf("photo-console")
       .filter((p) => p.flag === FLAG.emissive)
-      .map(local);
-    const picture = glows.reduce((f, p) => {
-      const area = (q: V3[]) => {
-        const b = bounds(q);
-        return (b.hi[0] - b.lo[0]) * (b.hi[2] - b.lo[2]);
-      };
-      return area(p) > area(f) ? p : f;
-    });
-    const b = bounds(picture);
-    const dAt = (h: number) =>
-      Math.max(
-        ...picture.filter((q) => Math.abs(q[2] - h) < 0.01).map((q) => q[1]),
-      );
-    expect(dAt(b.lo[2]) - dAt(b.hi[2])).toBeGreaterThan(0.05);
+      .map((p) => bounds(local(p)));
+    const wide = (b: { lo: V3; hi: V3 }) => b.hi[0] - b.lo[0];
+    const tall = (b: { lo: V3; hi: V3 }) => b.hi[2] - b.lo[2];
+    const front = Math.max(...glows.map((b) => b.hi[1]));
+    const cross = glows.filter((b) => b.hi[1] > front - 1e-6);
+    const bar = only(cross.filter((b) => wide(b) > 0.4));
+    const post = only(cross.filter((b) => tall(b) > 0.4));
+    const all = {
+      lo: Math.min(...glows.map((b) => b.lo[0])),
+      hi: Math.max(...glows.map((b) => b.hi[0])),
+    };
+    const mid = (post.lo[0] + post.hi[0]) / 2;
+    expect(mid).toBeCloseTo((all.lo + all.hi) / 2, 6);
+    expect((bar.lo[2] + bar.hi[2]) / 2).toBeCloseTo(
+      (post.lo[2] + post.hi[2]) / 2,
+      6,
+    );
+    const back = Math.min(...glows.map((b) => b.lo[1]));
+    expect(front - back).toBeGreaterThan(0.005);
   });
 
   it("names the eye panel on its badge, the words split as the original splits them (2.6f C13)", () => {
@@ -525,20 +539,20 @@ describe("optics hero models", () => {
     for (const h of sizes) expect(h).toBeCloseTo(sizes[0] ?? NaN, 9);
   });
 
-  it("prints the photo console's wordmark in its own dark ink on the lip beside the print slot (2.6f C13)", () => {
+  it("prints the photo console's wordmark in its own dark ink on the plate under its tube (2.6f C13)", () => {
     // Mutation caught: the wordmark missing or set from the wrong string,
-    // over the slot, off the lip, floating or sunk, or below the floor.
+    // off its plate, floating or sunk, or below the floor.
     expect(runsOfLines(MARKS.deskBadge)).toBeGreaterThan(3);
     const ink = inked(partsOf("photo-console"), DESK_BADGE_INK, "panel");
     expect(ink).toHaveLength(runsOfLines(MARKS.deskBadge));
     for (const p of ink) {
       expect(heightOf(p)).toBeGreaterThanOrEqual(0.003 - 1e-9);
       for (const q of local(p)) {
-        expect(q[1]).toBeCloseTo(LIP.d + DECAL_LIFT, 9);
-        expect(q[2]).toBeGreaterThanOrEqual(LIP.h0 - 1e-9);
-        expect(q[2]).toBeLessThanOrEqual(LIP.h1 + 1e-9);
-        expect(q[0]).toBeGreaterThanOrEqual(LIP.slot - 1e-9);
-        expect(q[0]).toBeLessThanOrEqual(LIP.half + 1e-9);
+        expect(q[1]).toBeCloseTo(PLATE.d + DECAL_LIFT, 9);
+        expect(q[2]).toBeGreaterThanOrEqual(PLATE.h0 - 1e-9);
+        expect(q[2]).toBeLessThanOrEqual(PLATE.h1 + 1e-9);
+        expect(q[0]).toBeGreaterThanOrEqual(PLATE.a0 - 1e-9);
+        expect(q[0]).toBeLessThanOrEqual(PLATE.a1 + 1e-9);
       }
     }
   });
