@@ -335,7 +335,7 @@ describe("the office models", () => {
     // Mutation caught: the numbers out of order, a row reversed, a number
     // mirrored, the rows swapped, a number set at its own pixel.
     const parts = partsOf("lottery-ticket");
-    const ink = tinted(parts, TICKET_INK);
+    const ink = tinted(parts, facetRgb(TICKET_INK));
     expect(TICKET_SLOTS).toHaveLength(MARKS.numbers.length);
     const sizes = new Set<number>();
     MARKS.numbers.forEach((n, i) => {

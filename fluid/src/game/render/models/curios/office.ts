@@ -67,11 +67,13 @@ import { MARK_PROUD, WIDE_M, WIDE_N } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
   curioHalf,
+  facet,
   facetTint,
   flatText,
   leaf,
   WIDE_K,
   type CurioRecipe,
+  type Point,
 } from "./common";
 
 /** Every office curio is built in this frame, at the origin. */
@@ -428,8 +430,26 @@ export const TICKET_BAND: Rgb = [0.88, 0.35, 0.15];
 /** The numbers: a dark ink. */
 export const TICKET_INK: Rgb = [0.1, 0.1, 0.13];
 
-/** The ticket's measures, in metres: the paper's thickness and the band's reach in from the back edge. */
-export const TICKET = { paper: 0.0005, band: 0.012 } as const;
+/** The ticket's border: a leaf green. */
+const TICKET_GREEN: Rgb = [0.3, 0.55, 0.14];
+
+/** The sun on the band: a warm yellow. */
+const TICKET_SUN: Rgb = [1.0, 0.78, 0.16];
+
+/** The frame round the last number: a plum red. */
+const TICKET_FRAME: Rgb = [0.55, 0.08, 0.2];
+
+/**
+ * The ticket's measures, in metres: the paper's thickness, the band's reach
+ * in from the back edge, the border's width, and the sun's middle along,
+ * its radius and its rays' reach.
+ */
+export const TICKET = {
+  paper: 0.0005,
+  band: 0.012,
+  border: 0.0016,
+  sun: { a: 0.014, r: 0.0045, ray: 0.0105 },
+} as const;
 
 /**
  * The numbers' slots, in `MARKS.numbers` order, each `[a0, a1, d0, d1]`:
@@ -450,19 +470,70 @@ export const TICKET_SLOTS: readonly (readonly [
   [-0.03, 0, 0.03].map((a) => [a - 0.011, a + 0.011, d0, d1] as const),
 );
 
-/** The lottery ticket: paper, band and the six numbers. */
-const lotteryTicket: CurioRecipe = ({ k, s, kind, variant }) => {
+/**
+ * The lottery ticket: cream paper in a green border, along its back an
+ * orange band with a rising sun, and the six numbers, the last one framed.
+ */
+const lotteryTicket: CurioRecipe = ({ k, kitAt, s, kind, variant }) => {
   const { hw, hd, top } = curioHalf(kind, variant);
-  const p = TICKET.paper;
+  const T = TICKET;
+  const p = T.paper;
   k.box(-hw, hw, -hd, hd, 0, p, s.tinted(TICKET_PAPER));
-  k.box(-hw, hw, -hd, -hd + TICKET.band, p, p + 0.0003, s.tinted(TICKET_BAND));
-  const ink = slab(k, p, top, s.tinted(TICKET_INK));
+  const low = p + 0.0003;
+  const band = -hd + T.band;
+  k.box(-hw, hw, -hd, band, p, low, s.tinted(TICKET_BAND));
+  const b = T.border;
+  const green = leaf(kitAt, low, facetTint(s, TICKET_GREEN));
+  green(-hw, -hw + b, band, hd - b);
+  green(hw - b, hw, band, hd - b);
+  green(-hw, hw, hd - b, hd);
+  green(-hw, hw, band, band + 0.0008);
+  // The sun over the band's front edge: half a disc and seven rays.
+  const sun = facetTint(s, TICKET_SUN);
+  const at = (r: number, deg: number): Point => {
+    const t = (deg * Math.PI) / 180;
+    return [T.sun.a + r * Math.cos(t), band - r * Math.sin(t), top];
+  };
+  const under: Point = [0, 0, -1];
+  facet(
+    kitAt,
+    [0, 36, 72, 108, 144, 180].map((deg) => at(T.sun.r, deg)),
+    under,
+    sun,
+  );
+  for (const deg of [12, 38, 64, 90, 116, 142, 168])
+    facet(
+      kitAt,
+      [
+        at(T.sun.r + 0.001, deg - 9),
+        at(T.sun.ray, deg),
+        at(T.sun.r + 0.001, deg + 9),
+      ],
+      under,
+      sun,
+    );
+  const ink = leaf(kitAt, top, facetTint(s, TICKET_INK));
   MARKS.numbers.forEach((n, i) => {
     const slot = TICKET_SLOTS[i];
     if (slot === undefined)
       throw new Error("the lottery ticket has no slot for a number");
     flatText(n, slot, ink);
   });
+  // The frame round the last number.
+  const last = TICKET_SLOTS[TICKET_SLOTS.length - 1];
+  if (last === undefined) return;
+  const [a0, a1, d0, d1] = [
+    last[0] - 0.0012,
+    last[1] + 0.0012,
+    last[2] - 0.0018,
+    last[3] + 0.0018,
+  ];
+  const frame = leaf(kitAt, low, facetTint(s, TICKET_FRAME));
+  const w = 0.0007;
+  frame(a0, a1, d0, d0 + w);
+  frame(a0, a1, d1 - w, d1);
+  frame(a0, a0 + w, d0 + w, d1 - w);
+  frame(a1 - w, a1, d0 + w, d1 - w);
 };
 
 // --- 5.25 inch disk ----------------------------------------------------------
