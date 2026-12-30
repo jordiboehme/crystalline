@@ -12,8 +12,10 @@ import type { ScreenId } from "./index";
 /**
  * A screen's glass in its carrier's own frame, in metres: across from `a0` to
  * `a1`, from `h0` up to `h1`, and `d`, how far out towards the front the face
- * of the tube is. The picture is drawn just in front of it
- * (`buildRoomMesh`).
+ * of the tube is. The picture is drawn `DECAL_LIFT`, 1 cm, in front of it
+ * (`buildRoomMesh`), since less flickers across a large hall. So a model sets
+ * its tube's face more than 1 cm behind the front of its bezel, or the picture
+ * stands out of the case.
  */
 export interface ScreenPane {
   a0: number;

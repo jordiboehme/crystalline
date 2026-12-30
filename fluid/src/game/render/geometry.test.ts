@@ -292,7 +292,7 @@ describe("buildRoomMesh details", () => {
         expect(quad).toHaveLength(6);
         const f = frameAt([s.x * CELL, 0, s.y * CELL], turn);
         const at = quad.map((v) => toLocal(f, [...v.pos]));
-        for (const q of at) expect(q[1]).toBeCloseTo(s.pane.d + 0.002, 5);
+        for (const q of at) expect(q[1]).toBeCloseTo(s.pane.d + DECAL_LIFT, 5);
         // The picture's lower left corner is the pane's, seen from in front.
         quad.forEach((v, i) => {
           const [a, , h] = at[i]!;

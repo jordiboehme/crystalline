@@ -9,7 +9,8 @@
  * and with reduced motion once, at `screenStillAt`.
  *
  * No picture flashes: `index.test.ts` holds every one of them to at most
- * three changes a second of more than a quarter of its blocks.
+ * three changes a second of more than a quarter of its blocks, and to a small
+ * step in the brightness of the whole picture.
  */
 
 import { defrag } from "./defrag";

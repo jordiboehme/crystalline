@@ -1,13 +1,15 @@
 /**
  * Test support for the views outside and the live screens: a canvas context
  * that writes down what is called on it, one that really paints, since jsdom
- * has none, and the check that finds a picture that flashes.
+ * has none, and the checks that find a picture that flashes.
  *
  * `paintingContext` knows the calls the views use (`brush.ts`): filled
  * rectangles and filled paths of lines and ellipses, moves, turns, scales
  * and see-through paint. A pixel is one sample in its middle, with no
  * smoothing, and `fillText` paints the box its letters stand in, which is
- * more than the letters, so a limit held here is held on the screen too.
+ * more than the letters, so a limit held here is held on the screen too. It
+ * reads the font's size, the alignment and the baseline, and throws at one it
+ * does not know.
  */
 
 import { SIDE, type Ctx } from "./brush";
@@ -47,6 +49,25 @@ function rgb(colour: string): [number, number, number] {
   ];
 }
 
+/** A letter's box, wide and tall, as a share of its font's size. */
+const LETTER_BOX = 0.75;
+
+/** Which part of a text's width is left of the point it is drawn at. */
+const LEFT_OF: Partial<Record<string, number>> = {
+  left: 0,
+  start: 0,
+  center: 0.5,
+  right: 1,
+  end: 1,
+};
+
+/** The size in a font such as `bold 12px Arial`, in pixels. */
+function fontSize(font: string): number {
+  const size = /(?:^|\s)(\d+(?:\.\d+)?)px\s/.exec(font)?.[1];
+  if (size === undefined) throw new Error(`no font size in: ${font}`);
+  return Number(size);
+}
+
 /**
  * A context that paints on a canvas of `side` pixels, one sample every `step`
  * pixels each way.
@@ -59,7 +80,6 @@ export function paintingContext(
   const pixels = new Uint8Array(n * n * 3);
   type Matrix = [number, number, number, number, number, number];
   let m: Matrix = [1, 0, 0, 1, 0, 0];
-  const stack: { m: Matrix; alpha: number }[] = [];
   let path: [number, number][] = [];
   const times = ([a, b, c, d, e, f]: Matrix) => {
     const [A, B, C, D, E, F] = m;
@@ -76,7 +96,15 @@ export function paintingContext(
     m[0] * x + m[2] * y + m[4],
     m[1] * x + m[3] * y + m[5],
   ];
-  const state = { fillStyle: "#000", globalAlpha: 1 };
+  // What a canvas starts with.
+  const state = {
+    fillStyle: "#000",
+    globalAlpha: 1,
+    font: "10px sans-serif",
+    textAlign: "start",
+    textBaseline: "alphabetic",
+  };
+  const stack: { m: Matrix; state: typeof state }[] = [];
   /** Fills a closed outline in canvas pixels, by the winding rule. */
   const paint = (outline: readonly (readonly [number, number])[]) => {
     const colour = rgb(state.fillStyle);
@@ -112,21 +140,27 @@ export function paintingContext(
   const box = (x: number, y: number, w: number, h: number) =>
     paint([to(x, y), to(x + w, y), to(x + w, y + h), to(x, y + h)]);
   const calls = {
-    save: () => stack.push({ m, alpha: state.globalAlpha }),
+    save: () => stack.push({ m, state: { ...state } }),
     restore: () => {
       const s = stack.pop();
       if (s === undefined) throw new Error("restore without a save");
       m = s.m;
-      state.globalAlpha = s.alpha;
+      Object.assign(state, s.state);
     },
     translate: (x: number, y: number) => times([1, 0, 0, 1, x, y]),
     scale: (x: number, y: number) => times([x, 0, 0, y, 0, 0]),
     rotate: (a: number) =>
       times([Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), 0, 0]),
     fillRect: box,
-    fillText: (text: string, x: number, y: number, width: number) => {
-      const w = Math.min(width, text.length * 9);
-      box(x - w / 2, y - 9, w, 9);
+    fillText: (text: string, x: number, y: number, width = Infinity) => {
+      const letter = LETTER_BOX * fontSize(state.font);
+      const left = LEFT_OF[state.textAlign];
+      if (left === undefined)
+        throw new Error(`no alignment: ${state.textAlign}`);
+      if (state.textBaseline !== "alphabetic")
+        throw new Error(`no baseline: ${state.textBaseline}`);
+      const w = Math.min(width, text.length * letter);
+      box(x - left * w, y - letter, w, letter);
     },
     beginPath: () => (path = []),
     closePath: () => undefined,
@@ -221,6 +255,33 @@ export function jumpsPerSecond(
     0,
     ...jumps.map((i) => jumps.filter((j) => j >= i && j < i + fps).length),
   );
+}
+
+/**
+ * The furthest the mean of a whole picture goes from one of `frames` pictures
+ * to the next, of 255: that of its red, its green or its blue, whichever goes
+ * furthest.
+ */
+export function brightnessStep(
+  frame: (i: number) => Uint8Array,
+  frames: number,
+): number {
+  const means = (i: number) => {
+    const picture = frame(i);
+    const sums = [0, 0, 0];
+    picture.forEach((v, at) => (sums[at % 3]! += v));
+    return sums.map((sum) => (3 * sum) / picture.length);
+  };
+  let furthest = 0;
+  let before = means(0);
+  for (let i = 1; i < frames; i++) {
+    const next = means(i);
+    next.forEach((mean, c) => {
+      furthest = Math.max(furthest, Math.abs(mean - before[c]!));
+    });
+    before = next;
+  }
+  return furthest;
 }
 
 /**

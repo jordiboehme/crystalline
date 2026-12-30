@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { LAYER_SIZE } from "../layers";
 import {
   blockMeans,
+  brightnessStep,
   changed,
   jumpsPerSecond,
   paintingContext,
@@ -20,6 +21,12 @@ import {
 
 /** Pixels a side of the blocks the flash check looks at. */
 const BLOCK = 8;
+
+/**
+ * How far the mean of the whole picture may go between two pictures, of 255:
+ * a fiftieth of the full range.
+ */
+const STEP = 5;
 
 const LINE: ScreenState = { line: true };
 
@@ -74,14 +81,29 @@ describe("the live screens", () => {
     "%s never changes a quarter of its blocks more than three times a second",
     (id) => {
       // Binding, for people whom flashing light makes ill. A block of 8 by 8
-      // pixels is looked at as one, so fine grain passes and a picture that
-      // gets brighter or darker does not. Mutation caught: a flicker of the
-      // whole tube.
+      // pixels is looked at as one, so fine grain passes. A block counts as
+      // changed from a tenth of the full range: what is fainter, or comes
+      // three times a second at most, is left to the next check. Mutation
+      // caught: large parts that go bright and dark.
       const fps = SCREEN_FPS[id];
       for (const state of [NO_SCREEN_STATE, LINE])
         expect(
           jumpsPerSecond((i) => blocks(id, i / fps, state), 3 * fps + 1, fps),
         ).toBeLessThanOrEqual(3);
+    },
+    30_000,
+  );
+
+  it.each(SCREEN_IDS)(
+    "%s keeps the brightness of the whole picture between two pictures",
+    (id) => {
+      // Mutation caught: a tube that flickers as a whole, too faintly or too
+      // seldom for the check above.
+      const fps = SCREEN_FPS[id];
+      for (const state of [NO_SCREEN_STATE, LINE])
+        expect(
+          brightnessStep((i) => blocks(id, i / fps, state), 3 * fps + 1),
+        ).toBeLessThanOrEqual(STEP);
     },
     30_000,
   );
@@ -118,5 +140,26 @@ describe("the flash check on blocks", () => {
     expect(jumpsPerSecond(grain, 37, 12)).toBe(12);
     expect(jumps(grain)).toBe(0);
     expect(jumps(flicker)).toBe(12);
+  });
+
+  it("finds a whole tube that flickers faintly or once, in any colour", () => {
+    // The check on the whole picture, on flickers that the check on blocks
+    // lets pass. Mutation caught: the colours averaged into one grey.
+    const step = (frame: (i: number) => Uint8Array) =>
+      brightnessStep((i) => blockMeans(frame(i), 64, BLOCK), 37);
+    const faint = (i: number) => picture(64, () => 100 + (i % 2) * 20);
+    const once = (i: number) => picture(64, () => (i < 20 ? 0 : 200));
+    const blue = (i: number) =>
+      faint(i).map((v, at) => (at % 3 === 2 ? 100 + (i % 2) * 8 : v & 0));
+    for (const frame of [faint, once, blue])
+      expect(
+        jumpsPerSecond((i) => blockMeans(frame(i), 64, BLOCK), 37, 12),
+      ).toBeLessThanOrEqual(3);
+    expect(step(faint)).toBe(20);
+    expect(step(once)).toBe(200);
+    expect(step(blue)).toBe(8);
+    for (const frame of [faint, once, blue])
+      expect(step(frame)).toBeGreaterThan(STEP);
+    expect(step((i) => picture(64, (x, y) => ((x + y + i) % 2) * 255))).toBe(0);
   });
 });

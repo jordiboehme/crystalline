@@ -643,12 +643,9 @@ function scaffold(b: Builder, box: Box, ceiling: number, s: Surface) {
     b.box([ax, MID_RAIL, z], [bx, MID_RAIL + POLE, z + POLE], s);
 }
 
-/** How far a live screen's picture is in front of its tube's face, in metres. */
-const SCREEN_LIFT = 0.002;
-
 /**
  * The pictures of the room's live screens: one quad each on the screen's own
- * layer, just in front of the glass of the prop or hero that carries it. They
+ * layer, `DECAL_LIFT` in front of the glass of the prop or hero that carries it. They
  * are the room's and not the carrier's, whose one mesh serves every room and
  * so cannot name a room's layer.
  */
@@ -661,7 +658,7 @@ function buildScreens(
     kitAt(frameAt([x * CELL, 0, y * CELL], turn)).panel(
       pane.a0,
       pane.a1,
-      pane.d + SCREEN_LIFT,
+      pane.d + DECAL_LIFT,
       pane.h0,
       pane.h1,
       { layer: layerOf(key), tint: PANE_TINT, flag: FLAG.emissive },
