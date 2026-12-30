@@ -208,6 +208,21 @@ const L_SHAPE: [number, number][] = [
 ];
 const L_AREA = 0.65;
 
+/** Three four-cornered rings that widen and narrow again. */
+const LOFT: [number, number, number][][] = [
+  [0, 0.3],
+  [0.5, 0.4],
+  [1, 0.2],
+].map(([h = 0, a = 0]) => [
+  [-a, -0.2, h],
+  [a, -0.2, h],
+  [a, 0.2, h],
+  [-a, 0.2, h],
+]);
+
+/** The point a loft is drawn in to. */
+const TIP: [number, number, number] = [0, 0, 0.8];
+
 const CASES: Case[] = [
   {
     name: "box",
@@ -386,6 +401,29 @@ const CASES: Case[] = [
     bounds: [-0.2, 0.4, -0.1, 0.5, 0, 1],
     closed: ngon(12, 0.3) * 1,
     outward: fromCentre([-0.2, 0.4, -0.1, 0.5, 0, 1]),
+  },
+  {
+    name: "loft",
+    emit: (k) => {
+      k.loft(LOFT, S);
+    },
+    count: 6 * 4 * 3 - 12,
+    bounds: [-0.4, 0.4, -0.2, 0.2, 0, 1],
+    closed: true,
+    outward: fromCentre([-0.4, 0.4, -0.2, 0.2, 0, 1]),
+  },
+  {
+    name: "loft with its rings the other way round, drawn in to a point",
+    emit: (k) => {
+      k.loft(
+        [[...(LOFT[0] ?? [])].reverse(), Array.from({ length: 4 }, () => TIP)],
+        S,
+      );
+    },
+    count: 4 * 3 + 6,
+    bounds: [-0.3, 0.3, -0.2, 0.2, 0, 0.8],
+    closed: (0.6 * 0.4 * 0.8) / 3,
+    outward: fromCentre([-0.3, 0.3, -0.2, 0.2, 0, 0.5]),
   },
   {
     name: "panel",

@@ -99,14 +99,23 @@ const lerp2 = (p: P2, q: P2, t: number): [number, number] => [
 const across = (pts: readonly P2[]): [number, number][] =>
   pts.map(([d, h]) => [-d, h]);
 
-/** The head's armour: a deep violet. */
-const HEAD_VIOLET: Rgb = [0.35, 0.15, 0.45];
+/** The head's armour: a strong violet. */
+const HEAD_VIOLET: Rgb = [0.42, 0.21, 0.66];
 
-/** The head's trim lines: lime green. */
-const HEAD_LIME: Rgb = [0.65, 0.85, 0.15];
+/** The head's cheek fins, chin and horn bands: a fresh green. */
+const HEAD_GREEN: Rgb = [0.36, 0.78, 0.22];
 
-/** The head's eyes: a yellow-green that breathes. */
-const HEAD_EYE: Rgb = [0.8, 1.0, 0.3];
+/** The vents in the cheek fins: red. */
+const HEAD_VENT: Rgb = [0.72, 0.08, 0.08];
+
+/** The head's lower face: a cool grey. */
+const HEAD_JAW: Rgb = [0.5, 0.52, 0.62];
+
+/** The front of the head's neck: orange. */
+const HEAD_THROAT: Rgb = [0.95, 0.5, 0.08];
+
+/** The head's eyes: a warm yellow that breathes. */
+const HEAD_EYE: Rgb = [1.0, 0.85, 0.3];
 
 /** The dark face the eyes sit in, deep under the brow. */
 const HEAD_FACE: Rgb = [0.08, 0.05, 0.1];
@@ -201,40 +210,28 @@ function taperedSegments(
  *   heights; `clamp`: on each side a post at the neck's `d` and a bar
  *   from it in to the neck, `a` from `in` to `out`, half depth and
  *   heights;
- * - `neck`: the neck's centre along `d`, its radius and heights, from
- *   the saddle up into the skull;
+ * - `neck`: the neck's centre along `d`;
  * - `hoses`: `[side, d, h]` for each hose: it runs level from inside the
  *   neck (`hoseIn`) out to the rail at `a = side * hoseOut` at height
  *   `h`, then down into the rail; `hoseR` its radius;
- * - `skull`: a row of overlapping squashed balls `[a, d, h, r, down,
- *   up]` (`ovoid`), from the face back, each smaller and higher than the
- *   last, so the helmet is long, narrow and swept back and up;
- * - `face`: the dark face plate, `a` half width, `d` and `h` ranges;
- *   `eyes`: the two narrow slanted eyes, `[a, h]` centre, length, width
- *   and slant (the outer end higher), a decal off the plate;
- * - `brow`: the hard brow ridge, a chevron seen from the front (`a`,
- *   `h`), from inside the skull (`d0`) out to `d1`, overhanging the
- *   eyes;
- * - `keel`: the forehead ridge the horn grows from, running back over the
- *   crown, and its half width;
- * - `horn`: the horn's points from the root in the keel just above the
- *   brow to the tip, which is the hero's top (the tip's `h` is replaced
- *   by `heroHalf`'s `top`); its width at each point and each segment's
- *   half thickness, so it curves forward and up and tapers; `band`: the
- *   lime band on the first segment, where along it and how long;
- * - `jaw`: the jaw guard's side profile, its upper edge stepped like
- *   teeth down to a point, `jawTop` and `jawLow` the upper and lower
- *   edges, `jawTip` the point; `jawSlices`: `[half width, tip d, grow]`,
- *   the narrower slices reaching further and standing `grow` proud at
- *   top and bottom, so the jaw narrows to its point without two faces in
- *   one plane; `jawTrim` the lime line along the lower edge;
- * - `cheek`: the cheek plates sweeping back and up on each side, their
- *   profile, their frame's turn outward, the offset from the centre
- *   line and their thickness; the lime line along their upper edge
- *   (`cheekTrim`, indices into the profile);
- * - `crest`: the hooked crest at the skull's back, its profile, half
- *   width and the indices its lime edge runs through; `trimW` the width
- *   of every lime line.
+ * - `skull`: the dark ball (`ovoid`) seen between crest and cheek plates;
+ * - `lid`, `crest`, `mask`, `face`: the helmet's bodies as half rings
+ *   `[d, ...[a, h]]` (`mirrored`): the lid over the eyes, the crest raised
+ *   a step over its back, the mask below the eyes with its blunt snout,
+ *   and the dark body in the gap between lid and mask;
+ * - `eye`: on the dark body's slanted front, `at` `[a, d]` and its turn
+ *   outward; the outline `[along, h]` runs from the inner end out and up;
+ * - `cheek`, `fin`: each side's plate sweeping back and up and the green
+ *   fin over its front, rings `[d, ...[a, h]]` (`plate`); `vent`: the red
+ *   opening on the fin's front, `[a, h]`;
+ * - `teeth`, `mouth`, `jaw`, `chin`: the lower face as half rings
+ *   `[h, ...[a, d]]` from the top down: the jaw runs down to a long point
+ *   and the green chin stands proud of its front;
+ * - `throat`: the neck's profile `[r, h]` on the neck's centre, its orange
+ *   facets (`strips`) and its `dark` ones, `[first, count]` of twelve;
+ * - `horn`: from `root` `[d, h]` straight to `tipD` at the hero's top;
+ *   `rings`: `[along, radius, colour from here on]`, the green bands
+ *   standing `band` proud.
  */
 const HEAD = {
   rail: { in: 0.5, out: 0.62, d: 0.9, h: 0.12 },
@@ -248,7 +245,7 @@ const HEAD = {
     h: [0.34, 0.44],
     post: [0.12, 0.48],
   },
-  neck: { d: -0.12, r: 0.28, h: [0.12, 0.72] },
+  neck: { d: -0.12 },
   hoses: [
     [1, -0.35, 0.24],
     [-1, 0.08, 0.26],
@@ -257,121 +254,193 @@ const HEAD = {
   hoseIn: 0.15,
   hoseOut: 0.56,
   hoseR: 0.04,
-  skull: [
-    [0, 0.08, 1.0, 0.3, 0.42, 0.36],
-    [0, -0.2, 1.08, 0.33, 0.48, 0.36],
-    [0, -0.48, 1.16, 0.28, 0.4, 0.3],
-    [0, -0.7, 1.24, 0.2, 0.28, 0.22],
-    [0, -0.86, 1.32, 0.12, 0.16, 0.14],
+  skull: [0, -0.42, 1.34, 0.27, 0.27, 0.27],
+  lid: [
+    [0.66, [0, 1.24], [0.03, 1.24], [0.05, 1.27], [0.035, 1.3], [0, 1.31]],
+    [0.52, [0, 1.26], [0.15, 1.27], [0.19, 1.31], [0.13, 1.41], [0, 1.45]],
+    [0.3, [0, 1.3], [0.31, 1.33], [0.33, 1.38], [0.21, 1.53], [0, 1.58]],
+    [0.05, [0, 1.3], [0.38, 1.33], [0.395, 1.41], [0.26, 1.59], [0, 1.64]],
+    [-0.2, [0, 1.32], [0.37, 1.36], [0.38, 1.43], [0.26, 1.6], [0, 1.65]],
   ],
-  face: { a: 0.24, d0: 0.2, d1: 0.4, h0: 0.8, h1: 1.02 },
-  eyes: { at: 0.13, h: 0.93, length: 0.16, width: 0.04, slant: 0.26 },
-  brow: {
-    front: [
-      [-0.3, 1.04],
-      [0, 0.99],
-      [0.3, 1.04],
-      [0.3, 1.13],
-      [0, 1.1],
-      [-0.3, 1.13],
-    ],
-    d0: 0.22,
-    d1: 0.5,
-  },
-  keel: [
-    [0.48, 1.08],
-    [0.48, 1.18],
-    [0.05, 1.42],
-    [-0.35, 1.47],
-    [-0.35, 1.3],
-    [0.2, 1.06],
-  ],
-  keelHalf: 0.08,
-  horn: {
-    pts: [
-      [0.4, 1.14],
-      [0.5, 1.45],
-      [0.68, 1.78],
-      [0.97, 0],
-    ],
-    widths: [0.14, 0.1, 0.07, 0],
-    halves: [0.05, 0.04, 0.03],
-  },
-  band: { at: 0.45, length: 0.05 },
-  jawTop: [
-    [0.3, 0.8],
-    [0.3, 0.76],
-    [0.45, 0.74],
-    [0.45, 0.7],
-    [0.6, 0.66],
-    [0.6, 0.62],
-    [0.72, 0.58],
-  ],
-  jawLow: [
-    [0.7, 0.44],
-    [0.4, 0.46],
-    [0.05, 0.56],
-    [0.05, 0.82],
-  ],
-  jawTip: 0.46,
-  jawSlices: [
-    [0.22, 0.9, 0],
-    [0.14, 0.95, 0.012],
-    [0.07, 0.99, 0.024],
-  ],
-  cheek: {
-    pts: [
-      [0.22, 0.72],
-      [0.2, 0.98],
-      [-0.3, 1.2],
-      [-0.72, 1.44],
-      [-0.62, 1.2],
-      [-0.3, 0.92],
-      [0, 0.7],
-    ],
-    turn: (12 * Math.PI) / 180,
-    at: 0.3,
-    thick: 0.04,
-  },
-  cheekTrim: [1, 2, 3],
   crest: [
-    [-0.6, 1.38],
-    [-0.85, 1.33],
-    [-0.98, 1.55],
-    [-0.9, 1.82],
-    [-0.78, 1.8],
-    [-0.86, 1.58],
-    [-0.7, 1.5],
+    [-0.1, [0, 1.38], [0.39, 1.38], [0.415, 1.45], [0.285, 1.625], [0, 1.68]],
+    [-0.4, [0, 1.42], [0.35, 1.43], [0.38, 1.49], [0.26, 1.66], [0, 1.715]],
+    [-0.7, [0, 1.52], [0.22, 1.53], [0.26, 1.57], [0.17, 1.69], [0, 1.735]],
+    [-0.92, [0, 1.66], [0.06, 1.66], [0.08, 1.68], [0.05, 1.725], [0, 1.74]],
   ],
-  crestHalf: 0.05,
-  crestEdge: [1, 2, 3],
-  trimW: 0.03,
+  mask: [
+    [0.63, [0, 1.12], [0.04, 1.12], [0.07, 1.15], [0.05, 1.2], [0, 1.21]],
+    [0.5, [0, 1.07], [0.17, 1.06], [0.24, 1.13], [0.17, 1.21], [0, 1.21]],
+    [0.26, [0, 1.03], [0.32, 1.01], [0.4, 1.12], [0.35, 1.23], [0, 1.23]],
+    [-0.05, [0, 1.02], [0.37, 0.99], [0.44, 1.13], [0.39, 1.3], [0, 1.3]],
+    [-0.3, [0, 1.1], [0.34, 1.08], [0.38, 1.15], [0.34, 1.28], [0, 1.28]],
+  ],
+  face: [
+    [0.58, [0, 1.15], [0.06, 1.15], [0.06, 1.34], [0, 1.34]],
+    [0.28, [0, 1.15], [0.31, 1.15], [0.31, 1.4], [0, 1.4]],
+    [-0.15, [0, 1.15], [0.36, 1.15], [0.36, 1.4], [0, 1.4]],
+  ],
+  eye: {
+    at: [0.185, 0.43],
+    turn: Math.atan2(0.3, 0.25),
+    pts: [
+      [-0.13, 1.225],
+      [-0.03, 1.275],
+      [0.12, 1.3],
+      [0.05, 1.235],
+    ],
+  },
+  cheek: [
+    [0.12, [0.36, 0.96], [0.42, 0.93], [0.5, 1.06], [0.42, 1.21], [0.36, 1.21]],
+    [-0.3, [0.38, 0.86], [0.45, 0.84], [0.56, 1.04], [0.5, 1.25], [0.4, 1.25]],
+    [
+      -0.65,
+      [0.38, 0.96],
+      [0.47, 0.94],
+      [0.57, 1.12],
+      [0.5, 1.33],
+      [0.41, 1.33],
+    ],
+    [
+      -0.97,
+      [0.38, 1.36],
+      [0.41, 1.36],
+      [0.43, 1.39],
+      [0.41, 1.43],
+      [0.38, 1.43],
+    ],
+  ],
+  fin: [
+    [0.26, [0.34, 0.9], [0.5, 0.92], [0.57, 1.02], [0.52, 1.1], [0.34, 1.07]],
+    [
+      -0.02,
+      [0.34, 0.86],
+      [0.5, 0.86],
+      [0.61, 1.02],
+      [0.55, 1.14],
+      [0.34, 1.12],
+    ],
+    [
+      -0.26,
+      [0.36, 0.83],
+      [0.46, 0.82],
+      [0.58, 0.98],
+      [0.54, 1.06],
+      [0.36, 1.04],
+    ],
+  ],
+  vent: [
+    [0.38, 0.945],
+    [0.49, 0.955],
+    [0.535, 1.02],
+    [0.5, 1.065],
+    [0.38, 1.045],
+  ],
+  teeth: [
+    [1.1, [0, 0.55], [0.1, 0.53], [0.24, 0.36], [0.22, 0]],
+    [0.945, [0, 0.535], [0.085, 0.515], [0.2, 0.34], [0.18, 0]],
+  ],
+  mouth: [
+    [1, [0, 0.5], [0.07, 0.48], [0.17, 0.32], [0.15, 0.02]],
+    [0.85, [0, 0.5], [0.05, 0.48], [0.14, 0.32], [0.12, 0.05]],
+  ],
+  jaw: [
+    [0.915, [0, 0.59], [0.085, 0.565], [0.21, 0.36], [0.19, 0]],
+    [0.77, [0, 0.61], [0.065, 0.585], [0.15, 0.41], [0.12, 0.16]],
+    [0.64, [0, 0.625], [0.05, 0.605], [0.07, 0.51], [0.05, 0.42]],
+    [0.36, [0, 0.66], [0.022, 0.65], [0.022, 0.61], [0.01, 0.59]],
+  ],
+  chin: [
+    [0.7, [0, 0.645], [0.012, 0.64], [0.012, 0.6], [0, 0.6]],
+    [0.6, [0, 0.668], [0.034, 0.65], [0.034, 0.6], [0, 0.6]],
+    [0.3, [0, 0.7], [0.028, 0.685], [0.028, 0.6], [0, 0.6]],
+  ],
+  throat: {
+    profile: [
+      [0.4, 0.12],
+      [0.36, 0.3],
+      [0.29, 0.62],
+      [0.31, 1.04],
+      [0, 1.06],
+    ],
+    strips: [
+      [11, 1],
+      [0, 1],
+      [8, 2],
+      [2, 2],
+    ],
+    dark: [
+      [10, 1],
+      [1, 1],
+      [4, 4],
+    ],
+  },
+  horn: {
+    root: [0.42, 1.38],
+    tipD: 0.985,
+    rings: [
+      [0, 0.115, "violet"],
+      [0.13, 0.066, "violet"],
+      [0.2, 0.06, "green"],
+      [0.27, 0.056, "violet"],
+      [0.305, 0.054, "green"],
+      [0.34, 0.052, "violet"],
+      [1, 0.016, "violet"],
+    ],
+    band: 0.006,
+  },
 } as const;
 
-/** The jaw's side profile with its tip at `tipD`, grown `grow` at top and bottom. */
-function jawProfile(tipD: number, grow: number): P2[] {
-  return [
-    ...HEAD.jawTop.map(([d, h]): P2 => [d, h + grow]),
-    [tipD, HEAD.jawTip],
-    ...HEAD.jawLow.map(([d, h]): P2 => [d, h - grow]),
-  ];
+/** One ring of a mirrored loft: its place on the loft's axis and its `+a` half. */
+type HalfRing = readonly [number, ...(readonly (readonly [number, number])[])];
+
+/**
+ * A mirrored body from half rings `[at, ...[a, h]]` along `d`, or, with
+ * `up`, `[h, ...[a, d]]` along `h`. A half ring runs from the centre line
+ * out and back; a point off the centre line gets its twin on `-a`.
+ */
+function mirrored(
+  k: Kit,
+  rings: readonly HalfRing[],
+  s: Surface,
+  up = false,
+): void {
+  k.loft(
+    rings.map(([at, ...half]) => {
+      const twin = [...half].reverse().filter(([a]) => a > 0);
+      return [...half, ...twin.map(([a, x]) => [-a, x] as const)].map(
+        ([a, x]) => (up ? ([a, x, at] as const) : ([a, at, x] as const)),
+      );
+    }),
+    s,
+  );
+}
+
+/** One side's plate from rings `[d, ...[a, h]]` that close round it. */
+function plate(
+  k: Kit,
+  sg: 1 | -1,
+  rings: readonly HalfRing[],
+  s: Surface,
+): void {
+  k.loft(
+    rings.map(([d, ...pts]) => pts.map(([a, h]) => [sg * a, d, h] as const)),
+    s,
+  );
 }
 
 /**
- * The giant robot head: the cradle (rails, beams, saddle, posts,
- * clamps), the neck and hoses, the swept-back skull, the dark face and
- * the slanted eyes under the brow, the forehead keel and the horn with
- * its band, the stepped jaw guard, the cheek plates, the crest and the
- * lime trim.
+ * The giant robot head on its cradle: the neck with its orange front, the
+ * violet helmet with two slanted eyes in the gap under its lid, the long
+ * horn, the cheek plates with their green fins, and the grey lower face
+ * that runs down to a pointed green chin.
  */
 const mechHead: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { top } = heroHalf(kind, variant);
   const violet = s.tinted(HEAD_VIOLET);
-  const lime = s.tinted(HEAD_LIME);
+  const green = s.tinted(HEAD_GREEN);
   const grey = s.tinted(CRADLE_GREY);
-  const side = kitAt(sideways(ORIGIN));
   const L = DECAL_LIFT;
-  const t = HEAD.trimW;
   const R = HEAD.rail;
   for (const sg of [-1, 1])
     k.box(sg * R.in, sg * R.out, -R.d, R.d, 0, R.h, grey);
@@ -415,95 +484,85 @@ const mechHead: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
       grey,
     );
   }
-  k.cylinder(0, N.d, N.h[0], N.h[1], N.r, 12, s.tinted(NECK_DARK));
   const hose = s.tinted(HOSE_BLACK);
   for (const [sg, d, h] of HEAD.hoses) {
     const out = sg * HEAD.hoseOut;
     k.cylinderAlong(sg * HEAD.hoseIn, out, d, h, HEAD.hoseR, 6, hose);
     k.cylinder(out, d, R.h - 0.01, h, HEAD.hoseR, 6, hose);
   }
-  HEAD.skull.forEach((b, i) =>
-    ovoid(k, b, 10, i % 2 === 0 ? violet : s.tinted(shade(HEAD_VIOLET, 0.92))),
-  );
-  const F = HEAD.face;
-  k.box(-F.a, F.a, F.d0, F.d1, F.h0, F.h1, s.tinted(HEAD_FACE));
-  const E = HEAD.eyes;
+  const Th = HEAD.throat;
+  for (const only of Th.strips)
+    k.lathe(0, N.d, Th.profile, 12, s.tinted(HEAD_THROAT), only);
+  for (const only of Th.dark)
+    k.lathe(0, N.d, Th.profile, 12, s.tinted(NECK_DARK), only);
+  ovoid(k, HEAD.skull, 10, s.tinted(CRADLE_GREY));
+
+  // The helmet: the mask below the eyes, the dark gap they sit in, the lid
+  // over them and the raised crest behind.
+  mirrored(k, HEAD.mask, violet);
+  mirrored(k, HEAD.face, s.tinted(HEAD_FACE));
+  mirrored(k, HEAD.lid, violet);
+  mirrored(k, HEAD.crest, s.tinted(shade(HEAD_VIOLET, 0.92)));
+  const E = HEAD.eye;
   for (const [g, sg] of [
     [0, -1],
     [1, 1],
   ] as const)
-    k.extrude(
-      tiltedBar(sg * E.at, E.h, sg * E.slant, E.length, E.width),
-      F.d1,
-      F.d1 + L,
+    kitAt(yawed(ORIGIN, sg * E.at[0], E.at[1], -sg * E.turn)).extrude(
+      E.pts.map(([x, h]) => [sg * x, h] as const),
+      0,
+      L,
       s.blink(HEAD_EYE, g),
     );
-  const Bw = HEAD.brow;
-  k.extrude(Bw.front, Bw.d0, Bw.d1, s.tinted(shade(HEAD_VIOLET, 0.8)));
-  const kh = HEAD.keelHalf;
-  side.extrude(across(HEAD.keel), -kh, kh, violet);
-  const Hn = HEAD.horn;
-  const hornPts = Hn.pts.map(([d, h], i): P2 =>
-    i === Hn.pts.length - 1 ? [d, top] : [d, h],
-  );
-  taperedSegments(hornPts, Hn.widths).forEach((seg, i) => {
-    const half = Hn.halves[i] ?? 0.03;
-    side.extrude(across(seg), -half, half, violet);
-  });
-  const [h0, h1] = hornPts;
-  if (h0 && h1) {
-    const Bd = HEAD.band;
-    const len = Math.hypot(h1[0] - h0[0], h1[1] - h0[1]);
-    const w = (Hn.widths[0] + Hn.widths[1]) / 2;
-    const half = (Hn.halves[0] ?? 0.05) + L;
-    side.extrude(
-      across(
-        barBetween(
-          lerp2(h0, h1, Bd.at - Bd.length / len / 2),
-          lerp2(h0, h1, Bd.at + Bd.length / len / 2),
-          w + 2 * L,
-        ),
-      ),
-      -half,
-      half,
-      lime,
+
+  // The cheek plates sweeping back, a green fin with a red vent on each.
+  for (const sg of [-1, 1] as const) {
+    plate(k, sg, HEAD.cheek, violet);
+    plate(k, sg, HEAD.fin, green);
+    const front = HEAD.fin[0][0];
+    k.extrude(
+      HEAD.vent.map(([a, h]) => [sg * a, h] as const),
+      front - 0.05,
+      front + L,
+      s.tinted(HEAD_VENT),
     );
   }
-  HEAD.jawSlices.forEach(([w, tipD, grow], i) => {
-    side.extrude(across(jawProfile(tipD, grow)), -w, w, violet);
-    if (i > 0) return;
-    const low: P2[] = [[tipD, HEAD.jawTip], ...HEAD.jawLow.slice(0, 3)];
-    for (let j = 0; j + 1 < low.length; j++) {
-      const p = low[j];
-      const q = low[j + 1];
-      if (!p || !q) continue;
-      for (const sg of [-1, 1])
-        side.extrude(across(barBetween(p, q, t)), sg * w, sg * (w + L), lime);
-    }
+
+  // The grey lower face: the upper teeth, the dark mouth, the long pointed
+  // jaw and the green chin.
+  const jaw = s.tinted(HEAD_JAW);
+  mirrored(k, HEAD.teeth, jaw, true);
+  mirrored(k, HEAD.mouth, s.tinted(HEAD_FACE), true);
+  mirrored(k, HEAD.jaw, jaw, true);
+  mirrored(k, HEAD.chin, green, true);
+
+  // The horn: six-sided, from its flared root in the lid to the hero's top.
+  const Hn = HEAD.horn;
+  const [rd, rh] = Hn.root;
+  const tall = top - rh;
+  const deep = Hn.tipD - rd;
+  const long = Math.hypot(deep, tall);
+  const [nd, nh] = [-tall / long, deep / long];
+  const hornRing = (t: number, r: number) =>
+    Array.from({ length: 6 }, (_, i) => {
+      const w = (i * Math.PI) / 3;
+      const out = r * Math.cos(w) * (1 - t);
+      const y = r * Math.cos(w);
+      return [
+        r * 0.8 * Math.sin(w),
+        rd + deep * t + nd * y,
+        t === 1 ? top : rh + tall * t + nh * (t > 0.9 ? out : y),
+      ] as const;
+    });
+  Hn.rings.forEach(([t, r, colour], i) => {
+    const next = Hn.rings[i + 1];
+    if (!next) return;
+    const grow = colour === "green" ? Hn.band : 0;
+    k.loft(
+      [hornRing(t, r + grow), hornRing(next[0], next[1] + grow)],
+      colour === "green" ? green : violet,
+    );
   });
-  const Ch = HEAD.cheek;
-  for (const sg of [-1, 1]) {
-    const cheek = kitAt(sideways(yawed(ORIGIN, 0, 0, sg * Ch.turn)));
-    const [c0, c1] = [sg * Ch.at, sg * (Ch.at + Ch.thick)];
-    cheek.extrude(across(Ch.pts), c0, c1, violet);
-    const edge = HEAD.cheekTrim.map((i) => Ch.pts[i] ?? Ch.pts[0]);
-    for (let j = 0; j + 1 < edge.length; j++) {
-      const p = edge[j];
-      const q = edge[j + 1];
-      if (!p || !q) continue;
-      cheek.extrude(across(barBetween(p, q, t)), c1, c1 + sg * L, lime);
-    }
-  }
-  const ch = HEAD.crestHalf;
-  side.extrude(across(HEAD.crest), -ch, ch, violet);
-  const edge = HEAD.crestEdge.map((i) => HEAD.crest[i] ?? HEAD.crest[0]);
-  for (let i = 0; i + 1 < edge.length; i++) {
-    const p = edge[i];
-    const q = edge[i + 1];
-    if (!p || !q) continue;
-    for (const sg of [-1, 1])
-      side.extrude(across(barBetween(p, q, t)), sg * ch, sg * (ch + L), lime);
-  }
 };
 
 /** The tank's body: a pale sky blue. */

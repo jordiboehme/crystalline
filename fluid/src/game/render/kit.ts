@@ -189,6 +189,21 @@ export interface Kit {
     s: Surface,
   ): void;
   /**
+   * A closed skin over `rings`, each the same number of `[a, d, h]` points
+   * in the same order: helmets, fairings, fins and other shapes that change
+   * their section along the way. Every quad between two rings splits along
+   * its shorter diagonal, so mirrored rings give a mirrored skin, and the
+   * first and last ring are closed by a fan from their first point, so those
+   * two should be convex. The texture lies over the skin in metres, seen
+   * from the front, the side or above, whichever a triangle faces most. The rings may run either way round. With `m` rings
+   * of `n` points at most `6 * n * m - 12` vertices: a ring drawn in to a
+   * point or an edge gives fewer.
+   */
+  loft(
+    rings: readonly (readonly (readonly [a: number, d: number, h: number])[])[],
+    s: Surface,
+  ): void;
+  /**
    * One flat quad at depth `d` facing inward, with a uv rectangle from
    * `(u0, v0)` at its bottom-left corner to `(u0 + uw, v0 + vh)` at its
    * top-right (default the whole layer, 0 to 1 both ways): screens,
@@ -761,6 +776,53 @@ export function createKit(builder: Builder, frame: Frame): Kit {
 
     facet(p, q, r, s) {
       face([p, q, r], s);
+    },
+
+    loft(rings, s) {
+      const tris: [Local, Local, Local][] = [];
+      const first = rings[0] ?? [];
+      const last = rings[rings.length - 1] ?? [];
+      const n = first.length;
+      const at = (ring: readonly Local[], i: number): Local =>
+        ring[i % n] ?? [0, 0, 0];
+      const apart = (p: Local, q: Local) => lengthV(minus(p, q));
+      for (let j = 0; j + 1 < rings.length; j++) {
+        const [lo, hi] = [rings[j] ?? first, rings[j + 1] ?? first];
+        for (let i = 0; i < n; i++) {
+          const [p, q] = [at(lo, i), at(lo, i + 1)];
+          const [r, t] = [at(hi, i + 1), at(hi, i)];
+          if (apart(p, r) <= apart(q, t) + SAME)
+            tris.push([p, q, r], [p, r, t]);
+          else tris.push([p, q, t], [q, r, t]);
+        }
+      }
+      for (let i = 1; i + 1 < n; i++) {
+        tris.push([at(first, 0), at(first, i + 1), at(first, i)]);
+        tris.push([at(last, 0), at(last, i), at(last, i + 1)]);
+      }
+      // Which way the rings run decides which side is out: a skin that
+      // encloses a negative volume in the world is turned over.
+      const pivot = world(at(first, 0));
+      let volume = 0;
+      for (const [p, q, r] of tris)
+        volume += dotV(
+          minus(world(p), pivot),
+          crossV(minus(world(q), pivot), minus(world(r), pivot)),
+        );
+      // The texture lies on from the side a triangle faces most, so it runs
+      // on over the skin instead of starting afresh on each triangle.
+      for (const [p, q, r] of tris) {
+        const corners: Local[] = volume < 0 ? [p, r, q] : [p, q, r];
+        const n = crossV(minus(q, p), minus(r, p)).map(Math.abs);
+        const [na = 0, nd = 0, nh = 0] = n;
+        const [iu, iv] =
+          na >= nd && na >= nh ? [1, 2] : nd >= nh ? [0, 2] : [0, 1];
+        face(
+          corners,
+          s,
+          corners.map((c) => [(c[iu] ?? 0) + 0.5, (c[iv] ?? 0) + 0.5] as const),
+        );
+      }
     },
 
     panel(a0, a1, d, h0, h1, s, uw = 1, vh = 1, u0 = 0, v0 = 0) {

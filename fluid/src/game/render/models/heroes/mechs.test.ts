@@ -38,6 +38,26 @@ describe("mech hero models", () => {
     ).toHaveLength(2);
   });
 
+  it("runs the head's grey jaw down to a long point below the eyes", () => {
+    // Mutation caught: a broad bill instead of the narrow chin, or a jaw
+    // that ends right below the eyes.
+    const parts = partsOf("mech-head");
+    const eyes = parts.filter((p) => p.flag >= FLAG.blink);
+    const eyeline = Math.min(...eyes.map(lo));
+    const front = parts.filter(
+      (p) =>
+        p.method === "loft" &&
+        lo(p) < eyeline - 0.6 &&
+        Math.max(...local(p).map((q) => q[1])) > 0.6,
+    );
+    expect(front).toHaveLength(2);
+    for (const p of front) {
+      const tip = local(p).filter((q) => q[2] < lo(p) + 1e-6);
+      const wide = Math.max(...tip.map((q) => Math.abs(q[0])));
+      expect(wide).toBeLessThan(0.04);
+    }
+  });
+
   it("stands the tank on four wheels and makes its lower lens the largest", () => {
     // Mutation caught: a leg off the floor, the lenses the wrong way round,
     // or a recipe that ignores `r` (measured from the built glow discs, not
