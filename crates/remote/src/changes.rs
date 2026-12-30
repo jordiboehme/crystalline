@@ -353,17 +353,23 @@ impl StatPlan {
     /// The plan for this machine. Only Windows gets batches and threads:
     /// elsewhere a stat opens no file.
     fn here() -> StatPlan {
-        if cfg!(windows) {
-            StatPlan {
-                batch: StatPlan::WORTH_THREADS,
-                threads: std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4)),
-            }
+        StatPlan::for_cores(if cfg!(windows) {
+            std::thread::available_parallelism().map_or(1, |cores| cores.get())
         } else {
-            StatPlan {
-                batch: 1,
-                threads: 1,
-            }
-        }
+            1
+        })
+    }
+
+    /// The plan for so many cores: a batch only where there are threads to
+    /// share it.
+    fn for_cores(cores: usize) -> StatPlan {
+        let threads = cores.min(4);
+        let batch = if threads > 1 {
+            StatPlan::WORTH_THREADS
+        } else {
+            1
+        };
+        StatPlan { batch, threads }
     }
 }
 
@@ -777,8 +783,9 @@ fn compare_tree(
             match base.get(rel.as_str()) {
                 Some(stamp) => {
                     let lf = lf_digests.and_then(|m| m.get(&rel)).map(String::as_str);
-                    // A path the map covers is decided by its digest; only one it
-                    // does not cover (a state from 0.22.0) reads the base copy.
+                    // A path the map covers is decided by its digest. For one it does
+                    // not cover the base copy decides: every file that is LF
+                    // already (`state::lf_digest`), and a state from 0.22.0.
                     let covered = lf.is_some();
                     let mut same = same_as_base(stamp, lf, size, &sha256);
                     if !same && !covered {
@@ -2713,11 +2720,23 @@ mod tests {
     fn only_windows_asks_for_stats_in_batches() {
         let plan = StatPlan::here();
         if cfg!(windows) {
-            assert_eq!(plan.batch, StatPlan::WORTH_THREADS);
             assert!((1..=4).contains(&plan.threads), "{plan:?}");
+            assert_eq!(plan.batch > 1, plan.threads > 1, "{plan:?}");
         } else {
             assert_eq!((plan.batch, plan.threads), (1, 1));
         }
+    }
+
+    /// A batch without threads would only make the stats older.
+    #[test]
+    fn one_core_asks_for_one_stat_at_a_time() {
+        let plan = |cores| {
+            let plan = StatPlan::for_cores(cores);
+            (plan.batch, plan.threads)
+        };
+        assert_eq!(plan(1), (1, 1));
+        assert_eq!(plan(2), (StatPlan::WORTH_THREADS, 2));
+        assert_eq!(plan(16), (StatPlan::WORTH_THREADS, 4));
     }
 
     /// 50 files in nested folders, untouched for a minute, and a base in which
