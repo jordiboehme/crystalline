@@ -7,7 +7,8 @@
 #   <sha256>  <bytes>  <name in the add-on>  <path in the package>
 #
 # A file comes from the package line above it. Change a package and the
-# version changes with it. Never list anything from the plugin's D3D12
+# version changes with it, and so may the oldest Visual C++ runtime its DLLs
+# work with: VC_RUNTIME_MINIMUM in crates/index/src/onnx/guard.rs. Never list anything from the plugin's D3D12
 # folder (a preview SDK that may not be passed on) or a Visual C++ runtime
 # file.
 version ort1.32.0-webgpu0.6.0

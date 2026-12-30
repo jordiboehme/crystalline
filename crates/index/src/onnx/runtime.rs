@@ -10,6 +10,7 @@ use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use crystalline_core::{addon, config};
 use ort::LoadDynamicError;
@@ -19,10 +20,10 @@ use ort::logging::LogLevel;
 use ort::memory::DeviceType;
 
 use super::card::{ListedDevice, WEBGPU_PROVIDER};
-use super::guard::{DeveloperMode, PLUGIN_DLL, RUNTIME_DLL, Reads, folder_to_load};
-use super::meta;
+use super::guard::{DeveloperMode, NotHeld, PLUGIN_DLL, RUNTIME_DLL, Reads, folder_to_load};
 #[cfg(windows)]
 use super::win;
+use super::{meta, names_the_library_log};
 use crate::device::CpuReason;
 
 const CPU_PROVIDER: &str = "CPUExecutionProvider";
@@ -34,7 +35,6 @@ const LOG_TARGET: &str = "ort";
 pub struct Runtime {
     environment: Environment,
     devices: Vec<ListedDevice>,
-    developer_mode: DeveloperMode,
     /// See [`hold`]. The graphics plug-in loads the shader compiler only when
     /// the first session starts, so the files are held as long as this lives.
     _held: Vec<File>,
@@ -44,7 +44,6 @@ impl std::fmt::Debug for Runtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runtime")
             .field("devices", &self.devices)
-            .field("developer_mode", &self.developer_mode)
             .finish_non_exhaustive()
     }
 }
@@ -95,26 +94,35 @@ impl Reads {
         let state_dir = state_dir.to_path_buf();
         Reads {
             folder,
+            hold: Box::new(hold),
+            // A scanner or an install that just ends is done by then.
+            pause: Box::new(|| std::thread::sleep(Duration::from_millis(500))),
             addon: Box::new(move || addon::inspect(&state_dir)),
             // On Windows this is `GetEnvironmentVariableW`, the call the DLLs
             // read the switch with.
             env: Box::new(|name| std::env::var(name).ok()),
             #[cfg(windows)]
-            vc_file: Box::new(win::in_system_directory),
+            vc_file: Box::new(win::vc_file),
             #[cfg(windows)]
             fits_code_page: Box::new(win::fits_code_page),
             #[cfg(windows)]
             short_path: Box::new(win::short_path),
+            #[cfg(windows)]
+            only_system_dlls: Box::new(win::only_system_dlls),
             #[cfg(not(windows))]
-            vc_file: Box::new(|_| true),
+            vc_file: Box::new(|_| VcFile::Version(VC_RUNTIME_MINIMUM)),
             #[cfg(not(windows))]
             fits_code_page: Box::new(|_| true),
             #[cfg(not(windows))]
             short_path: Box::new(|_| None),
+            #[cfg(not(windows))]
+            only_system_dlls: Box::new(|| true),
         }
     }
 }
 
+#[cfg(not(windows))]
+use super::guard::{VC_RUNTIME_MINIMUM, VcFile};
 #[cfg(windows)]
 use win::{read_developer_mode, with_no_error_dialogs};
 
@@ -130,9 +138,9 @@ fn with_no_error_dialogs<T>(f: impl FnOnce() -> T) -> T {
 
 /// Opens the DLLs of the add-on. As long as the files are open, Windows lets
 /// nobody write, rename or delete them, so what was checked is what is
-/// loaded. Other systems have no such lock and no add-on. The error is the
-/// name of the first file that cannot be opened.
-fn hold(folder: &Path) -> Result<Vec<File>, &'static str> {
+/// loaded. Other systems have no such lock and no add-on. The error names the
+/// first file that cannot be opened.
+fn hold(folder: &Path) -> Result<Vec<File>, NotHeld> {
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]
@@ -145,24 +153,25 @@ fn hold(folder: &Path) -> Result<Vec<File>, &'static str> {
         .iter()
         .map(|file| file.name)
         .filter(|name| name.ends_with(".dll"))
-        .map(|name| options.open(folder.join(name)).map_err(|_| name))
+        .map(|name| {
+            options.open(folder.join(name)).map_err(|error| NotHeld {
+                file: name,
+                // A sharing or a lock violation.
+                in_use: cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)),
+            })
+        })
         .collect()
 }
 
 fn load(reads: &Reads) -> Result<Runtime, CpuReason> {
-    // Opened before the check, so that nothing can change in between. The
-    // check says better what is wrong with a file, so it speaks first.
-    let held = hold(&reads.folder);
-    let dir = folder_to_load(reads)?;
-    let held =
-        held.map_err(|file| CpuReason::Fallback(format!("gpu add-on is damaged: {file}")))?;
+    let (dir, held) = folder_to_load(reads)?;
     // `ort` panics where the library breaks its own rules. That is one more
     // reason for the CPU, not for the end of the caller.
     let runtime = with_no_error_dialogs(|| catch_unwind(AssertUnwindSafe(|| open(&dir, held))))
         .unwrap_or_else(|panic| Err(not_loaded(panic_text(panic.as_ref()))))?;
     tracing::debug!(
         folder = %dir.display(),
-        developer_mode = ?runtime.developer_mode,
+        developer_mode = ?runtime.developer_mode(),
         devices = ?runtime.devices,
         "loaded ONNX Runtime from the GPU add-on"
     );
@@ -177,9 +186,10 @@ fn open(dir: &Path, held: Vec<File>) -> Result<Runtime, CpuReason> {
         .with_logger(Arc::new(log))
         .build()
         .map_err(|e| not_loaded(e.message()))?;
-    // The library formats every line before it hands it over, so it is told
-    // what nobody reads.
-    let verbose = tracing::enabled!(target: LOG_TARGET, tracing::Level::DEBUG);
+    // The library formats every line before it hands it over, and it has many
+    // for each run, so it writes them only for somebody who named it.
+    let verbose = tracing::enabled!(target: LOG_TARGET, tracing::Level::DEBUG)
+        && std::env::var("RUST_LOG").is_ok_and(|filter| names_the_library_log(&filter));
     environment.set_log_level(if verbose {
         LogLevel::Verbose
     } else {
@@ -197,7 +207,6 @@ fn open(dir: &Path, held: Vec<File>) -> Result<Runtime, CpuReason> {
     Ok(Runtime {
         environment,
         devices,
-        developer_mode: read_developer_mode(),
         _held: held,
     })
 }
@@ -269,11 +278,16 @@ impl Runtime {
         &self.devices
     }
 
-    /// Whether Windows Developer Mode was on when the library was loaded.
-    /// Unless this is [`DeveloperMode::Off`], a session on a card would end
-    /// the process.
+    /// Whether Windows Developer Mode is on, read now. Unless this is
+    /// [`DeveloperMode::Off`], the first session on a card would end the
+    /// process.
+    ///
+    /// The plug-in reads the switch itself, but not before that session, and
+    /// somebody can turn it on until then. So ask directly before it, and run
+    /// that session inside `with_no_error_dialogs`: the plug-in loads the
+    /// shader compiler there.
     pub fn developer_mode(&self) -> DeveloperMode {
-        self.developer_mode
+        read_developer_mode()
     }
 
     /// The device of a session on the CPU.

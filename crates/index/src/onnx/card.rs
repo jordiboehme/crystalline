@@ -94,9 +94,10 @@ impl ListedDevice {
     }
 
     fn name(&self) -> String {
-        self.fact("Description")
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&self.vendor)
+        [self.fact("Description").unwrap_or_default(), &self.vendor]
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .unwrap_or("the graphics card")
             .to_string()
     }
 
@@ -401,5 +402,15 @@ mod tests {
             choose_card(&[device], 2048),
             chosen("vendor", 7, Some(8192))
         );
+    }
+
+    #[test]
+    fn choose_card_has_a_name_for_a_card_that_says_nothing_about_itself() {
+        let mut device = card(" ", "0", "0", "128 MB", "7");
+        device.vendor = String::new();
+        let CardChoice::None(why) = choose_card(&[device], 2048) else {
+            panic!("an integrated card was chosen")
+        };
+        assert_eq!(why.to_string(), "the graphics card is integrated");
     }
 }
