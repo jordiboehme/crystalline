@@ -30,6 +30,7 @@ import {
 } from "./modelChecks";
 import { poseKey } from "./models/common";
 import { buildHero, buildHeroMesh, buildHeroMovers } from "./models/heroes";
+import { BARE_CHEST_TOP } from "./models/heroes/chest";
 import { CYCLE_OPEN, boxLeafMovers } from "./models/heroes/street";
 import { HERO_BANK, WHOLE_MOVERS } from "./models/heroes/common";
 import { FLOOR_TOP, WALL_TOP } from "./models/props/common";
@@ -43,14 +44,16 @@ const FREE_AT = { x: 4.5, y: 3 } as const;
 const SIDES: readonly Side[] = ["n", "e", "s", "w"];
 
 /**
- * The one variant whose model stands lower than its kind's catalogue
- * top, by design, and the top it reaches instead: the neon bike's open
+ * The variants whose models stand lower than their kind's catalogue
+ * top, by design, and the top each reaches instead: the bare gold chest
+ * (`BARE_CHEST_TOP`), lower than the crated one, and the neon bike's open
  * variant (0.25.2), which has no canopy and stops at its tail
  * (`CYCLE_OPEN.top`). The catalogue keeps one top per kind, the closed
  * variant's, so that is still the ceiling the kind is placed under.
  */
 const LOWER_TOPS: Partial<Record<HeroKind, Record<number, number>>> = {
   "neon-bike": { 1: CYCLE_OPEN.top },
+  "gold-chest": { 0: BARE_CHEST_TOP },
 };
 
 /** The grid a catalogue surface is sampled on, in each direction. */

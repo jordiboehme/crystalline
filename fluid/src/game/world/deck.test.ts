@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
 
-import { CANNED_DECK } from "./canned";
-import { deckRoomSection, generateDeck, type DeckInput } from "./deck";
+import { CANNED_DECK, cannedDeckRoom } from "./canned";
+import { blockersFor } from "./move";
+import { reachedTargets } from "./reachChecks";
+import {
+  SNOW_SHARE,
+  deckRoomSection,
+  deckScreen,
+  generateDeck,
+  type DeckInput,
+} from "./deck";
 import { folderDeck, isManifestPermalink } from "./folders";
 import { heroFootprint, propFootprint } from "./footprints";
 import deckGolden from "./golden/deck.json?raw";
 import { isHangar } from "./hangar";
+import { heroEdges } from "./heroes";
 import { deckLabel } from "./lifts";
-import { overlaps } from "./sites";
+import { dressingSites, edgeKey, overlaps } from "./sites";
 import type { Box, RoomSpec } from "./types";
 import { CELL } from "./units";
 
@@ -225,6 +234,85 @@ describe("the deck hub (M3 C8 to C12)", () => {
     }
     expect(withHero).toBeGreaterThanOrEqual(100);
   }, 30_000);
+
+  it("stands the snow screen on about two root decks of three, against a free wall, and nowhere else", () => {
+    // Mutation caught: the screen on a folder's deck or in a hangar, two of
+    // them, one in the centre lane, on a door's edge or in another hero, or a
+    // prop left standing in it.
+    const screens = (r: RoomSpec) =>
+      r.heroes.filter((h) => h.kind === "snow-screen");
+    let stood = 0;
+    for (let i = 0; i < 200; i++) {
+      const input = {
+        ...deckOf([1, 3, 6, 10, 17, 24][i % 6]!),
+        domain: `d${String(i)}`,
+      };
+      const room = generateDeck(input, 0);
+      const found = screens(room);
+      expect(found.length, input.domain).toBeLessThanOrEqual(1);
+      const h = found[0];
+      if (h === undefined) continue;
+      stood++;
+      const box = heroFootprint(h);
+      expect(overlaps(box, centreColumn(room)), input.domain).toBe(false);
+      const free = dressingSites(room).free;
+      const edges = heroEdges(h);
+      expect(edges).toHaveLength(1);
+      for (const e of edges)
+        expect(free.has(edgeKey(e)), input.domain).toBe(true);
+      for (const o of room.heroes)
+        if (o !== h)
+          expect(
+            overlaps(box, heroFootprint(o)),
+            `${input.domain} ${o.kind}`,
+          ).toBe(false);
+      for (const p of room.props) {
+        const foot = propFootprint(p);
+        if (foot === null) continue;
+        expect(overlaps(foot, box), `${input.domain} ${p.kind}`).toBe(false);
+        expect(
+          overlaps(foot, centreColumn(room)),
+          `${input.domain} ${p.kind}`,
+        ).toBe(false);
+      }
+    }
+    expect(SNOW_SHARE).toBeCloseTo(2 / 3);
+    expect(stood / 200).toBeGreaterThan(0.56);
+    expect(stood / 200).toBeLessThan(0.77);
+
+    let decks = 0;
+    let hangars = 0;
+    for (let f = 0; f < 60; f++) {
+      const room = generateDeck(folderDeckOf(`f${String(f)}`, 6), 0);
+      if (room.space === "hangar") hangars++;
+      else decks++;
+      expect(screens(room), room.title).toEqual([]);
+      // A hangar never takes one, whatever the caller says it is.
+      if (room.space === "hangar") expect(deckScreen(room, true)).toEqual([]);
+    }
+    expect(decks).toBeGreaterThan(0);
+    expect(hangars).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("reaches past the snow screen every target the deck reaches without it", () => {
+    // Mutation caught: the screen in front of a door, the lift or the wall
+    // screen.
+    for (const section of [0, 1]) {
+      const room = cannedDeckRoom(section);
+      const bare = { ...room, props: [], heroes: [] };
+      const without = reachedTargets(bare, blockersFor(bare));
+      expect(without.size).toBeGreaterThan(0);
+      const withAll = reachedTargets(room, blockersFor(room));
+      for (const t of without) expect(withAll.has(t), t).toBe(true);
+    }
+  }, 30_000);
+
+  it("draws the screen the same way twice, from a stream of its own", () => {
+    const room = generateDeck({ ...deckOf(6), folder: "logs" }, 0);
+    expect(room.space).toBe("deck");
+    expect(deckScreen(room, false)).toEqual([]);
+    expect(deckScreen(room, true)).toEqual(deckScreen(room, true));
+  });
 
   it("builds the same deck twice and matches the golden byte for byte", () => {
     // Mutation caught: any change to the builder's output, key order included.

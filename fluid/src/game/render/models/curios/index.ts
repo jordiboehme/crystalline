@@ -17,9 +17,10 @@
  * heroes' movers. `buildCurio` builds it in place by default, so the model
  * checks see the whole curio; `buildCurioMesh` leaves it out.
  *
- * The recipes live in eight batch files on disjoint lists of kinds:
+ * The recipes live in ten batch files on disjoint lists of kinds:
  * `gear.ts`, `retro.ts`, `keepsakes.ts`, `finds.ts`, `desktop.ts`,
- * `critters.ts`, `office.ts` and `figures.ts`, all built on `common.ts`. The
+ * `critters.ts`, `office.ts`, `figures.ts`, `vault.ts` and `cup.ts`, all built
+ * on `common.ts`. The
  * curio test (`curioModels.test.ts`) builds every kind and variant, places
  * it at every turn on a surface the way the GPU does and checks the
  * envelope (its turned size and its top), that it reaches its top and
@@ -37,6 +38,7 @@ import type { Look } from "../../looks";
 import { surfaces, type KitAt, type Mover } from "../common";
 import type { CurioRecipe } from "./common";
 import { CRITTER_RECIPES } from "./critters";
+import { CUP_RECIPES } from "./cup";
 import { DESKTOP_RECIPES } from "./desktop";
 import { FIGURE_RECIPES } from "./figures";
 import { FIND_RECIPES } from "./finds";
@@ -44,6 +46,7 @@ import { GEAR_RECIPES, bladeMovers } from "./gear";
 import { KEEPSAKE_RECIPES } from "./keepsakes";
 import { OFFICE_RECIPES } from "./office";
 import { RETRO_RECIPES } from "./retro";
+import { VAULT_RECIPES } from "./vault";
 
 /** Every curio kind's recipe, whatever its batch. */
 const RECIPES = {
@@ -55,6 +58,8 @@ const RECIPES = {
   ...CRITTER_RECIPES,
   ...OFFICE_RECIPES,
   ...FIGURE_RECIPES,
+  ...VAULT_RECIPES,
+  ...CUP_RECIPES,
 } satisfies Record<CurioKind, CurioRecipe>;
 
 /**

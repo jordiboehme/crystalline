@@ -1,6 +1,6 @@
 {
-  "version": 5,
-  "seed": 8663159119088564,
+  "version": 6,
+  "seed": 7776591348604466,
   "domain": "station",
   "permalink": "pipe-shop",
   "title": "Pump Workshop",
@@ -70,7 +70,7 @@
         "permalink": "valve-a"
       },
       "sealedLabel": null,
-      "seed": 6412074137195097
+      "seed": 6926497598965187
     },
     {
       "kind": "door",
@@ -87,7 +87,7 @@
         "permalink": "valve-b"
       },
       "sealedLabel": null,
-      "seed": 5950112412549230
+      "seed": 3366580134069368
     },
     {
       "kind": "door",
@@ -104,7 +104,7 @@
         "permalink": "valve-c"
       },
       "sealedLabel": null,
-      "seed": 471166072083799
+      "seed": 1467760982243626
     },
     {
       "kind": "door",
@@ -121,7 +121,7 @@
         "permalink": "valve-d"
       },
       "sealedLabel": null,
-      "seed": 8231922092498433
+      "seed": 4463133601698753
     },
     {
       "kind": "door",
@@ -138,7 +138,7 @@
         "permalink": "valve-e"
       },
       "sealedLabel": null,
-      "seed": 5374432305995182
+      "seed": 406942083697304
     },
     {
       "kind": "door",
@@ -155,7 +155,7 @@
         "permalink": "valve-f"
       },
       "sealedLabel": null,
-      "seed": 3389834294161990
+      "seed": 4750280555587070
     },
     {
       "kind": "terminal",
@@ -169,8 +169,8 @@
         "Close the valve upstream and bleed the line."
       ],
       "section": 0,
-      "seed": 6020262135805054,
-      "variant": 2
+      "seed": 8517986378508082,
+      "variant": 1
     },
     {
       "kind": "terminal",
@@ -184,8 +184,8 @@
         "Swap the seat, torque the bonnet to spec."
       ],
       "section": 0,
-      "seed": 7252605495454902,
-      "variant": 1
+      "seed": 1606889310263248,
+      "variant": 0
     },
     {
       "kind": "terminal",
@@ -199,7 +199,7 @@
         "Open slowly and watch the gauge for a minute."
       ],
       "section": 0,
-      "seed": 3352724159619979,
+      "seed": 8949947861775330,
       "variant": 0
     },
     {
@@ -212,7 +212,7 @@
       "machine": "fabricator",
       "tag": "gauges",
       "hue": 10,
-      "seed": 2174513431336633,
+      "seed": 3059904574754863,
       "variant": 2
     },
     {
@@ -225,7 +225,7 @@
       "machine": "lab-bench",
       "tag": "pressure",
       "hue": 293,
-      "seed": 8572676668502647,
+      "seed": 2119315396025422,
       "variant": 0
     },
     {
@@ -238,7 +238,7 @@
       "machine": "lab-bench",
       "tag": "safety",
       "hue": 17,
-      "seed": 8997312158283111,
+      "seed": 8660732930957292,
       "variant": 0
     },
     {
@@ -251,7 +251,7 @@
       "machine": "nav-table",
       "tag": "tools",
       "hue": 320,
-      "seed": 4626882029184100,
+      "seed": 8233068060646420,
       "variant": 0
     },
     {
@@ -264,7 +264,7 @@
       "machine": "containment",
       "tag": "valves",
       "hue": 132,
-      "seed": 3560480504396640,
+      "seed": 1725306825572041,
       "variant": 2
     },
     {
@@ -279,7 +279,7 @@
         "domain": "station",
         "permalink": "boiler-room"
       },
-      "seed": 2509039335526240
+      "seed": 3327237418551138
     },
     {
       "kind": "hatch",
@@ -293,7 +293,7 @@
         "domain": "station",
         "permalink": "crew-handbook"
       },
-      "seed": 1449524105328256
+      "seed": 7418991227382027
     },
     {
       "kind": "hatch",
@@ -307,7 +307,7 @@
         "domain": "station",
         "permalink": "pump-deck"
       },
-      "seed": 1776766300381476
+      "seed": 1967285476106521
     },
     {
       "kind": "poster",
@@ -320,7 +320,7 @@
       "lines": [
         "Valve C sticks when it is cold."
       ],
-      "seed": 8530743801377452
+      "seed": 5940359194990908
     },
     {
       "kind": "poster",
@@ -333,7 +333,7 @@
       "lines": [
         "Spare seats live in the east locker."
       ],
-      "seed": 6760563149678501
+      "seed": 8170565562612694
     }
   ],
   "decor": [
@@ -342,7 +342,7 @@
       "x": 6.5,
       "y": 6,
       "turn": 0,
-      "seed": 1839737110401170,
+      "seed": 5435889268753538,
       "variant": 0
     },
     {
@@ -350,60 +350,51 @@
       "x": 6.5,
       "y": 4.75,
       "turn": 0,
-      "seed": 4799581209134572,
-      "variant": 0
+      "seed": 5733725202291283,
+      "variant": 1
     },
     {
       "kind": "pipe-run",
       "x": 6.5,
       "y": 7.25,
       "turn": 0,
-      "seed": 4283059692742177,
-      "variant": 0
+      "seed": 6662628762618712,
+      "variant": 1
     }
   ],
   "scaffold": [
     {
-      "x0": 12.330214375117794,
-      "x1": 13.730214375117793,
-      "z0": 14.986129676457498,
-      "z1": 16.386129676457497
+      "x0": 16.566281473683194,
+      "x1": 17.966281473683193,
+      "z0": 13.23542515509762,
+      "z1": 14.635425155097618
     },
     {
-      "x0": 20.452005892200397,
-      "x1": 21.852005892200395,
-      "z0": 8.133922839956359,
-      "z1": 9.533922839956357
+      "x0": 17.97728052227758,
+      "x1": 19.37728052227758,
+      "z0": 4.415638585714623,
+      "z1": 5.815638585714623
     }
   ],
   "heroes": [
     {
-      "kind": "helper-robot",
+      "kind": "sleep-ring",
       "variant": 0,
-      "x": 6.5,
-      "y": 4,
-      "turn": 0,
-      "seed": 23630983414536
+      "x": 3.5,
+      "y": 4.5,
+      "turn": 1,
+      "seed": 241563495113802
     }
   ],
   "props": [
     {
-      "kind": "pipe-bundle",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 0.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 8552198670368482
-    },
-    {
       "kind": "sign-plate",
-      "variant": 5,
+      "variant": 2,
       "anchor": "wall",
       "x": 0.5,
       "y": 0,
       "turn": 2,
-      "seed": 8488728599481326
+      "seed": 1250232461867003
     },
     {
       "kind": "keycard-reader",
@@ -412,34 +403,16 @@
       "x": 2.5,
       "y": 0,
       "turn": 2,
-      "seed": 5941299450710567
-    },
-    {
-      "kind": "pipe-bundle",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 2.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 7527419699651543
+      "seed": 4458855967401044
     },
     {
       "kind": "keycard-reader",
-      "variant": 1,
-      "anchor": "wall",
-      "x": 4.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 2241921973355719
-    },
-    {
-      "kind": "pipe-bundle",
       "variant": 0,
       "anchor": "wall",
       "x": 4.5,
       "y": 0,
       "turn": 2,
-      "seed": 4332429174672755
+      "seed": 7709559089633696
     },
     {
       "kind": "keycard-reader",
@@ -448,16 +421,7 @@
       "x": 6.5,
       "y": 0,
       "turn": 2,
-      "seed": 2544278081127738
-    },
-    {
-      "kind": "pipe-bundle",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 6.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 1047429031727578
+      "seed": 2347203467895266
     },
     {
       "kind": "keycard-reader",
@@ -466,16 +430,7 @@
       "x": 8.5,
       "y": 0,
       "turn": 2,
-      "seed": 6870800561069082
-    },
-    {
-      "kind": "pipe-bundle",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 8.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 7414526629506431
+      "seed": 3649803398467446
     },
     {
       "kind": "keycard-reader",
@@ -484,16 +439,7 @@
       "x": 10.5,
       "y": 0,
       "turn": 2,
-      "seed": 5863110275546488
-    },
-    {
-      "kind": "pipe-bundle",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 10.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 5486509338563684
+      "seed": 5010260697995136
     },
     {
       "kind": "keycard-reader",
@@ -502,115 +448,97 @@
       "x": 12.5,
       "y": 0,
       "turn": 2,
-      "seed": 6305878560757292
+      "seed": 7665160545318671
     },
     {
-      "kind": "pipe-bundle",
-      "variant": 0,
+      "kind": "pipe-riser",
+      "variant": 1,
       "anchor": "wall",
-      "x": 12.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 4270239312078831
+      "x": 0,
+      "y": 0.5,
+      "turn": 1,
+      "seed": 3059667571543605
+    },
+    {
+      "kind": "pipe-riser",
+      "variant": 1,
+      "anchor": "wall",
+      "x": 13,
+      "y": 0.5,
+      "turn": 3,
+      "seed": 7649152650264234
+    },
+    {
+      "kind": "extinguisher",
+      "variant": 1,
+      "anchor": "wall",
+      "x": 0,
+      "y": 2.5,
+      "turn": 1,
+      "seed": 7474469241010843
+    },
+    {
+      "kind": "tool-board",
+      "variant": 1,
+      "anchor": "wall",
+      "x": 13,
+      "y": 2.5,
+      "turn": 3,
+      "seed": 2418266443859314
     },
     {
       "kind": "tool-board",
       "variant": 0,
       "anchor": "wall",
       "x": 0,
-      "y": 0.5,
+      "y": 4.5,
       "turn": 1,
-      "seed": 8044686041329542
-    },
-    {
-      "kind": "pipe-riser",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 13,
-      "y": 0.5,
-      "turn": 3,
-      "seed": 3238236443065520
-    },
-    {
-      "kind": "vent-grille",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 0,
-      "y": 1.5,
-      "turn": 1,
-      "seed": 3331855026947558
+      "seed": 7012480888517065
     },
     {
       "kind": "extinguisher",
       "variant": 0,
       "anchor": "wall",
-      "x": 0,
-      "y": 2.5,
-      "turn": 1,
-      "seed": 4928702752011380
-    },
-    {
-      "kind": "pipe-riser",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 13,
-      "y": 2.5,
-      "turn": 3,
-      "seed": 2109482243397793
-    },
-    {
-      "kind": "pipe-riser",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 0,
-      "y": 4.5,
-      "turn": 1,
-      "seed": 2295401182615848
-    },
-    {
-      "kind": "extinguisher",
-      "variant": 1,
-      "anchor": "wall",
       "x": 13,
       "y": 4.5,
       "turn": 3,
-      "seed": 5627823648355291
+      "seed": 5781461636258269
     },
     {
-      "kind": "breaker-box",
-      "variant": 1,
+      "kind": "tool-board",
+      "variant": 0,
       "anchor": "wall",
       "x": 0,
       "y": 5.5,
       "turn": 1,
-      "seed": 3952958656394185
+      "seed": 8634374176336768
+    },
+    {
+      "kind": "tool-board",
+      "variant": 1,
+      "anchor": "wall",
+      "x": 13,
+      "y": 6.5,
+      "turn": 3,
+      "seed": 5942473592584987
     },
     {
       "kind": "extinguisher",
-      "variant": 1,
+      "variant": 0,
       "anchor": "wall",
       "x": 0,
       "y": 7.5,
       "turn": 1,
-      "seed": 3250920458590195
+      "seed": 7346918785167697
     },
     {
-      "kind": "pipe-riser",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 13,
-      "y": 8.5,
-      "turn": 3,
-      "seed": 4090906590437799
-    },
-    {
-      "kind": "locker-bank",
+      "kind": "saucer-poster",
       "variant": 0,
       "anchor": "wall",
       "x": 0,
       "y": 9.5,
       "turn": 1,
-      "seed": 3068599607369998
+      "seed": 672129976253833
     },
     {
       "kind": "extinguisher",
@@ -619,34 +547,43 @@
       "x": 13,
       "y": 10.5,
       "turn": 3,
-      "seed": 8508908468495954
+      "seed": 8051411357542869
     },
     {
-      "kind": "tool-board",
-      "variant": 1,
+      "kind": "breaker-box",
+      "variant": 0,
       "anchor": "wall",
       "x": 0,
       "y": 11.5,
       "turn": 1,
-      "seed": 3422663155647294
+      "seed": 5974586354887155
     },
     {
-      "kind": "breaker-box",
-      "variant": 1,
+      "kind": "pipe-bundle",
+      "variant": 0,
       "anchor": "wall",
       "x": 0.5,
       "y": 12,
       "turn": 0,
-      "seed": 258228104986719
+      "seed": 6165332256496103
     },
     {
-      "kind": "breaker-box",
-      "variant": 1,
+      "kind": "light-strip",
+      "variant": 0,
       "anchor": "wall",
       "x": 1.5,
       "y": 12,
       "turn": 0,
-      "seed": 6439131351449414
+      "seed": 347287165705161
+    },
+    {
+      "kind": "pipe-bundle",
+      "variant": 0,
+      "anchor": "wall",
+      "x": 1.5,
+      "y": 12,
+      "turn": 0,
+      "seed": 2866346553246487
     },
     {
       "kind": "extinguisher",
@@ -655,187 +592,214 @@
       "x": 2.5,
       "y": 12,
       "turn": 0,
-      "seed": 6047533635905282
+      "seed": 4594806457351566
     },
     {
-      "kind": "tool-board",
-      "variant": 1,
+      "kind": "pipe-bundle",
+      "variant": 0,
+      "anchor": "wall",
+      "x": 2.5,
+      "y": 12,
+      "turn": 0,
+      "seed": 5795246925728595
+    },
+    {
+      "kind": "pipe-bundle",
+      "variant": 0,
       "anchor": "wall",
       "x": 4.5,
       "y": 12,
       "turn": 0,
-      "seed": 2851864370440815
+      "seed": 2672240610418876
     },
     {
-      "kind": "sign-plate",
-      "variant": 2,
+      "kind": "tool-board",
+      "variant": 0,
+      "anchor": "wall",
+      "x": 4.5,
+      "y": 12,
+      "turn": 0,
+      "seed": 46694163310100
+    },
+    {
+      "kind": "pipe-bundle",
+      "variant": 0,
       "anchor": "wall",
       "x": 8.5,
       "y": 12,
       "turn": 0,
-      "seed": 2887598766730483
+      "seed": 7809499939114214
     },
     {
       "kind": "sign-plate",
-      "variant": 4,
+      "variant": 0,
+      "anchor": "wall",
+      "x": 8.5,
+      "y": 12,
+      "turn": 0,
+      "seed": 1177189510018679
+    },
+    {
+      "kind": "pipe-bundle",
+      "variant": 0,
       "anchor": "wall",
       "x": 10.5,
       "y": 12,
       "turn": 0,
-      "seed": 5117573938807400
+      "seed": 5952130761865189
+    },
+    {
+      "kind": "sign-plate",
+      "variant": 1,
+      "anchor": "wall",
+      "x": 10.5,
+      "y": 12,
+      "turn": 0,
+      "seed": 4984296043106259
     },
     {
       "kind": "locker-bank",
-      "variant": 1,
+      "variant": 0,
       "anchor": "wall",
       "x": 12.5,
       "y": 12,
       "turn": 0,
-      "seed": 3435600900988388
+      "seed": 6311244563335049
     },
     {
-      "kind": "trolley",
-      "variant": 1,
-      "anchor": "floor",
+      "kind": "pipe-bundle",
+      "variant": 0,
+      "anchor": "wall",
       "x": 12.5,
-      "y": 0.5,
-      "turn": 1,
-      "seed": 3202941294717683
+      "y": 12,
+      "turn": 0,
+      "seed": 2645345762519847
     },
     {
-      "kind": "barrel",
+      "kind": "drum-rack",
       "variant": 0,
       "anchor": "floor",
       "x": 0.5,
-      "y": 1.5,
+      "y": 0.5,
       "turn": 0,
-      "seed": 4709117003665282
+      "seed": 5989890829054351
+    },
+    {
+      "kind": "trolley",
+      "variant": 0,
+      "anchor": "floor",
+      "x": 12.5,
+      "y": 0.5,
+      "turn": 2,
+      "seed": 2006112664553285
+    },
+    {
+      "kind": "traffic-cone",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 0.5,
+      "y": 1.5,
+      "turn": 1,
+      "seed": 678115951317632
+    },
+    {
+      "kind": "drum-rack",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 7.5,
+      "y": 3.5,
+      "turn": 3,
+      "seed": 858445543541275
+    },
+    {
+      "kind": "crate",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 7.5,
+      "y": 4.5,
+      "turn": 2,
+      "seed": 951836359841120
+    },
+    {
+      "kind": "crate-stack",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 9.5,
+      "y": 4.5,
+      "turn": 3,
+      "seed": 1068488015177876
+    },
+    {
+      "kind": "traffic-cone",
+      "variant": 0,
+      "anchor": "floor",
+      "x": 0.275,
+      "y": 5.5,
+      "turn": 1,
+      "seed": 773397242121713
+    },
+    {
+      "kind": "trolley",
+      "variant": 0,
+      "anchor": "floor",
+      "x": 9.5,
+      "y": 5.5,
+      "turn": 0,
+      "seed": 5022418992735507
     },
     {
       "kind": "crate",
       "variant": 2,
       "anchor": "floor",
       "x": 12.525,
-      "y": 2.5,
+      "y": 6.5,
       "turn": 3,
-      "seed": 4637073369912592
-    },
-    {
-      "kind": "traffic-cone",
-      "variant": 1,
-      "anchor": "floor",
-      "x": 0.125,
-      "y": 3.5,
-      "turn": 1,
-      "seed": 2119306795834006
+      "seed": 7749920503322471
     },
     {
       "kind": "drum-rack",
       "variant": 1,
       "anchor": "floor",
-      "x": 8.5,
-      "y": 3.5,
-      "turn": 2,
-      "seed": 7567636124320755
-    },
-    {
-      "kind": "barrel",
-      "variant": 1,
-      "anchor": "floor",
-      "x": 0.488,
-      "y": 4.5,
-      "turn": 1,
-      "seed": 7092560856595862
-    },
-    {
-      "kind": "barrel",
-      "variant": 0,
-      "anchor": "floor",
-      "x": 3.5,
-      "y": 4.5,
-      "turn": 3,
-      "seed": 197131367872488
-    },
-    {
-      "kind": "crate",
-      "variant": 0,
-      "anchor": "floor",
       "x": 4.5,
-      "y": 4.5,
-      "turn": 0,
-      "seed": 2672609605850750
-    },
-    {
-      "kind": "crate",
-      "variant": 0,
-      "anchor": "floor",
-      "x": 8.5,
-      "y": 4.5,
-      "turn": 0,
-      "seed": 5840254804281110
-    },
-    {
-      "kind": "traffic-cone",
-      "variant": 1,
-      "anchor": "floor",
-      "x": 0.275,
-      "y": 5.5,
-      "turn": 1,
-      "seed": 687683680057172
-    },
-    {
-      "kind": "crate-stack",
-      "variant": 1,
-      "anchor": "floor",
-      "x": 3.5,
-      "y": 5.5,
+      "y": 7.5,
       "turn": 2,
-      "seed": 947438987898522
+      "seed": 898130549384455
     },
     {
-      "kind": "trolley",
+      "kind": "drum-rack",
       "variant": 0,
       "anchor": "floor",
-      "x": 8.5,
-      "y": 5.5,
-      "turn": 0,
-      "seed": 3727334462855844
-    },
-    {
-      "kind": "traffic-cone",
-      "variant": 0,
-      "anchor": "floor",
-      "x": 12.875,
-      "y": 6.5,
-      "turn": 3,
-      "seed": 705625290603158
-    },
-    {
-      "kind": "trolley",
-      "variant": 1,
-      "anchor": "floor",
-      "x": 8.5,
+      "x": 5.5,
       "y": 7.5,
       "turn": 1,
-      "seed": 2615057427610799
+      "seed": 2051150643048154
     },
     {
-      "kind": "barrel",
-      "variant": 0,
-      "anchor": "floor",
-      "x": 9.5,
-      "y": 7.5,
-      "turn": 3,
-      "seed": 913354458140860
-    },
-    {
-      "kind": "crate-stack",
+      "kind": "drum-rack",
       "variant": 0,
       "anchor": "floor",
       "x": 4.5,
       "y": 8.5,
+      "turn": 2,
+      "seed": 691563042498887
+    },
+    {
+      "kind": "drum-rack",
+      "variant": 0,
+      "anchor": "floor",
+      "x": 5.5,
+      "y": 8.5,
+      "turn": 3,
+      "seed": 3295505698745328
+    },
+    {
+      "kind": "crate",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 7.5,
+      "y": 8.5,
       "turn": 1,
-      "seed": 1467418285650081
+      "seed": 5138358303298281
     },
     {
       "kind": "crate-stack",
@@ -843,125 +807,134 @@
       "anchor": "floor",
       "x": 8.5,
       "y": 8.5,
-      "turn": 3,
-      "seed": 3595912077102719
+      "turn": 2,
+      "seed": 1533342070228882
     },
     {
-      "kind": "tool-cart",
-      "variant": 0,
-      "anchor": "floor",
-      "x": 12.688,
-      "y": 8.5,
-      "turn": 3,
-      "seed": 2153620059504852
-    },
-    {
-      "kind": "barrel",
-      "variant": 0,
-      "anchor": "floor",
-      "x": 0.338,
-      "y": 9.5,
-      "turn": 1,
-      "seed": 3606822708847831
-    },
-    {
-      "kind": "trolley",
+      "kind": "ladder",
       "variant": 1,
       "anchor": "floor",
-      "x": 3.5,
-      "y": 9.5,
-      "turn": 1,
-      "seed": 1786775574138765
+      "x": 12.75,
+      "y": 8.5,
+      "turn": 3,
+      "seed": 4460566813054514
     },
     {
-      "kind": "trolley",
+      "kind": "crate-stack",
       "variant": 0,
       "anchor": "floor",
       "x": 5.5,
       "y": 9.5,
       "turn": 0,
-      "seed": 4668082822620865
+      "seed": 2989812047004692
     },
     {
-      "kind": "crate-stack",
-      "variant": 0,
+      "kind": "drum-rack",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 7.5,
+      "y": 9.5,
+      "turn": 3,
+      "seed": 3115687889567627
+    },
+    {
+      "kind": "drum-rack",
+      "variant": 1,
       "anchor": "floor",
       "x": 8.5,
       "y": 9.5,
-      "turn": 3,
-      "seed": 1455180933849270
+      "turn": 2,
+      "seed": 6281631760735866
     },
     {
-      "kind": "barrel",
+      "kind": "trolley",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 9.5,
+      "y": 9.5,
+      "turn": 0,
+      "seed": 786865479829752
+    },
+    {
+      "kind": "trolley",
       "variant": 0,
       "anchor": "floor",
       "x": 1.5,
       "y": 10.5,
       "turn": 3,
-      "seed": 2901240809487272
+      "seed": 3194878340764883
+    },
+    {
+      "kind": "tool-cart",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 12.5,
+      "y": 10.5,
+      "turn": 2,
+      "seed": 1832623961430232
+    },
+    {
+      "kind": "traffic-cone",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 0.5,
+      "y": 11.5,
+      "turn": 1,
+      "seed": 214962696447297
     },
     {
       "kind": "drum-rack",
       "variant": 0,
       "anchor": "floor",
-      "x": 12.5,
-      "y": 10.5,
-      "turn": 2,
-      "seed": 2856437894606920
-    },
-    {
-      "kind": "barrel",
-      "variant": 0,
-      "anchor": "floor",
       "x": 1.5,
       "y": 11.5,
       "turn": 0,
-      "seed": 4629775207137237
+      "seed": 4187193420808897
     },
     {
       "kind": "span-duct",
-      "variant": 1,
+      "variant": 0,
       "anchor": "ceiling",
-      "x": 4.5,
-      "y": 2,
-      "turn": 1,
-      "seed": 6698964212169538
+      "x": 2,
+      "y": 10.5,
+      "turn": 0,
+      "seed": 8369473440445992
     },
     {
       "kind": "span-duct",
-      "variant": 1,
+      "variant": 0,
       "anchor": "ceiling",
-      "x": 4.5,
-      "y": 4,
-      "turn": 1,
-      "seed": 1661116626073655
+      "x": 4,
+      "y": 10.5,
+      "turn": 0,
+      "seed": 4972592433217833
     },
     {
       "kind": "span-duct",
-      "variant": 1,
+      "variant": 0,
       "anchor": "ceiling",
-      "x": 4.5,
-      "y": 6,
-      "turn": 1,
-      "seed": 3860651444187877
+      "x": 6,
+      "y": 10.5,
+      "turn": 0,
+      "seed": 5774741681812229
     },
     {
       "kind": "span-duct",
-      "variant": 1,
+      "variant": 0,
       "anchor": "ceiling",
-      "x": 4.5,
-      "y": 8,
-      "turn": 1,
-      "seed": 4320972868210174
+      "x": 8,
+      "y": 10.5,
+      "turn": 0,
+      "seed": 749121689465552
     },
     {
       "kind": "span-duct",
-      "variant": 1,
+      "variant": 0,
       "anchor": "ceiling",
-      "x": 4.5,
-      "y": 10,
-      "turn": 1,
-      "seed": 7628251565173009
+      "x": 10,
+      "y": 10.5,
+      "turn": 0,
+      "seed": 4400988297838193
     },
     {
       "kind": "duct",
@@ -970,7 +943,7 @@
       "x": 0.5,
       "y": 12,
       "turn": 0,
-      "seed": 3006233955164534
+      "seed": 6160497425945462
     },
     {
       "kind": "duct",
@@ -979,7 +952,7 @@
       "x": 1.5,
       "y": 12,
       "turn": 0,
-      "seed": 3072327164149162
+      "seed": 5846898614541002
     },
     {
       "kind": "duct",
@@ -988,7 +961,7 @@
       "x": 2.5,
       "y": 12,
       "turn": 0,
-      "seed": 5723849161807434
+      "seed": 7155861867306600
     },
     {
       "kind": "duct",
@@ -997,16 +970,16 @@
       "x": 4.5,
       "y": 12,
       "turn": 0,
-      "seed": 7707430487733012
+      "seed": 6865247451656312
     },
     {
       "kind": "beacon",
-      "variant": 1,
+      "variant": 0,
       "anchor": "ceiling",
       "x": 6.5,
       "y": 12,
       "turn": 0,
-      "seed": 472450658029428
+      "seed": 3652350637258130
     },
     {
       "kind": "duct",
@@ -1015,7 +988,7 @@
       "x": 8.5,
       "y": 12,
       "turn": 0,
-      "seed": 3914743277909009
+      "seed": 3953856710818281
     },
     {
       "kind": "duct",
@@ -1024,7 +997,7 @@
       "x": 10.5,
       "y": 12,
       "turn": 0,
-      "seed": 4058633883176343
+      "seed": 1526627703447748
     },
     {
       "kind": "duct",
@@ -1033,34 +1006,53 @@
       "x": 12.5,
       "y": 12,
       "turn": 0,
-      "seed": 2172373628598360
+      "seed": 4149994463559568
     }
   ],
   "curios": [
     {
-      "kind": "floppy-disk",
-      "variant": 1,
-      "x": 12.813,
-      "y": 5.18,
+      "kind": "disk-525",
+      "variant": 0,
+      "x": 12.837,
+      "y": 5.886,
       "h": 0.94,
-      "turn": 2,
-      "seed": 192692419044473
+      "turn": 3,
+      "seed": 1351169907754703
     },
     {
-      "kind": "pocket-console",
+      "kind": "reactor-case",
       "variant": 0,
-      "x": 0.224,
-      "y": 10.785,
+      "x": 0.097,
+      "y": 10.225,
+      "h": 0.78,
+      "turn": 1,
+      "seed": 721276223515795
+    },
+    {
+      "kind": "pink-gadget",
+      "variant": 1,
+      "x": 0.172,
+      "y": 10.773,
       "h": 0.78,
       "turn": 2,
-      "seed": 7646848256872
+      "seed": 2630788797752813
     }
   ],
+  "escape": {
+    "slot": {
+      "x": 0,
+      "y": 3,
+      "side": "w"
+    },
+    "variant": 0,
+    "outside": 11,
+    "seed": 360712321163163
+  },
   "finish": {
-    "accent": 4,
-    "hallWalls": 1,
+    "accent": 2,
+    "hallWalls": 0,
     "bayWalls": [],
-    "corridorWalls": 0
+    "corridorWalls": 2
   },
   "decals": [
     {
@@ -1074,26 +1066,13 @@
       "width": 1,
       "length": 0.3,
       "variant": 0,
-      "seed": 8906192657054213,
+      "seed": 8742497215126746,
       "stencil": {
         "deck": 1,
         "bay": 30,
         "letter": 0,
         "lines": 1
       }
-    },
-    {
-      "kind": "chevrons",
-      "on": "floor",
-      "x": 3.5,
-      "y": 0.235,
-      "turn": 2,
-      "along": 0,
-      "h": 0,
-      "width": 1.6,
-      "length": 0.3,
-      "variant": 1,
-      "seed": 1184890419221514
     },
     {
       "kind": "chevrons",
@@ -1105,21 +1084,34 @@
       "h": 0,
       "width": 1.6,
       "length": 0.3,
+      "variant": 1,
+      "seed": 238461767313227
+    },
+    {
+      "kind": "chevrons",
+      "on": "face",
+      "x": 7.8,
+      "y": 8.5,
+      "turn": 1,
+      "along": 0,
+      "h": 0.05,
+      "width": 1.1,
+      "length": 0.25,
       "variant": 0,
-      "seed": 1273070227287587
+      "seed": 1691316476468708
     },
     {
       "kind": "chevrons",
       "on": "floor",
-      "x": 12.375,
-      "y": 9.5,
-      "turn": 3,
+      "x": 5.5,
+      "y": 0.235,
+      "turn": 2,
       "along": 0,
       "h": 0,
-      "width": 1.8,
+      "width": 1.6,
       "length": 0.3,
-      "variant": 1,
-      "seed": 2299085182496852
+      "variant": 0,
+      "seed": 2536389240524679
     },
     {
       "kind": "chevrons",
@@ -1131,21 +1123,8 @@
       "h": 0,
       "width": 1.6,
       "length": 0.3,
-      "variant": 1,
-      "seed": 2333385862538296
-    },
-    {
-      "kind": "chevrons",
-      "on": "floor",
-      "x": 12.375,
-      "y": 1.5,
-      "turn": 3,
-      "along": 0,
-      "h": 0,
-      "width": 1.8,
-      "length": 0.3,
       "variant": 0,
-      "seed": 2471515436404292
+      "seed": 3211035490455704
     },
     {
       "kind": "chevrons",
@@ -1158,12 +1137,25 @@
       "width": 1.6,
       "length": 0.3,
       "variant": 1,
-      "seed": 4485323387398915
+      "seed": 3506064625806300
     },
     {
       "kind": "chevrons",
       "on": "floor",
-      "x": 5.5,
+      "x": 12.375,
+      "y": 1.5,
+      "turn": 3,
+      "along": 0,
+      "h": 0,
+      "width": 1.8,
+      "length": 0.3,
+      "variant": 1,
+      "seed": 3584763175527412
+    },
+    {
+      "kind": "chevrons",
+      "on": "floor",
+      "x": 3.5,
       "y": 0.235,
       "turn": 2,
       "along": 0,
@@ -1171,7 +1163,7 @@
       "width": 1.6,
       "length": 0.3,
       "variant": 1,
-      "seed": 5540901744936295
+      "seed": 4415349168688618
     },
     {
       "kind": "chevrons",
@@ -1183,21 +1175,34 @@
       "h": 0,
       "width": 1.6,
       "length": 0.3,
-      "variant": 1,
-      "seed": 6551643871138046
+      "variant": 0,
+      "seed": 4702844835270614
     },
     {
       "kind": "chevrons",
       "on": "face",
-      "x": 4.79,
-      "y": 8.5,
-      "turn": 1,
+      "x": 5.5,
+      "y": 9.21,
+      "turn": 0,
       "along": 0,
       "h": 0.05,
       "width": 1.06,
       "length": 0.25,
-      "variant": 0,
-      "seed": 6590223023687159
+      "variant": 1,
+      "seed": 5024082386677184
+    },
+    {
+      "kind": "chevrons",
+      "on": "floor",
+      "x": 12.375,
+      "y": 9.5,
+      "turn": 3,
+      "along": 0,
+      "h": 0,
+      "width": 1.8,
+      "length": 0.3,
+      "variant": 1,
+      "seed": 7051148374775898
     },
     {
       "kind": "arrow",
@@ -1210,72 +1215,176 @@
       "width": 0.6,
       "length": 0.9,
       "variant": 0,
-      "seed": 1209038335414568
+      "seed": 8322273045129156
     },
     {
       "kind": "streak",
       "on": "wall",
-      "x": 13,
+      "x": 0.5,
+      "y": 12,
+      "turn": 0,
+      "along": -0.148,
+      "h": 1.605,
+      "width": 0.554,
+      "length": 0.9,
+      "variant": 1,
+      "seed": 3109930430894153
+    },
+    {
+      "kind": "streak",
+      "on": "wall",
+      "x": 0,
       "y": 0.5,
-      "turn": 3,
+      "turn": 1,
       "along": 0,
       "h": 0,
       "width": 0.4,
       "length": 0.35,
-      "variant": 1,
-      "seed": 8194777202099163
+      "variant": 0,
+      "seed": 4963241335818569
     },
     {
       "kind": "grime",
       "on": "floor",
-      "x": 4.5,
-      "y": 1.5,
-      "turn": 1,
-      "along": 0,
-      "h": 0,
-      "width": 0.697,
-      "length": 0.697,
-      "variant": 2,
-      "seed": 4122284202049315
-    },
-    {
-      "kind": "grime",
-      "on": "floor",
-      "x": 1.5,
-      "y": 8.5,
+      "x": 6.5,
+      "y": 0.5,
       "turn": 2,
       "along": 0,
       "h": 0,
-      "width": 0.93,
-      "length": 0.93,
+      "width": 0.758,
+      "length": 0.758,
       "variant": 1,
-      "seed": 5890722851851179
+      "seed": 96893116608531
     },
     {
       "kind": "grime",
-      "on": "face",
-      "x": 4.79,
-      "y": 8.5,
-      "turn": 1,
+      "on": "floor",
+      "x": 8.5,
+      "y": 10.5,
+      "turn": 3,
       "along": 0,
-      "h": 0.35,
-      "width": 1.06,
-      "length": 0.307,
-      "variant": 0,
-      "seed": 6590223023687159
+      "h": 0,
+      "width": 1.098,
+      "length": 1.098,
+      "variant": 1,
+      "seed": 258536582069916
+    },
+    {
+      "kind": "grime",
+      "on": "floor",
+      "x": 5.5,
+      "y": 5.5,
+      "turn": 3,
+      "along": 0,
+      "h": 0,
+      "width": 0.943,
+      "length": 0.943,
+      "variant": 2,
+      "seed": 1415578564907420
     },
     {
       "kind": "grime",
       "on": "floor",
       "x": 10.5,
-      "y": 3.5,
+      "y": 8.5,
+      "turn": 0,
+      "along": 0,
+      "h": 0,
+      "width": 0.752,
+      "length": 0.752,
+      "variant": 0,
+      "seed": 2907647239696921
+    },
+    {
+      "kind": "grime",
+      "on": "wall",
+      "x": 0,
+      "y": 1.5,
+      "turn": 1,
+      "along": -0.232,
+      "h": 0,
+      "width": 1.21,
+      "length": 0.664,
+      "variant": 0,
+      "seed": 3733428418288802
+    },
+    {
+      "kind": "grime",
+      "on": "floor",
+      "x": 11.5,
+      "y": 11.5,
+      "turn": 2,
+      "along": 0,
+      "h": 0,
+      "width": 1.07,
+      "length": 1.07,
+      "variant": 1,
+      "seed": 4292570535502721
+    },
+    {
+      "kind": "grime",
+      "on": "floor",
+      "x": 5.5,
+      "y": 6.5,
+      "turn": 2,
+      "along": 0,
+      "h": 0,
+      "width": 0.866,
+      "length": 0.866,
+      "variant": 1,
+      "seed": 4623961441388770
+    },
+    {
+      "kind": "grime",
+      "on": "floor",
+      "x": 5.5,
+      "y": 1.5,
       "turn": 1,
       "along": 0,
       "h": 0,
-      "width": 1.165,
-      "length": 1.165,
+      "width": 0.692,
+      "length": 0.692,
+      "variant": 2,
+      "seed": 4724499874300900
+    },
+    {
+      "kind": "grime",
+      "on": "floor",
+      "x": 4.5,
+      "y": 10.5,
+      "turn": 1,
+      "along": 0,
+      "h": 0,
+      "width": 0.932,
+      "length": 0.932,
+      "variant": 2,
+      "seed": 5934414930293440
+    },
+    {
+      "kind": "grime",
+      "on": "floor",
+      "x": 9.5,
+      "y": 10.5,
+      "turn": 1,
+      "along": 0,
+      "h": 0,
+      "width": 1.024,
+      "length": 1.024,
+      "variant": 0,
+      "seed": 7629662361862579
+    },
+    {
+      "kind": "grime",
+      "on": "floor",
+      "x": 10.5,
+      "y": 11.5,
+      "turn": 2,
+      "along": 0,
+      "h": 0,
+      "width": 1.076,
+      "length": 1.076,
       "variant": 1,
-      "seed": 8580824765910424
+      "seed": 7730262068861004
     }
   ],
   "lights": [
@@ -1286,7 +1395,7 @@
       "y1": 4,
       "level": 170,
       "special": "steady",
-      "seed": 196404512590224
+      "seed": 2835257910454145
     },
     {
       "x0": 4,
@@ -1295,7 +1404,7 @@
       "y1": 4,
       "level": 170,
       "special": "steady",
-      "seed": 8268929329483692
+      "seed": 4852869689072040
     },
     {
       "x0": 8,
@@ -1304,7 +1413,7 @@
       "y1": 4,
       "level": 170,
       "special": "steady",
-      "seed": 5269614521071040
+      "seed": 6169730883042378
     },
     {
       "x0": 12,
@@ -1313,7 +1422,7 @@
       "y1": 4,
       "level": 170,
       "special": "flicker",
-      "seed": 6469188999232963
+      "seed": 7848592940110068
     },
     {
       "x0": 0,
@@ -1322,7 +1431,7 @@
       "y1": 8,
       "level": 170,
       "special": "steady",
-      "seed": 2857463154907706
+      "seed": 4444248585237055
     },
     {
       "x0": 4,
@@ -1330,8 +1439,8 @@
       "x1": 8,
       "y1": 8,
       "level": 170,
-      "special": "flicker",
-      "seed": 6374383493630058
+      "special": "steady",
+      "seed": 3594227605879771
     },
     {
       "x0": 8,
@@ -1340,7 +1449,7 @@
       "y1": 8,
       "level": 170,
       "special": "steady",
-      "seed": 921183089502478
+      "seed": 3197866601165775
     },
     {
       "x0": 12,
@@ -1349,7 +1458,7 @@
       "y1": 8,
       "level": 170,
       "special": "flicker",
-      "seed": 5881547810530066
+      "seed": 2641209394314118
     },
     {
       "x0": 0,
@@ -1357,8 +1466,8 @@
       "x1": 4,
       "y1": 12,
       "level": 170,
-      "special": "steady",
-      "seed": 5886967874506561
+      "special": "flicker",
+      "seed": 3362778327357792
     },
     {
       "x0": 4,
@@ -1366,8 +1475,8 @@
       "x1": 8,
       "y1": 12,
       "level": 170,
-      "special": "steady",
-      "seed": 3845022124473474
+      "special": "flicker",
+      "seed": 8592262513289318
     },
     {
       "x0": 8,
@@ -1375,8 +1484,8 @@
       "x1": 12,
       "y1": 12,
       "level": 170,
-      "special": "flicker",
-      "seed": 4650490554552641
+      "special": "steady",
+      "seed": 2152952115995981
     },
     {
       "x0": 12,
@@ -1385,7 +1494,7 @@
       "y1": 12,
       "level": 170,
       "special": "steady",
-      "seed": 7666039775709378
+      "seed": 3263565504037319
     }
   ],
   "dropped": 0,

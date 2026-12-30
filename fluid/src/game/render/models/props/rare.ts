@@ -46,7 +46,8 @@
  *   own digits) next to a turbo button. Near the top a small badge plate
  *   carries the maker's name (`MARKS.towerBadge`) with the designer's
  *   signature squiggle (`SIGNATURE`) under it. The lights and the digits
- *   are steady `s.signal` lights; the bank is `steady`.
+ *   are steady `s.signal` lights; the bank is `steady`. Variant 1 stands
+ *   a small table with a monitor beside it (`WITH_TABLE`).
  *
  * Every string, and every picture that is a logo or a badge, comes from
  * `../marks.ts` (C16); the saucer's photograph (`SAUCER_PICTURE`) is
@@ -59,7 +60,7 @@
 
 import type { PropKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
-import { DECAL_LIFT, frameAt, type Kit } from "../../kit";
+import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import {
   discOutline,
@@ -712,8 +713,39 @@ function onFacade(
   return face;
 }
 
-/** The designer tower: box, curved facade, slots, button, lights, display and badge. */
-const designerTower: PropRecipe = ({ k, kitAt, s }) => {
+/**
+ * Where variant 1 stands its two parts across its footprint, in metres: the
+ * tower's middle at the `+a` end, which `world/dress.ts` turns to the desk,
+ * and the table and its monitor over `a0..a1` at the `-a` end.
+ */
+const WITH_TABLE = {
+  tower: 0.35,
+  table: { a0: -0.475, a1: 0.075, d0: -0.21, d1: 0.21, top: 0.95 },
+} as const;
+
+/**
+ * The designer tower: variant 0 the tower alone, variant 1 the tower with a
+ * table and a monitor beside it, for now one plain box for both.
+ */
+const designerTower: PropRecipe = (r) => {
+  if (r.variant === 0) {
+    towerCase(r, ORIGIN);
+    return;
+  }
+  const { a0, a1, d0, d1, top } = WITH_TABLE.table;
+  r.k.bevelBox(a0, a1, d0, d1, 0, top, 0.02, r.s.body);
+  towerCase(r, yawed(ORIGIN, WITH_TABLE.tower, 0, 0));
+};
+
+/**
+ * The tower in frame `at`: box, curved facade, slots, button, lights,
+ * display and badge.
+ */
+function towerCase(
+  { kitAt, s }: Pick<Parameters<PropRecipe>[0], "kitAt" | "s">,
+  at: Frame,
+): void {
+  const k = kitAt(at);
   const white = s.tinted(TOWER_WHITE);
   const dark = s.tinted(SLOT_DARK);
   k.bevelBox(
@@ -726,7 +758,7 @@ const designerTower: PropRecipe = ({ k, kitAt, s }) => {
     0.015,
     white,
   );
-  profileAlong(kitAt, ORIGIN, SMOOTH_FACADE, -FACADE_HALF, FACADE_HALF, white);
+  profileAlong(kitAt, at, SMOOTH_FACADE, -FACADE_HALF, FACADE_HALF, white);
   for (const [w, t, h] of SLOTS)
     onFacade(k, -w / 2, w / 2, h - t / 2, h + t / 2, dark);
   // The power button, a short round stud in a dark collar, and its lights.
@@ -811,7 +843,7 @@ const designerTower: PropRecipe = ({ k, kitAt, s }) => {
     plate + MARK_PROUD,
     (ch) => (ch === "#" ? grey : null),
   );
-};
+}
 
 /** The other rare props' recipes. */
 export const RARE_RECIPES = {

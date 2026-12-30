@@ -134,6 +134,13 @@ export const HERO_BANK = {
   turntable: "breathe",
   camera: "breathe",
   "neon-bike": "breathe",
+  "snow-screen": "steady",
+  "gold-chest": "breathe",
+  "hanging-eye": "breathe",
+  "steel-skeleton": "breathe",
+  "arm-case": "steady",
+  "sphere-ship": "breathe",
+  "recruit-fighter": "breathe",
 } as const satisfies Record<HeroKind, BlinkBank>;
 
 /**
@@ -189,8 +196,19 @@ const CAP_TINT: Rgb = [1.0, 0.92, 0.8];
  * runs on it from the start. The cap is `CAP_SIDE` square and
  * `CAP_HEIGHT` thick, so it ends exactly at the top.
  */
-export const heroBlockout: HeroRecipe = ({ k, s, variant, kind }) => {
-  const { hw, d0, d1, top, lift } = heroHalf(kind, variant);
+export const heroBlockout: HeroRecipe = (r) => {
+  heroBlockoutTo(r, heroHalf(r.kind, r.variant).top);
+};
+
+/**
+ * `heroBlockout` up to `top` instead of the kind's catalogue top, for a
+ * variant that stands lower than its kind.
+ */
+export function heroBlockoutTo(
+  { k, s, variant, kind }: Parameters<HeroRecipe>[0],
+  top: number,
+): void {
+  const { hw, d0, d1, lift } = heroHalf(kind, variant);
   const blinks = HERO_BANK[kind] !== "steady";
   const h1 = blinks ? top - CAP_HEIGHT : top;
   k.bevelBox(-hw, hw, d0, d1, lift, h1, BLOCKOUT_BEVEL, s.body);
@@ -198,4 +216,4 @@ export const heroBlockout: HeroRecipe = ({ k, s, variant, kind }) => {
   const dm = (d0 + d1) / 2;
   const c = CAP_SIDE / 2;
   k.box(-c, c, dm - c, dm + c, h1, top, s.blink(CAP_TINT, 0));
-};
+}

@@ -173,4 +173,26 @@ describe("the rare props' models", () => {
       Math.max(...pts.filter((q) => q[2] >= h0 && q[2] <= h1).map((q) => q[1]));
     expect(frontAt(0.1, 0.3)).toBeGreaterThan(frontAt(0.58, 0.62) + 0.03);
   });
+
+  it("stands variant 1's tower at the +a end, whole, and one box for the table at the -a end", () => {
+    // Mutation caught: the table on the desk's side (`dress.ts` turns the
+    // `+a` end to the desk), or the two standing in each other.
+    const parts = recorded("designer-tower", 1);
+    const bare = recorded("designer-tower", 0);
+    expect(parts).toHaveLength(bare.length + 1);
+    const table = parts.filter((p) => span(local(p), 2).hi > 0.9);
+    expect(table).toHaveLength(1);
+    const box = table.flatMap(local);
+    const tower = parts.filter((p) => !table.includes(p)).flatMap(local);
+    expect(span(box, 0).lo).toBeCloseTo(-0.475, 6);
+    expect(span(box, 2).hi).toBeCloseTo(0.95, 6);
+    expect(span(tower, 0).lo).toBeGreaterThan(span(box, 0).hi);
+    expect(span(tower, 0).hi).toBeLessThanOrEqual(0.475 + 1e-6);
+    const alone = bare.flatMap(local);
+    for (const i of [0, 1, 2] as const)
+      expect(span(tower, i).hi - span(tower, i).lo).toBeCloseTo(
+        span(alone, i).hi - span(alone, i).lo,
+        6,
+      );
+  });
 });

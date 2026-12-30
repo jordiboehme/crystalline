@@ -14,6 +14,8 @@ import {
   CANNED_BRIDGE,
   CANNED_HUB,
   CANNED_WORKSHOP,
+  cannedDeckRoom,
+  cannedHangarRoom,
   galleryRoom,
   heroHallRoom,
   variantsHallRoom,
@@ -38,7 +40,7 @@ import {
   propFootprint,
 } from "../world/footprints";
 import { generateRoom } from "../world/generate";
-import { HERO_CATALOGUE, HERO_KINDS } from "../world/heroes";
+import { HANGAR_HERO_KINDS, HERO_CATALOGUE, HERO_KINDS } from "../world/heroes";
 import { escapeFits, escapeFocus, escapeFront } from "../world/escape";
 import { wallFacingSpawn } from "../world/interact";
 import { isFloor } from "../world/layout";
@@ -56,6 +58,7 @@ import type {
   Curio,
   Fixture,
   Hero,
+  HeroKind,
   Prop,
   RoomSpec,
   SurfaceSpec,
@@ -213,10 +216,39 @@ describe("prop spots (H16)", () => {
     }
     expect(HERO_KINDS.filter(framesPitched).sort()).toEqual([
       "flying-cloud",
+      "hanging-eye",
       "hoverboard",
       "question-block",
       "thunder-hammer",
     ]);
+  });
+
+  it("frames the canned hangar's three heroes and the canned deck's screen, the hanging one pitched up", () => {
+    // Mutation caught: a spot inside a ship or off the floor, or the hanging
+    // one looked at level.
+    const hangar = cannedHangarRoom();
+    const spots: [RoomSpec, HeroKind][] = [
+      ...HANGAR_HERO_KINDS.map((k): [RoomSpec, HeroKind] => [hangar, k]),
+      [cannedDeckRoom(1), "snow-screen"],
+    ];
+    expect(spots).toHaveLength(4);
+    for (const [room, kind] of spots) {
+      const h = room.heroes.find((x) => x.kind === kind);
+      if (h === undefined) throw new Error(`no ${kind}`);
+      const blockers = blockersFor(room);
+      for (const view of ["", ":quarter", ":side", ":back", ":close"]) {
+        const spot = `prop:${kind}:0${view}`;
+        const { player, dot } = looksAt(room, spot, heroFootprint(h));
+        expect(dot, spot).toBeGreaterThan(0.99);
+        expect(
+          blockers.some((b) => circleOverlapsBox(player.x, player.z, b)),
+          spot,
+        ).toBe(false);
+        const pitch = spotView(room, spot)?.pitch ?? NaN;
+        if (kind === "hanging-eye") expect(pitch, spot).toBeGreaterThan(0.3);
+        else expect(pitch, spot).toBe(0);
+      }
+    }
   });
 
   it("sees a hero hidden behind another as blocked", () => {

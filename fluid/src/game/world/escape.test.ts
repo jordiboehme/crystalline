@@ -343,7 +343,11 @@ describe("a room dressed again", () => {
     expect(hatched.length).toBeGreaterThan(0);
     for (const { place, room } of hatched.slice(0, 20))
       expect(withHeroes(place, room, room.heroes)).toEqual(room);
-    const plain = generateRoom(CANNED_WORKSHOP);
+    // The canned workshop has a hatch of its own since GAME_VERSION 6.
+    const plain = generateRoom({
+      ...CANNED_WORKSHOP,
+      permalink: "pipe-shop-0",
+    });
     expect(plain.escape).toBeUndefined();
     expect(refitEscape(plain)).toBe(plain);
   });
@@ -426,7 +430,13 @@ describe("the hatch in play", () => {
   });
 
   it("lays no decal on the edge wherever the hatch is put", () => {
-    const room = generateRoom({ ...CANNED_WORKSHOP, status: "archived" });
+    // A room without a hatch of its own (GAME_VERSION 6).
+    const room = generateRoom({
+      ...CANNED_WORKSHOP,
+      permalink: "pipe-shop-0",
+      status: "archived",
+    });
+    expect(room.escape).toBeUndefined();
     const walls = room.decals.filter((d) => d.on === "wall");
     expect(walls.length).toBeGreaterThan(0);
     for (const d of walls) {

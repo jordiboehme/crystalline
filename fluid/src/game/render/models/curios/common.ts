@@ -96,6 +96,9 @@ export const CURIO_BANK = {
   "penguin-figure": "steady",
   "report-sheets": "steady",
   "radio-set": "breathe",
+  "chip-flask": "steady",
+  "foam-can": "steady",
+  "water-cup": "steady",
 } as const satisfies Record<CurioKind, BlinkBank>;
 
 /**

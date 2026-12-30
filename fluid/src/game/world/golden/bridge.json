@@ -1,6 +1,6 @@
 {
-  "version": 5,
-  "seed": 3135561188681062,
+  "version": 6,
+  "seed": 4035728163055476,
   "domain": "station",
   "permalink": "manifest",
   "title": "Station Crystalline",
@@ -64,7 +64,7 @@
         "permalink": "old-bridge"
       },
       "sealedLabel": null,
-      "seed": 1770360205002090
+      "seed": 3401376484774214
     },
     {
       "kind": "door",
@@ -81,7 +81,7 @@
         "permalink": "reactor-core"
       },
       "sealedLabel": null,
-      "seed": 4681985546448162
+      "seed": 7604443366472698
     },
     {
       "kind": "portal",
@@ -97,7 +97,7 @@
       },
       "crossDomain": true,
       "sealedLabel": null,
-      "seed": 8059692139141153
+      "seed": 7621508196384149
     },
     {
       "kind": "terminal",
@@ -112,8 +112,8 @@
         "Decisions, runbooks and the odd warning about the reactor."
       ],
       "section": 0,
-      "seed": 1898932822246072,
-      "variant": 1
+      "seed": 5407244831025054,
+      "variant": 2
     },
     {
       "kind": "terminal",
@@ -128,8 +128,8 @@
         "Cargo questions go through the portal to logistics."
       ],
       "section": 0,
-      "seed": 1792998912134346,
-      "variant": 1
+      "seed": 4509428883645104,
+      "variant": 2
     },
     {
       "kind": "machine",
@@ -141,7 +141,7 @@
       "machine": "containment",
       "tag": "navigation",
       "hue": 196,
-      "seed": 4215423736799732,
+      "seed": 1871234048805802,
       "variant": 0
     },
     {
@@ -154,7 +154,7 @@
       "machine": "fabricator",
       "tag": "reactor",
       "hue": 152,
-      "seed": 8301430053549428,
+      "seed": 2074324676661168,
       "variant": 2
     },
     {
@@ -169,7 +169,7 @@
         "domain": "station",
         "permalink": "crew-handbook"
       },
-      "seed": 6290142293813112
+      "seed": 7054334336315015
     },
     {
       "kind": "poster",
@@ -182,30 +182,30 @@
       "lines": [
         "The reactor runs hot for an hour after every jump."
       ],
-      "seed": 6458843422680035
+      "seed": 2787549483977203
     }
   ],
   "decor": [],
   "scaffold": [],
   "heroes": [
     {
-      "kind": "moon-rocket",
+      "kind": "eye-panel",
       "variant": 0,
-      "x": 4.5,
-      "y": 3,
+      "x": 1.5,
+      "y": 6,
       "turn": 0,
-      "seed": 1557777284147427
+      "seed": 667940498594477
     }
   ],
   "props": [
     {
       "kind": "cable-tray",
-      "variant": 1,
+      "variant": 0,
       "anchor": "wall",
       "x": 0.5,
       "y": 0,
       "turn": 2,
-      "seed": 3854868212560750
+      "seed": 5913028299309812
     },
     {
       "kind": "sign-plate",
@@ -214,16 +214,16 @@
       "x": 0.5,
       "y": 0,
       "turn": 2,
-      "seed": 9000926378447365
+      "seed": 1332260990849652
     },
     {
       "kind": "cable-tray",
-      "variant": 1,
+      "variant": 0,
       "anchor": "wall",
       "x": 2.5,
       "y": 0,
       "turn": 2,
-      "seed": 1507069944008613
+      "seed": 1058196564996826
     },
     {
       "kind": "keycard-reader",
@@ -232,61 +232,61 @@
       "x": 2.5,
       "y": 0,
       "turn": 2,
-      "seed": 4605991378937775
+      "seed": 5867267075934399
     },
     {
       "kind": "cable-tray",
-      "variant": 1,
+      "variant": 0,
       "anchor": "wall",
       "x": 4.5,
       "y": 0,
       "turn": 2,
-      "seed": 2756954191850046
+      "seed": 885104174852882
     },
     {
       "kind": "keycard-reader",
-      "variant": 1,
+      "variant": 0,
       "anchor": "wall",
       "x": 4.5,
       "y": 0,
       "turn": 2,
-      "seed": 1482341041151576
+      "seed": 4611270494755927
     },
     {
       "kind": "cable-tray",
-      "variant": 1,
-      "anchor": "wall",
-      "x": 6.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 8420690851609614
-    },
-    {
-      "kind": "light-strip",
       "variant": 0,
       "anchor": "wall",
       "x": 6.5,
       "y": 0,
       "turn": 2,
-      "seed": 7249572183161442
-    },
-    {
-      "kind": "intercom",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 0,
-      "y": 0.5,
-      "turn": 1,
-      "seed": 496249038352225
+      "seed": 5173866525996075
     },
     {
       "kind": "conduit-cabinet",
       "variant": 0,
       "anchor": "wall",
+      "x": 6.5,
+      "y": 0,
+      "turn": 2,
+      "seed": 5798798742923785
+    },
+    {
+      "kind": "conduit-cabinet",
+      "variant": 0,
+      "anchor": "wall",
+      "x": 0,
+      "y": 0.5,
+      "turn": 1,
+      "seed": 5857971054593417
+    },
+    {
+      "kind": "conduit-cabinet",
+      "variant": 1,
+      "anchor": "wall",
       "x": 7,
       "y": 0.5,
       "turn": 3,
-      "seed": 7176687856546490
+      "seed": 6980839334409054
     },
     {
       "kind": "extinguisher",
@@ -295,16 +295,25 @@
       "x": 0,
       "y": 1.5,
       "turn": 1,
-      "seed": 5185498902357209
+      "seed": 2220933427902221
     },
     {
-      "kind": "intercom",
+      "kind": "locker-bank",
+      "variant": 1,
+      "anchor": "wall",
+      "x": 7,
+      "y": 2.5,
+      "turn": 3,
+      "seed": 7010144374478243
+    },
+    {
+      "kind": "conduit-cabinet",
       "variant": 0,
       "anchor": "wall",
       "x": 0,
       "y": 3.5,
       "turn": 1,
-      "seed": 4977553787081763
+      "seed": 193837899146244
     },
     {
       "kind": "extinguisher",
@@ -313,61 +322,34 @@
       "x": 7,
       "y": 4.5,
       "turn": 3,
-      "seed": 1585753439171084
-    },
-    {
-      "kind": "locker-bank",
-      "variant": 0,
-      "anchor": "wall",
-      "x": 0,
-      "y": 5.5,
-      "turn": 1,
-      "seed": 6715519197905697
+      "seed": 4761211441121270
     },
     {
       "kind": "cable-tray",
-      "variant": 1,
-      "anchor": "wall",
-      "x": 0.5,
-      "y": 6,
-      "turn": 0,
-      "seed": 7565630039653166
-    },
-    {
-      "kind": "conduit-cabinet",
       "variant": 0,
       "anchor": "wall",
       "x": 0.5,
       "y": 6,
       "turn": 0,
-      "seed": 4223903768843195
-    },
-    {
-      "kind": "cable-tray",
-      "variant": 1,
-      "anchor": "wall",
-      "x": 1.5,
-      "y": 6,
-      "turn": 0,
-      "seed": 2473701631480828
+      "seed": 1881236946249441
     },
     {
       "kind": "light-strip",
       "variant": 0,
       "anchor": "wall",
-      "x": 1.5,
+      "x": 0.5,
       "y": 6,
       "turn": 0,
-      "seed": 4743870228442840
+      "seed": 7626016939073665
     },
     {
       "kind": "cable-tray",
-      "variant": 1,
+      "variant": 0,
       "anchor": "wall",
       "x": 6.5,
       "y": 6,
       "turn": 0,
-      "seed": 2718439021165675
+      "seed": 1435566189661834
     },
     {
       "kind": "sign-plate",
@@ -376,106 +358,52 @@
       "x": 6.5,
       "y": 6,
       "turn": 0,
-      "seed": 6887688944330445
+      "seed": 4131417817811228
+    },
+    {
+      "kind": "crate",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 6.5,
+      "y": 0.5,
+      "turn": 2,
+      "seed": 1147844547763047
+    },
+    {
+      "kind": "crate",
+      "variant": 1,
+      "anchor": "floor",
+      "x": 0.5,
+      "y": 1.5,
+      "turn": 0,
+      "seed": 2187892493871541
+    },
+    {
+      "kind": "crate-stack",
+      "variant": 0,
+      "anchor": "floor",
+      "x": 6.5,
+      "y": 4.5,
+      "turn": 2,
+      "seed": 6061968016790489
     },
     {
       "kind": "crate",
       "variant": 2,
       "anchor": "floor",
       "x": 0.5,
-      "y": 0.5,
-      "turn": 1,
-      "seed": 65767823966841
-    },
-    {
-      "kind": "stool",
-      "variant": 1,
-      "anchor": "floor",
-      "x": 6.5,
-      "y": 0.5,
-      "turn": 2,
-      "seed": 6462768394171642
-    },
-    {
-      "kind": "stool",
-      "variant": 1,
-      "anchor": "floor",
-      "x": 6.5,
-      "y": 4.5,
-      "turn": 3,
-      "seed": 3644342822260385
-    },
-    {
-      "kind": "stool",
-      "variant": 0,
-      "anchor": "floor",
-      "x": 1.5,
       "y": 5.5,
-      "turn": 1,
-      "seed": 55567373074686
+      "turn": 0,
+      "seed": 5036020350973429
     },
     {
       "kind": "ceiling-tray",
-      "variant": 0,
-      "anchor": "ceiling",
-      "x": 0.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 277907690262256
-    },
-    {
-      "kind": "ceiling-tray",
-      "variant": 0,
-      "anchor": "ceiling",
-      "x": 2.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 1381752886586476
-    },
-    {
-      "kind": "ceiling-tray",
-      "variant": 0,
-      "anchor": "ceiling",
-      "x": 4.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 3239464274448938
-    },
-    {
-      "kind": "cable-loop",
-      "variant": 0,
-      "anchor": "ceiling",
-      "x": 6.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 5184952727874448
-    },
-    {
-      "kind": "ceiling-tray",
-      "variant": 0,
-      "anchor": "ceiling",
-      "x": 6.5,
-      "y": 0,
-      "turn": 2,
-      "seed": 1993516768126825
-    },
-    {
-      "kind": "ceiling-tray",
-      "variant": 0,
+      "variant": 1,
       "anchor": "ceiling",
       "x": 0.5,
       "y": 6,
       "turn": 0,
-      "seed": 7199871601182356
-    },
-    {
-      "kind": "ceiling-tray",
-      "variant": 0,
-      "anchor": "ceiling",
-      "x": 1.5,
-      "y": 6,
-      "turn": 0,
-      "seed": 5343324431498008
+      "seed": 3605459813783465
     },
     {
       "kind": "beacon",
@@ -484,34 +412,43 @@
       "x": 3.5,
       "y": 6,
       "turn": 0,
-      "seed": 7352148853075766
+      "seed": 5545088526907950
     },
     {
       "kind": "ceiling-tray",
-      "variant": 0,
+      "variant": 1,
       "anchor": "ceiling",
       "x": 6.5,
       "y": 6,
       "turn": 0,
-      "seed": 5254096223690790
+      "seed": 3028813245390761
     }
   ],
   "curios": [
     {
       "kind": "space-bricks",
       "variant": 0,
-      "x": 0.187,
-      "y": 4.225,
+      "x": 0.148,
+      "y": 4.223,
       "h": 0.78,
       "turn": 2,
-      "seed": 73781206523260
+      "seed": 1257468650301122
+    },
+    {
+      "kind": "hover-drone",
+      "variant": 0,
+      "x": 0.132,
+      "y": 4.775,
+      "h": 0.78,
+      "turn": 2,
+      "seed": 3650992459537298
     }
   ],
   "finish": {
-    "accent": 1,
+    "accent": 2,
     "hallWalls": 0,
     "bayWalls": [],
-    "corridorWalls": 1
+    "corridorWalls": 2
   },
   "decals": [
     {
@@ -525,7 +462,7 @@
       "width": 1,
       "length": 0.3,
       "variant": 0,
-      "seed": 1975018442996530,
+      "seed": 2256104069096980,
       "stencil": {
         "deck": 1,
         "bay": 6,
@@ -544,26 +481,13 @@
       "width": 0.9,
       "length": 0.3,
       "variant": 0,
-      "seed": 1975018442996530,
+      "seed": 2256104069096980,
       "stencil": {
         "deck": 1,
         "bay": 6,
         "letter": 0,
         "lines": 2
       }
-    },
-    {
-      "kind": "chevrons",
-      "on": "floor",
-      "x": 3.5,
-      "y": 0.235,
-      "turn": 2,
-      "along": 0,
-      "h": 0,
-      "width": 1.6,
-      "length": 0.3,
-      "variant": 0,
-      "seed": 1768411897192086
     },
     {
       "kind": "chevrons",
@@ -576,20 +500,20 @@
       "width": 1.8,
       "length": 0.3,
       "variant": 1,
-      "seed": 5049613700532194
+      "seed": 2749499034456734
     },
     {
       "kind": "chevrons",
-      "on": "face",
-      "x": 0.8,
-      "y": 0.5,
-      "turn": 1,
+      "on": "floor",
+      "x": 3.5,
+      "y": 0.235,
+      "turn": 2,
       "along": 0,
-      "h": 0.05,
-      "width": 1.1,
-      "length": 0.25,
+      "h": 0,
+      "width": 1.6,
+      "length": 0.3,
       "variant": 0,
-      "seed": 5928864943189258
+      "seed": 3332869882702576
     },
     {
       "kind": "chevrons",
@@ -601,21 +525,21 @@
       "h": 0,
       "width": 1.8,
       "length": 0.3,
-      "variant": 1,
-      "seed": 8647386362053631
+      "variant": 0,
+      "seed": 5627294638538841
     },
     {
       "kind": "grime",
       "on": "floor",
-      "x": 3.5,
+      "x": 5.5,
       "y": 2.5,
-      "turn": 1,
+      "turn": 2,
       "along": 0,
       "h": 0,
-      "width": 0.914,
-      "length": 0.914,
+      "width": 0.649,
+      "length": 0.649,
       "variant": 2,
-      "seed": 2126931914510714
+      "seed": 4438480723052180
     }
   ],
   "lights": [
@@ -626,7 +550,7 @@
       "y1": 4,
       "level": 220,
       "special": "steady",
-      "seed": 6306187767008923
+      "seed": 2715133465464564
     },
     {
       "x0": 4,
@@ -635,7 +559,7 @@
       "y1": 4,
       "level": 220,
       "special": "steady",
-      "seed": 1444469507259889
+      "seed": 8919485114155123
     },
     {
       "x0": 0,
@@ -644,7 +568,7 @@
       "y1": 6,
       "level": 220,
       "special": "steady",
-      "seed": 343259499068376
+      "seed": 576300385755315
     },
     {
       "x0": 4,
@@ -653,7 +577,7 @@
       "y1": 6,
       "level": 220,
       "special": "steady",
-      "seed": 2335748138137167
+      "seed": 995613725590094
     }
   ],
   "dropped": 0,

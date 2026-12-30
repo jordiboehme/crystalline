@@ -112,10 +112,11 @@ const RETIRED_STATUS = "archived";
 /**
  * The archetype whose pool `kind` is drawn from: `own` when its own pool
  * already holds it, else the first archetype in `HERO_POOLS`'s own order
- * that does. Every pool kind sits in at least one archetype's pool
+ * that does. Every pooled kind sits in at least one archetype's pool
  * (`heroes.test.ts` pins it), so this only falls back to `own` for the
  * slab, the turret, the block and the any-archetype kinds, which
- * `forcedHeroDraws` forces apart and never asks it for.
+ * `forcedHeroDraws` forces apart and never asks it for, and for the kinds
+ * stood by hand (`PLACED_HERO_KINDS`), which it cannot force.
  */
 function poolArchetypeFor(kind: HeroKind, own: Archetype): Archetype {
   if (HERO_POOLS[own].some(([k]) => k === kind)) return own;
@@ -235,7 +236,7 @@ export function roomWithForcedHero(
  * surfaces, not the hall's corners, since a forced kind is meant to be
  * judged sitting on something), the two paired slots' `paired` is false
  * (a forced radar or capsule case lands by its own draw, never by its
- * partner), and the other eleven slots take nothing.
+ * partner), and the other thirteen slots take nothing.
  */
 function forcedCurioDraws(kind: CurioKind): CurioDraws {
   const untaken: SlotDraw = { take: false, roll: 0 };
@@ -256,6 +257,8 @@ function forcedCurioDraws(kind: CurioKind): CurioDraws {
     figure: pick("figure"),
     paper: pick("paper"),
     radio: pick("radio"),
+    vault: pick("vault"),
+    cup: pick("cup"),
   };
 }
 

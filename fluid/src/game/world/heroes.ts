@@ -81,6 +81,7 @@
  *      its box inside the band, turned by its second draw;
  *    - `corner`: as in step 3, token `corner`;
  *    - `centre`: as in step 2, token `centre`;
+ *    - `set` (the hangar heroes): none, they are stood by hand;
  *    - `open` (the police box, 2.6e): every half-cell point of the hall,
  *      token `open`, turned to face the hall's centre (`faceCentre`), and
  *      standing only where it stands free (`standsFree`: its box grown by
@@ -200,6 +201,28 @@ export const HERO_KINDS: readonly HeroKind[] = [
   "turntable",
   "camera",
   "neon-bike",
+  "snow-screen",
+  "gold-chest",
+  "hanging-eye",
+  "steel-skeleton",
+  "arm-case",
+  "sphere-ship",
+  "recruit-fighter",
+];
+
+/** Kinds no pool draws: they are stood by hand in a hall of their own. */
+export const PLACED_HERO_KINDS: readonly HeroKind[] = [
+  "snow-screen",
+  "hanging-eye",
+  "sphere-ship",
+  "recruit-fighter",
+];
+
+/** Kinds too tall for the hero hall; the canned hangar shows them. */
+export const HANGAR_HERO_KINDS: readonly HeroKind[] = [
+  "hanging-eye",
+  "sphere-ship",
+  "recruit-fighter",
 ];
 
 /**
@@ -251,8 +274,8 @@ export const HERO_USE_OUT = 0.45;
  * may stand under (`heroMinCeiling`), a wall hero's top under
  * `HERO_WALL_TOP`; a top over `HERO_FLOOR_TOP` makes the kind tall
  * (`isTallHero`, C6), and a tall kind stands in the band, at the centre,
- * free in the open or backed against a wall, never in a corner. An arcade
- * cabinet's three variants are its three games, one size.
+ * free in the open, backed against a wall or by hand, never in a corner. An
+ * arcade cabinet's three variants are its three games, one size.
  */
 export const HERO_CATALOGUE = {
   turret: {
@@ -605,6 +628,70 @@ export const HERO_CATALOGUE = {
     under: [],
     use: null,
   },
+  "snow-screen": {
+    placement: "backed",
+    variants: 1,
+    top: 1.1,
+    edges: 1,
+    surfaces: [],
+    under: [],
+    use: null,
+  },
+  // The crated variant's top; the bare chest (variant 0) stops at 0.98 m.
+  "gold-chest": {
+    placement: "open",
+    variants: 2,
+    top: 1.3,
+    edges: 1,
+    surfaces: [],
+    under: [],
+    use: null,
+  },
+  "hanging-eye": {
+    placement: "set",
+    variants: 1,
+    top: 8.95,
+    edges: 1,
+    surfaces: [],
+    under: [],
+    use: null,
+  },
+  "steel-skeleton": {
+    placement: "open",
+    variants: 1,
+    top: 1.85,
+    edges: 1,
+    surfaces: [],
+    under: [],
+    use: null,
+  },
+  "arm-case": {
+    placement: "open",
+    variants: 1,
+    top: 1.75,
+    edges: 1,
+    surfaces: [],
+    under: [],
+    use: null,
+  },
+  "sphere-ship": {
+    placement: "set",
+    variants: 1,
+    top: 7.3,
+    edges: 1,
+    surfaces: [],
+    under: [],
+    use: null,
+  },
+  "recruit-fighter": {
+    placement: "set",
+    variants: 1,
+    top: 3.6,
+    edges: 1,
+    surfaces: [],
+    under: [],
+    use: null,
+  },
 } satisfies Record<HeroKind, HeroEntry>;
 
 /**
@@ -615,7 +702,10 @@ export const HERO_CATALOGUE = {
  * C3): stone-hand (archive, lab), mech-head, red-bike, spider-tank
  * (engineering), garden-robot (lab), slab-walker (bridge, engineering),
  * turntable (council, 0.25.1), camera (archive, lab, 0.25.1) and
- * neon-bike (bridge, engineering, 0.25.1).
+ * neon-bike (bridge, engineering, 0.25.1). The prop round's three (0.43.0)
+ * stand last at the rarest weight, 1: gold-chest (council, archive),
+ * steel-skeleton (engineering, lab) and arm-case (archive, lab). The kinds of
+ * `PLACED_HERO_KINDS` are in no pool.
  */
 export const HERO_POOLS = {
   bridge: [
@@ -632,6 +722,7 @@ export const HERO_POOLS = {
     ["arcade-cabinet", 1],
     ["recruit-cabinet", 1],
     ["turntable", 2],
+    ["gold-chest", 1],
   ],
   engineering: [
     ["helper-robot", 3],
@@ -647,6 +738,7 @@ export const HERO_POOLS = {
     ["spider-tank", 2],
     ["slab-walker", 2],
     ["neon-bike", 2],
+    ["steel-skeleton", 1],
   ],
   archive: [
     ["core-wall", 6],
@@ -654,6 +746,8 @@ export const HERO_POOLS = {
     ["recruit-cabinet", 1],
     ["stone-hand", 2],
     ["camera", 2],
+    ["gold-chest", 1],
+    ["arm-case", 1],
   ],
   lab: [
     ["photo-console", 3],
@@ -666,6 +760,8 @@ export const HERO_POOLS = {
     ["stone-hand", 2],
     ["garden-robot", 2],
     ["camera", 2],
+    ["steel-skeleton", 1],
+    ["arm-case", 1],
   ],
 } satisfies Record<Archetype, readonly (readonly [HeroKind, number])[]>;
 
@@ -769,11 +865,15 @@ export const HERO_FLOOR_TOP = 2.2;
 
 /**
  * The kinds that need a higher ceiling than `LOWEST_CEILING` (C7), in
- * metres: only the garden robot (3.44 m tall). The pass
- * skips a kind whose ceiling the room does not reach.
+ * metres: the garden robot (3.44 m tall) and the three hangar kinds, which
+ * stand under a hangar's 9 m alone. The pass skips a kind whose ceiling the
+ * room does not reach.
  */
 export const HERO_MIN_CEILING = {
   "garden-robot": 3.7,
+  "hanging-eye": 9,
+  "sphere-ship": 9,
+  "recruit-fighter": 9,
 } as const satisfies Partial<Record<HeroKind, number>>;
 
 /**
@@ -1275,6 +1375,9 @@ export function placeHeroes(
         });
         break;
       }
+      case "set":
+        // Stood by hand (`hangarHeroes` in `hangar.ts`): no candidate here.
+        break;
     }
     return list.sort((a, b) => a.seed - b.seed || a.y - b.y || a.x - b.x);
   };

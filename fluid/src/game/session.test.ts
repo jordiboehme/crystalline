@@ -6286,7 +6286,7 @@ describe("live changes (M4 C13 to C19)", () => {
       const a = built(placeOf());
       // The first change whose re-dressing covers a spot of `a`'s free
       // floor with a blocker: a few new doors, or another type, whose room
-      // has other furniture (no count of doors does since GAME_VERSION 5).
+      // has other furniture (no count of doors did at GAME_VERSION 5).
       const changed = [
         ...[1, 2, 3, 4].map((n) => redoored(n)),
         ...["decision", "runbook", "reference", "guide"].map((type) =>
@@ -6305,8 +6305,15 @@ describe("live changes (M4 C13 to C19)", () => {
       session.changed(frameOf());
       await run(2000);
       expect(shown()).toEqual(b);
-      const want = settleSpot(b, spot.x, spot.z);
-      expect(want).not.toEqual(spot);
+      const settled = settleSpot(b, spot.x, spot.z);
+      expect(settled).not.toEqual(spot);
+      // The free cell's centre, or beside it where a blocker reaches into
+      // the player's circle there (as one does since GAME_VERSION 6).
+      const want = freeSpot(b, blockersFor(b), settled.x, settled.z);
+      if (want === null) throw new Error("no free point by the free cell");
+      expect(Math.hypot(want.x - settled.x, want.z - settled.z)).toBeLessThan(
+        PLAYER_RADIUS,
+      );
       // The first frame drawn in the new room stands at the spot; the
       // walk's own collision may nudge it afterwards.
       const swappedAt = rooms.at(-1)?.at ?? Infinity;

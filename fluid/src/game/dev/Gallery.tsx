@@ -71,7 +71,8 @@
  * gallery.
  *
  * `?hall=deck` (M3 C8 to C10) shows the deck hub `generateDeck` builds of
- * `CANNED_DECK`, for judging the corridor, its doors, the deck lift at the
+ * `CANNED_DECK`, with the snow screen of a root deck stood in it
+ * (`cannedDeckRoom`), for judging the corridor, its doors, the deck lift at the
  * entrance and the deck's screen at the north end: its first section (24
  * doors), or the one `?section=<n>` names (1-based, as the game's route
  * spells it; `?section=2` is the short section the deck golden pins). The
@@ -95,8 +96,10 @@
  * leads nowhere in the gallery.
  *
  * `?hall=hangar` (M3 C13 to C17) shows the hangar `generateDeck` builds of
- * `CANNED_HANGAR`, for judging the hall, its doors on the west, east and
- * south walls, the cargo round the empty landing pads, the pad stencils,
+ * `CANNED_HANGAR`, with both ships on its pads and the figure that hangs
+ * over the aisle, whatever its seed draws (`cannedHangarRoom`), for judging
+ * the hall, those three (`?at=prop:<kind>:0`), its doors on the west, east
+ * and south walls, the cargo round the landing pads, the pad stencils,
  * the deck's lift and screen, and the structure the room mesh draws from
  * the room's `hangar` data: the bay door, the pads' plates and paint, and
  * the gantries with their legs and catwalks. The spawn is the hangar's own, in
@@ -124,9 +127,9 @@ import { useHud } from "../ui/useHud";
 import {
   CANNED_BRIDGE,
   CANNED_BRIDGE_DATA,
-  CANNED_DECK,
   CANNED_DOMAINS,
-  CANNED_HANGAR,
+  cannedDeckRoom,
+  cannedHangarRoom,
   galleryRoom,
   heroHallRoom,
   liftsHallRoom,
@@ -135,7 +138,6 @@ import {
 import { airlockRoom } from "../world/airlock";
 import { withBridge } from "../world/bridge";
 import { consoleRoom } from "../world/consoleRoom";
-import { generateDeck } from "../world/deck";
 import { OUTSIDE_IDS } from "../world/escape";
 import { generateRoom } from "../world/generate";
 import { CONSOLE_VIEWS, consoleView } from "./consoleViews";
@@ -175,8 +177,7 @@ export default function Gallery() {
             : hall === "lifts"
               ? liftsHallRoom()
               : hall === "deck"
-                ? generateDeck(
-                    CANNED_DECK,
+                ? cannedDeckRoom(
                     Math.max(
                       0,
                       Math.floor(Number(params.get("section") ?? "1")) - 1 || 0,
@@ -191,7 +192,7 @@ export default function Gallery() {
                   : hall === "airlock"
                     ? airlockRoom({ domains: CANNED_DOMAINS, here: null })
                     : hall === "hangar"
-                      ? generateDeck(CANNED_HANGAR, 0)
+                      ? cannedHangarRoom()
                       : galleryRoom();
     const outside = OUTSIDE_IDS.findIndex((id) => id === params.get("outside"));
     const base =

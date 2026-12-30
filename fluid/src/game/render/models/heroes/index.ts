@@ -18,13 +18,14 @@
  * and the flying cloud): their one mover is the hero itself and their
  * instanced mesh is empty.
  *
- * The recipes live in ten batch files grouped by the parts they share:
+ * The recipes live in batch files grouped by the parts they share:
  * `optics.ts`, `living.ts`, `workshop.ts` and `arcade.ts`, and the large ones
  * in `floaters.ts` (the three hovering heroes), `exhibits.ts`, `mechs.ts`,
  * `street.ts` and `gear.ts` (the turntable and the camera on their exhibit
  * pieces),
  * all built on `common.ts`; `walker.ts` holds the slab walker's recipe
- * alone. The hero test (`heroModels.test.ts`)
+ * alone, and `screen.ts`, `chest.ts`, `hanging.ts`, `chrome.ts`, `sphere.ts`
+ * and `fighter.ts` hold the seven of 0.43.0. The hero test (`heroModels.test.ts`)
  * builds every kind and variant, places it at every turn the way the GPU does
  * and checks the envelope (its footprint and its top), that it reaches its
  * top, the winding, the triangle budget, that nothing glows in mid-air, that
@@ -53,13 +54,19 @@ import {
   type Mover,
 } from "../common";
 import { ARCADE_RECIPES } from "./arcade";
+import { CHEST_RECIPES } from "./chest";
+import { CHROME_RECIPES } from "./chrome";
 import { HERO_BANK, WHOLE_MOVERS, type HeroRecipe } from "./common";
 import { EXHIBIT_RECIPES } from "./exhibits";
+import { FIGHTER_RECIPES } from "./fighter";
 import { FLOATER_RECIPES } from "./floaters";
 import { GEAR_RECIPES } from "./gear";
+import { HANGING_RECIPES } from "./hanging";
 import { LIVING_RECIPES } from "./living";
 import { MECH_RECIPES } from "./mechs";
 import { OPTICS_RECIPES } from "./optics";
+import { SCREEN_RECIPES } from "./screen";
+import { SPHERE_RECIPES } from "./sphere";
 import { STREET_RECIPES, boxLeafMovers } from "./street";
 import { WALKER_RECIPES } from "./walker";
 import { WORKSHOP_RECIPES } from "./workshop";
@@ -76,6 +83,12 @@ const RECIPES = {
   ...STREET_RECIPES,
   ...WALKER_RECIPES,
   ...GEAR_RECIPES,
+  ...SCREEN_RECIPES,
+  ...CHEST_RECIPES,
+  ...HANGING_RECIPES,
+  ...CHROME_RECIPES,
+  ...SPHERE_RECIPES,
+  ...FIGHTER_RECIPES,
 } satisfies Record<HeroKind, HeroRecipe>;
 
 /**
