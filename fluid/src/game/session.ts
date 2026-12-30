@@ -245,9 +245,10 @@
  * the screen read its line for `SNOW_LINE_S`, at once and whatever the
  * re-check finds: `FrameExtras.screen.line` until the end, and one `prop` cue
  * `snow` from the set. A frame while the line stands moves its end and sends
- * no cue, up to `SNOW_LINE_MAX_S` from the line's start; then the snow is
- * left alone for `SNOW_REST_S`. A `reset` names no change and shows no line.
- * A new place drops the line, a re-entry of this one keeps it.
+ * no cue, up to `SNOW_LINE_MAX_S` from the line's start. After every line
+ * the snow is left alone for `SNOW_REST_S`. A `reset` names no change and
+ * shows no line. A new place drops the line, a re-entry of this one keeps
+ * it.
  *
  * Nothing changes under the pause: a re-check owed waits for `resume`, an
  * answer that lands while paused is dropped and the re-check owed again,
@@ -741,7 +742,7 @@ export const SNOW_LINE_S = 6;
 /** The longest the line stands from its start, whatever changes, in seconds. */
 export const SNOW_LINE_MAX_S = 20;
 
-/** How long the snow is left alone after such a longest line, in seconds. */
+/** How long the snow is left alone after every line, in seconds. */
 export const SNOW_REST_S = 10;
 
 /** The notice over a power dip (M4 C17). */
@@ -2492,9 +2493,9 @@ export function createSession(opts: SessionOptions): Session {
   /**
    * Has the room's snow screen, if it has one, read its line from now on,
    * with its sound from the front of the set. A change while it reads only
-   * keeps the line longer, up to `SNOW_LINE_MAX_S` from its start; a line
-   * that stood so long leaves the snow alone for `SNOW_REST_S`. Under a pause
-   * the line waits, with no sound.
+   * keeps the line longer, up to `SNOW_LINE_MAX_S` from its start. After
+   * every line the snow is left alone for `SNOW_REST_S`: a change in that time
+   * is not shown. Under a pause the line waits, with no sound.
    */
   const readLine = () => {
     const set = room?.heroes.find((h) => h.kind === "snow-screen");
@@ -2502,12 +2503,11 @@ export function createSession(opts: SessionOptions): Session {
     if (player === null || from === null) return;
     // The clock is only put right for a pause as it ends.
     const at = stationSeconds() - (now() - (pausedAt ?? now())) / 1000;
-    const longest = lineFrom + SNOW_LINE_MAX_S;
     if (at < lineUntil) {
-      lineUntil = Math.min(at + SNOW_LINE_S, longest);
+      lineUntil = Math.min(at + SNOW_LINE_S, lineFrom + SNOW_LINE_MAX_S);
       return;
     }
-    if (lineUntil >= longest && at < lineUntil + SNOW_REST_S) return;
+    if (at < lineUntil + SNOW_REST_S) return;
     if (!paused)
       cue({ kind: "prop", sound: "snow", ...placeCue(player, from.x, from.z) });
     lineFrom = at;

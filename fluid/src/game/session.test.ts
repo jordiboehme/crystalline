@@ -6447,11 +6447,6 @@ describe("live changes (M4 C13 to C19)", () => {
       await run(300);
       expect(line()).toBe(false);
       expect(snows()).toHaveLength(1);
-      // A later change is a new line, with its sound.
-      session.changed(change());
-      frames(1);
-      expect(line()).toBe(true);
-      expect(snows()).toHaveLength(2);
     });
 
     it("stays longer for a second change, with no second sound", async () => {
@@ -6527,6 +6522,47 @@ describe("live changes (M4 C13 to C19)", () => {
       await run(300);
       expect(line()).toBe(false);
       expect(snows()).toHaveLength(1);
+    });
+
+    it("leaves the snow alone for a while after every line", async () => {
+      // Mutation caught: a rest after the longest line only, so that a change
+      // every 7 s brings the line and its sound back each time.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run((SNOW_LINE_S + 1) * 1000);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      await run(SNOW_REST_S * 1000);
+      expect(line()).toBe(false);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
+    });
+
+    it("does not count a pause as part of the snow's rest", async () => {
+      // Mutation caught: a rest counted on a clock that runs on under the
+      // pause, for a change that comes under it or after it.
+      const { session, snows } = standOnDeck();
+      session.changed(change());
+      await run((SNOW_LINE_S + 1) * 1000);
+      session.pause();
+      await run(SNOW_REST_S * 2000);
+      session.changed(change());
+      session.resume();
+      frames(1);
+      expect(line()).toBe(false);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(false);
+      expect(snows()).toHaveLength(1);
+      await run(SNOW_REST_S * 1000);
+      session.changed(change());
+      frames(1);
+      expect(line()).toBe(true);
+      expect(snows()).toHaveLength(2);
     });
 
     it("leaves the snow alone for a while after its longest time", async () => {
