@@ -29,7 +29,7 @@ import type { CurioKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
-import { discOutline, profileAlong, yawed } from "../common";
+import { discOutline, profileAlong, strut, yawed } from "../common";
 import { fit, MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import {
@@ -257,72 +257,47 @@ function handle(
 
 // --- Trap box and pedal ---------------------------------------------------
 
-/** The trap's body and its cable: a plain black. */
-const TRAP_BODY_BLACK: Rgb = [0.05, 0.05, 0.05];
-/** The trap's lid, its hinge rods and its handle: brushed silver. */
-const LID_SILVER: Rgb = [0.55, 0.55, 0.57];
-/** The two tubes along the trap's back. */
-const TUBES_RED: Rgb = [0.7, 0.1, 0.1];
-/** The front bar's three amber segments. */
+/** The trap's body, its pedal and its cable: a plain black. */
+const TRAP_BLACK: Rgb = [0.055, 0.055, 0.06];
+/** The stripes on the doors. Exported so the trap's test can find them. */
+export const TRAP_YELLOW: Rgb = [1.0, 0.74, 0.03];
+/** The plates on the trap's sides, its handle's arm and the pedal's tread: brushed aluminium. */
+export const TRAP_ALU: Rgb = [0.66, 0.67, 0.7];
+/** The two tubes on each side plate. Exported so the trap's test can find them. */
+export const TRAP_TUBE: Rgb = [0.95, 0.08, 0.06];
+/** The knob, the slits and the grip: a black a shade lighter than the body. */
+const TRAP_GREY: Rgb = [0.14, 0.14, 0.15];
+/** The three amber lights on the front housing. */
 const BAR_AMBER: Rgb = [1.0, 0.6, 0.12];
-/** The rear beacon light. */
+/** The red light on the rear housing. */
 const BEACON_RED: Rgb = [0.85, 0.15, 0.1];
 
-/** The trap body's own bevel. */
-const TRAP_BEVEL = 0.008;
-/** The trap's `+a` edge: the pedal and its cable sit past it. */
-const TRAP_A1 = 0.06;
-/** The trap's depth, `d0` to `d1` (its two long sides). */
-const TRAP_D0 = -0.1;
-const TRAP_D1 = 0.1;
-/** The trap body's own height. */
-const TRAP_H1 = 0.15;
-/** The lid's height, split across the middle (C: the split runs along `d`, hinged on the two outer long edges). */
-const LID_H0 = 0.15;
-const LID_H1 = 0.162;
-/** How far the hazard stripe panel's inset from the trap's ends, in metres. */
-const HAZARD_INSET = 0.03;
-/** The hazard stripe panels' height range. */
-const HAZARD_H0 = 0.02;
-const HAZARD_H1 = 0.11;
-/** A hinge rod's radius. */
-const HINGE_R = 0.006;
-/** How far a small light stands proud of the trap's front or back face. */
-const LIGHT_PROUD = 0.006;
-/** The front bar and the rear beacon's height range. */
-const LIGHT_H0 = 0.12;
-const LIGHT_H1 = 0.135;
-/** The three front bar segments' `a` centres. */
-const BAR_A = [-0.2, -0.12, -0.04];
-/** Half a bar segment's width along `a`. */
-const BAR_HALF = 0.02;
-/** The rear beacon's `a` centre. */
-const BEACON_A = -0.12;
 /**
- * The rear beacon's dome: three stacked rings standing proud of the back
- * face, each smaller and further out than the last, so it reads as a
- * rounded dome rather than a flat light.
+ * The trap's measures, in metres. Along `a`: the body from `a0` (the handle
+ * reaches out past it to the curio's edge) to `a1` (the pedal lies past it),
+ * a housing at each end and between them the two doors, meeting on the
+ * middle line. `half` is the body's half depth, `h0` and `h1` its bottom,
+ * on its rollers, and its top; the doors lie between the rails at `door`,
+ * the housings reach `house`. A stripe is `stripe` wide on the slant with
+ * as much black after it.
  */
-const BEACON_TIERS: readonly { r: number; depth: number }[] = [
-  { r: 0.014, depth: 0.004 },
-  { r: 0.009, depth: 0.004 },
-  { r: 0.005, depth: 0.004 },
-];
-/** The dome's axis height: its widest tier's lower edge lands where the flat bar sits. */
-const BEACON_AXIS_H = LIGHT_H0 + 0.014;
-/** The handle's half span along `a`, and its post and bar radii. */
-const HANDLE_HALF = 0.05;
-const HANDLE_POST_R = 0.004;
-const HANDLE_BAR_R = 0.006;
-/**
- * The two side tubes' radius, their `d` position and their two heights.
- * `TUBE_D` sets the tube's near edge (`TUBE_D + TUBE_R`) flush against
- * the hazard panel's own outer face (`TRAP_D0 - DECAL_LIFT`), so the two
- * touch with no gap rather than sitting `TOUCH`'s own tolerance apart.
- */
-const TUBE_R = 0.008;
-const TUBE_D = TRAP_D0 - DECAL_LIFT - TUBE_R;
-const TUBE_H = [0.05, 0.09];
+const TRAP = {
+  a0: -0.25,
+  a1: 0.06,
+  half: 0.095,
+  h0: 0.012,
+  h1: 0.142,
+  doors: [-0.196, 0.02],
+  door: 0.148,
+  rail: 0.156,
+  house: 0.164,
+  stripe: 0.024,
+  slant: 0.09,
+  roller: 0.014,
+  plate: { a0: -0.232, a1: 0.044, h0: 0.034, h1: 0.126, thick: 0.004 },
+  tube: { a0: -0.088, a1: 0.022, r: 0.0085, h: [0.064, 0.094] },
+} as const;
+
 /** The pedal's box, in metres: its `a` and `d` range and its wedge heights. */
 const PEDAL_A0 = 0.16;
 const PEDAL_A1 = 0.28;
@@ -330,109 +305,236 @@ const PEDAL_D0 = -0.07;
 const PEDAL_D1 = 0.07;
 const PEDAL_LOW = 0.02;
 const PEDAL_HIGH = 0.05;
-/** The pedal's silver top pad, inset from the wedge's own plateau. */
+/** The pedal's tread, inset from the wedge's own plateau. */
 const PAD_INSET = 0.015;
 const PAD_THICK = 0.003;
-/** The cable's segments between the trap and the pedal: its count, its height and its half width. */
-const CABLE_SEGMENTS = 4;
-const CABLE_H0 = 0.002;
-const CABLE_H1 = 0.006;
-const CABLE_HALF_D = 0.006;
+/** The cable's path on the floor from the trap to the pedal, as `[share of the way, d]`, its height and its half width. */
+const CABLE_PATH = [
+  [0, 0],
+  [0.12, 0],
+  [0.27, 0.022],
+  [0.42, 0.028],
+  [0.58, 0.004],
+  [0.73, -0.02],
+  [0.88, 0],
+  [1, 0],
+] as const;
+const CABLE_H1 = 0.0095;
+const CABLE_HALF = 0.0048;
+
+/** An outline cut off at `a0` and at `a1`: the part of a convex outline between the two. */
+function between(
+  outline: readonly (readonly [a: number, d: number])[],
+  a0: number,
+  a1: number,
+): (readonly [number, number])[] {
+  const cut = (
+    pts: readonly (readonly [number, number])[],
+    at: number,
+    side: 1 | -1,
+  ) =>
+    pts.flatMap((p, i): (readonly [number, number])[] => {
+      const q = pts[(i + 1) % pts.length] ?? p;
+      const [x, y] = [(p[0] - at) * side, (q[0] - at) * side];
+      const f = x / (x - y);
+      return [
+        ...(x >= 0 ? [p] : []),
+        ...(x * y < 0 ? [[at, p[1] + (q[1] - p[1]) * f] as const] : []),
+      ];
+    });
+  return cut(cut(outline, a0, 1), a1, -1);
+}
 
 /**
- * The trap box, low and black with a two-half hinged lid, hazard-striped
- * long sides, a front bar and a rear beacon (C16's `status` bank, each
- * its own strobe group), and, apart from it across a bare strip of
- * floor, its foot pedal joined by a short run of cable. Built centred on
- * the curio's own box (`curioHalf`); the trap sits toward `-a`, the pedal
- * toward `+a`, with the gap between them where the cable runs.
+ * The trap box: a long low black box on rollers, two doors on its top with
+ * wide yellow stripes across them, an aluminium plate on each long side
+ * with two red tubes, a knob and slits, a housing at each end, three amber
+ * lights on the one and a red light on the other, and a grip on a slanted
+ * arm. Beside it lies its foot pedal, black with a ribbed tread, on a
+ * winding cable. Its lights are the `status` bank's groups 0 to 3 (C16).
+ * Built centred on the curio's own box (`curioHalf`); the trap sits toward
+ * `-a`, the pedal toward `+a`.
  */
 const trapBox: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, top } = curioHalf(kind, variant);
-  const trapA0 = -hw;
-  k.bevelBox(
-    trapA0,
-    TRAP_A1,
-    TRAP_D0,
-    TRAP_D1,
-    0,
-    TRAP_H1,
-    TRAP_BEVEL,
-    s.tinted(TRAP_BODY_BLACK),
+  const T = TRAP;
+  const black = s.tinted(TRAP_BLACK);
+  const alu = s.tinted(TRAP_ALU);
+  const grey = s.tinted(TRAP_GREY);
+  k.bevelBox(T.a0, T.a1, -T.half, T.half, T.h0, T.h1, 0.006, black);
+  // The rollers, a pair under each end.
+  const across = kitAt(yawed(ORIGIN, 0, 0, Math.PI / 2));
+  for (const a of [T.a0 + 0.04, T.a1 - 0.04])
+    across.cylinderAlong(-0.085, 0.085, -a, T.roller, T.roller, 10, grey);
+  // The doors between two rails and two housings, and the stripes on them.
+  const [d0, d1] = T.doors;
+  k.box(d0, d1, -T.half + 0.012, T.half - 0.012, T.h1, T.door, black);
+  for (const side of [-1, 1])
+    k.box(d0, d1, side * (T.half - 0.012), side * T.half, T.h1, T.rail, black);
+  const yellow = facetTint(s, TRAP_YELLOW);
+  const z = T.half - 0.014;
+  for (let x = d0 - T.slant; x < d1; x += 2 * T.stripe)
+    for (const [near, far] of [
+      [-z, -0.0015],
+      [0.0015, z],
+    ] as const) {
+      // The slant runs on from one door over the gap to the other.
+      const at = (d: number) => x + (T.slant * (d + z)) / (2 * z);
+      const piece = between(
+        [
+          [at(near), near],
+          [at(near) + T.stripe, near],
+          [at(far) + T.stripe, far],
+          [at(far), far],
+        ],
+        d0 + 0.002,
+        d1 - 0.002,
+      );
+      if (piece.length > 2)
+        facet(
+          kitAt,
+          piece.map(([a, d]): Point => [a, d, T.door + 0.001]),
+          [0, 0, 0],
+          yellow,
+        );
+    }
+  // The housings, sloped towards the doors.
+  const w = T.half - 0.004;
+  k.extrude(
+    [
+      [T.a0 + 0.004, T.h1],
+      [d0, T.h1],
+      [d0, T.rail],
+      [d0 - 0.012, T.house],
+      [T.a0 + 0.004, T.house],
+    ],
+    -w,
+    w,
+    black,
   );
-  const lidA0 = trapA0 + HAZARD_INSET;
-  const lidA1 = TRAP_A1 - HAZARD_INSET;
-  const silver = s.tinted(LID_SILVER);
-  k.box(lidA0, lidA1, TRAP_D0, 0, LID_H0, LID_H1, silver);
-  k.box(lidA0, lidA1, 0, TRAP_D1, LID_H0, LID_H1, silver);
-  for (const d of [TRAP_D0, TRAP_D1])
-    k.cylinderAlong(lidA0, lidA1, d, LID_H1, HINGE_R, 6, silver);
-  // The handle: two short posts and a bar across the lid's middle.
-  handle(k, HANDLE_HALF, LID_H1, top, HANDLE_POST_R, HANDLE_BAR_R, 6, silver);
-  // The hazard stripe panels on both long sides.
-  const hazardA0 = trapA0 + HAZARD_INSET;
-  const hazardA1 = TRAP_A1 - HAZARD_INSET;
-  k.box(
-    hazardA0,
-    hazardA1,
-    TRAP_D0 - DECAL_LIFT,
-    TRAP_D0,
-    HAZARD_H0,
-    HAZARD_H1,
-    s.hazard,
+  k.extrude(
+    [
+      [d1, T.h1],
+      [T.a1 - 0.004, T.h1],
+      [T.a1 - 0.004, T.house],
+      [d1 + 0.01, T.house],
+      [d1, T.rail],
+    ],
+    -w,
+    w,
+    black,
   );
-  k.box(
-    hazardA0,
-    hazardA1,
-    TRAP_D1,
-    TRAP_D1 + DECAL_LIFT,
-    HAZARD_H0,
-    HAZARD_H1,
-    s.hazard,
-  );
-  // Two thin red tubes along the back.
-  for (const h of TUBE_H)
-    k.cylinderAlong(
-      hazardA0,
-      hazardA1,
-      TUBE_D,
-      h,
-      TUBE_R,
-      8,
-      s.tinted(TUBES_RED),
-    );
-  // The front bar: three amber segments, groups 0 to 2.
-  for (const [i, a] of BAR_A.entries())
+  for (const [i, d] of [-0.055, 0, 0.055].entries())
     k.box(
-      a - BAR_HALF,
-      a + BAR_HALF,
-      TRAP_D1,
-      TRAP_D1 + LIGHT_PROUD,
-      LIGHT_H0,
-      LIGHT_H1,
+      T.a0 + 0.014,
+      d0 - 0.018,
+      d - 0.02,
+      d + 0.02,
+      T.house,
+      T.house + 0.004,
       s.blink(BAR_AMBER, i),
     );
-  // The rear beacon (group 3): a small stepped dome standing proud of
-  // the back face, rather than a flat light.
+  k.cylinder(
+    (d1 + T.a1) / 2 + 0.002,
+    0.055,
+    T.house,
+    T.house + 0.009,
+    0.009,
+    10,
+    s.blink(BEACON_RED, 3),
+  );
+  k.cylinder(
+    (d1 + T.a1) / 2 + 0.002,
+    -0.055,
+    T.house,
+    T.house + 0.008,
+    0.011,
+    10,
+    grey,
+  );
+  // The grip on its arm, out of the end and up to the curio's top.
+  const grip = { a: -hw + 0.0095, h: top - 0.0095 };
+  strut(
+    kitAt,
+    ORIGIN,
+    [T.a0 + 0.004, 0, 0.115],
+    [grip.a + 0.008, 0, grip.h - 0.006],
+    0.014,
+    alu,
+  );
+  for (const side of [-1, 1])
+    k.box(
+      T.a0 - 0.004,
+      T.a0,
+      side * 0.05 - 0.016,
+      side * 0.05 + 0.016,
+      0.05,
+      0.12,
+      alu,
+    );
   {
-    const axial = kitAt(yawed(ORIGIN, 0, 0, Math.PI / 2));
-    const beacon = s.blink(BEACON_RED, 3);
-    let outer = TRAP_D0;
-    for (const tier of BEACON_TIERS) {
-      const inner = outer - tier.depth;
-      axial.cylinderAlong(
-        inner,
-        outer,
-        -BEACON_A,
-        BEACON_AXIS_H,
-        tier.r,
-        8,
-        beacon,
-      );
-      outer = inner;
-    }
+    // Round, its top edge the curio's top.
+    const r = 0.0095;
+    const n = 8;
+    k.extrude(
+      Array.from({ length: n }, (_, i): [number, number] => {
+        const t = Math.PI / 2 + (2 * Math.PI * i) / n;
+        return [grip.a + r * Math.cos(t), grip.h + r * Math.sin(t)];
+      }),
+      -0.06,
+      0.06,
+      grey,
+    );
   }
-  // The pedal: a black wedge with a silver top pad, apart from the trap.
+  // The two sides alike, each in a frame that looks out of it.
+  for (const turn of [0, Math.PI]) {
+    const f = kitAt(yawed(ORIGIN, 0, 0, turn));
+    const flip = turn === 0 ? 1 : -1;
+    const P = T.plate;
+    const span = (x0: number, x1: number): [number, number] =>
+      flip > 0 ? [x0, x1] : [-x1, -x0];
+    const face = T.half + P.thick;
+    f.box(...span(P.a0, P.a1), T.half, face, P.h0, P.h1, alu);
+    const U = T.tube;
+    for (const h of U.h) {
+      f.box(
+        ...span(U.a0 - 0.008, U.a1 + 0.008),
+        face,
+        face + 0.002,
+        h - 0.012,
+        h + 0.012,
+        grey,
+      );
+      f.cylinderAlong(
+        ...span(U.a0, U.a1),
+        face + 0.005,
+        h,
+        U.r,
+        10,
+        s.tinted(TRAP_TUBE),
+      );
+    }
+    // The knob on its scale, the slits beside it and a screw in each corner.
+    const mid = (x: number) => (flip > 0 ? x : -x);
+    f.extrude(
+      discOutline(mid(-0.19), 0.08, 0.021, 14),
+      face,
+      face + 0.002,
+      grey,
+    );
+    f.extrude(
+      discOutline(mid(-0.19), 0.08, 0.014, 12),
+      face,
+      face + 0.014,
+      grey,
+    );
+    for (const h of [0.058, 0.07, 0.082, 0.094])
+      f.box(...span(-0.152, -0.112), face, face + 0.001, h, h + 0.005, grey);
+    for (const a of [P.a0 + 0.008, P.a1 - 0.008])
+      for (const h of [P.h0 + 0.008, P.h1 - 0.008])
+        f.extrude(discOutline(mid(a), h, 0.0035, 6), face, face + 0.0015, grey);
+  }
+  // The pedal: a black wedge with a ribbed tread, apart from the trap.
   const wedge: readonly (readonly [d: number, h: number])[] = [
     [PEDAL_D0, 0],
     [PEDAL_D0, PEDAL_LOW],
@@ -441,14 +543,7 @@ const trapBox: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     [PEDAL_D1, PEDAL_LOW],
     [PEDAL_D1, 0],
   ];
-  profileAlong(
-    kitAt,
-    ORIGIN,
-    wedge,
-    PEDAL_A0,
-    PEDAL_A1,
-    s.tinted(TRAP_BODY_BLACK),
-  );
+  profileAlong(kitAt, ORIGIN, wedge, PEDAL_A0, PEDAL_A1, black);
   k.box(
     PEDAL_A0 + PAD_INSET,
     PEDAL_A1 - PAD_INSET,
@@ -456,22 +551,38 @@ const trapBox: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     PEDAL_D1 - PAD_INSET,
     PEDAL_HIGH,
     PEDAL_HIGH + PAD_THICK,
-    silver,
+    alu,
   );
-  // The cable: a few short segments lying on the floor between the two.
-  const span = PEDAL_A0 - TRAP_A1;
-  const step = span / CABLE_SEGMENTS;
-  const cable = s.tinted(TRAP_BODY_BLACK);
-  for (let i = 0; i < CABLE_SEGMENTS; i++)
+  for (let i = 0; i < 6; i++) {
+    const d = PEDAL_D0 + PAD_INSET + 0.009 + i * 0.0165;
     k.box(
-      TRAP_A1 + step * i,
-      TRAP_A1 + step * (i + 1),
-      -CABLE_HALF_D,
-      CABLE_HALF_D,
-      CABLE_H0,
-      CABLE_H1,
-      cable,
+      PEDAL_A0 + PAD_INSET + 0.005,
+      PEDAL_A1 - PAD_INSET - 0.005,
+      d,
+      d + 0.0085,
+      PEDAL_HIGH + PAD_THICK,
+      PEDAL_HIGH + PAD_THICK + 0.003,
+      grey,
     );
+  }
+  // The cable on the floor.
+  const way = PEDAL_A0 - T.a1;
+  CABLE_PATH.slice(1).forEach(([share, d], i) => {
+    const [from, e] = CABLE_PATH[i] ?? [0, 0];
+    const [x, y] = [(share - from) * way, d - e];
+    const long = Math.hypot(x, y);
+    // A corner's pieces run into each other; the two ends stop at the bodies.
+    const over = i === 0 || i === CABLE_PATH.length - 2 ? 0 : 0.002;
+    kitAt(yawed(ORIGIN, T.a1 + from * way, e, Math.atan2(y, x))).box(
+      -over,
+      long + over,
+      -CABLE_HALF,
+      CABLE_HALF,
+      0,
+      CABLE_H1,
+      black,
+    );
+  });
 };
 
 // --- Fuel case ------------------------------------------------------------

@@ -15,7 +15,6 @@ import { describe, expect, it } from "vitest";
 import type { CurioKind } from "../../../world/types";
 import { createBuilder, type V3 } from "../../geometry";
 import { frameAt, type Frame } from "../../kit";
-import { LAYER } from "../../layers";
 import { LOOK } from "../../looks";
 import {
   cellsOf,
@@ -30,7 +29,7 @@ import {
 } from "../../modelChecks";
 import { MARK_PROUD, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf } from "./common";
+import { curioHalf, facetRgb } from "./common";
 import { buildCurio } from "./index";
 import {
   CASE_LABEL_INK,
@@ -38,6 +37,9 @@ import {
   STAR_RED,
   STICKER_CREAM,
   STRIPE_RED,
+  TRAP_ALU,
+  TRAP_TUBE,
+  TRAP_YELLOW,
   TREFOIL_BLACK,
 } from "./keepsakes";
 
@@ -118,38 +120,48 @@ describe("catch ball", () => {
 });
 
 describe("trap box", () => {
-  it("stripes both long sides with hazard panels", () => {
-    const hazard = partsOf("trap-box")
-      .filter((p) => p.layer === LAYER.hazard)
-      .map(localShape);
-    expect(hazard).toHaveLength(2);
-    expect(hazard.some((s) => s.hi[1] <= 0)).toBe(true);
-    expect(hazard.some((s) => s.lo[1] >= 0)).toBe(true);
+  it("lays yellow stripes on both doors on its top, a gap between the doors", () => {
+    const stripes = inked(partsOf("trap-box"), facetRgb(TRAP_YELLOW)).map(
+      localShape,
+    );
+    for (const side of [-1, 1])
+      expect(
+        stripes.filter((p) => (p.lo[1] + p.hi[1]) * side > 0).length,
+      ).toBeGreaterThan(8);
+    // Flat on the top, none over the middle line.
+    for (const p of stripes) {
+      expect(p.hi[2] - p.lo[2]).toBeCloseTo(0, 6);
+      expect(p.lo[1] * p.hi[1]).toBeGreaterThan(0);
+    }
   });
 
-  it("touches the hazard panel with the two side tubes, no more than a millimetre apart", () => {
+  it("carries a plate and two red tubes on each long side, the tubes touching their plate's mounts", () => {
     const parts = partsOf("trap-box");
-    const panel = parts
-      .filter((p) => p.layer === LAYER.hazard)
+    const tubes = inked(parts, TRAP_TUBE).map(localShape);
+    const plates = inked(parts, TRAP_ALU)
       .map(localShape)
-      .find((s) => s.hi[1] <= 0);
-    if (!panel) throw new Error("back hazard panel missing");
-    const tubes = parts
-      .filter((p) => p.method === "cylinderAlong")
-      .map(localShape)
-      .filter((s) => s.hi[2] < 0.1);
-    expect(tubes).toHaveLength(2);
-    for (const tube of tubes)
-      expect(Math.abs(tube.hi[1] - panel.lo[1])).toBeLessThan(0.001);
+      .filter((p) => p.hi[0] - p.lo[0] > 0.2);
+    expect(plates).toHaveLength(2);
+    for (const side of [-1, 1]) {
+      const mine = tubes.filter((p) => (p.lo[1] + p.hi[1]) * side > 0);
+      expect(mine).toHaveLength(2);
+      const plate = plates.find((p) => (p.lo[1] + p.hi[1]) * side > 0);
+      const face = side > 0 ? plate?.hi[1] : plate?.lo[1];
+      for (const p of mine)
+        expect(p.lo[1] < (face ?? NaN) && p.hi[1] > (face ?? NaN)).toBe(true);
+    }
   });
 
   it("keeps the pedal apart from the trap, its cable touching both", () => {
     const parts = partsOf("trap-box");
     const trapBody = parts.find((p) => p.method === "bevelBox");
-    const pedal = parts.find((p) => p.method === "extrude");
-    if (!trapBody || !pedal) throw new Error("trap or pedal missing");
+    if (!trapBody) throw new Error("trap missing");
     const trapShape = localShape(trapBody);
-    const pedalShape = localShape(pedal);
+    const pedalShape = parts
+      .filter((p) => p.method === "extrude")
+      .map(localShape)
+      .find((p) => p.lo[0] > trapShape.hi[0]);
+    if (!pedalShape) throw new Error("pedal missing");
     expect(pedalShape.lo[0]).toBeGreaterThan(trapShape.hi[0]);
 
     const cable = parts
