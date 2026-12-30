@@ -2519,7 +2519,16 @@ impl std::fmt::Display for ExitWith {
 impl std::error::Error for ExitWith {}
 
 fn main() -> std::process::ExitCode {
-    // SAFETY: the first thing the process does, before clap, the tracing
+    // The optional GPU add-on's DLLs read this once, while they load, and
+    // are refused without it.
+    // SAFETY: the first statement of the program, so no other thread exists
+    // that could read or write the environment. `runtime` reads it back.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    unsafe {
+        let (name, value) = crystalline_index::onnx::guard::TELEMETRY_SWITCH;
+        std::env::set_var(name, value);
+    }
+    // SAFETY: still the start of the process, before clap, the tracing
     // subscriber, any tokio runtime or any other thread starts, so nothing
     // else can read or write the environment while it is written. The daemon,
     // the MCP bridge and headless runs are this same binary and pass here too.
@@ -8734,6 +8743,33 @@ mod tests {
         assert!(
             result.is_err(),
             "the positional path and --path conflict and clap should refuse both at once"
+        );
+    }
+
+    /// ONNX Runtime and its graphics plug-in read the switch once, while they
+    /// load, so it must be there before anything can load them, and before a
+    /// second thread exists that could read the environment.
+    #[test]
+    fn main_switches_the_add_on_telemetry_off_before_anything_else() {
+        let source = include_str!("main.rs").replace("\r\n", "\n");
+        let (_, main) = source
+            .split_once("\nfn main() -> std::process::ExitCode {\n")
+            .expect("the program starts in main");
+        let code: Vec<&str> = main
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .take(5)
+            .collect();
+        assert_eq!(
+            code,
+            [
+                r#"#[cfg(all(windows, target_arch = "x86_64"))]"#,
+                "unsafe {",
+                "let (name, value) = crystalline_index::onnx::guard::TELEMETRY_SWITCH;",
+                "std::env::set_var(name, value);",
+                "}",
+            ]
         );
     }
 }

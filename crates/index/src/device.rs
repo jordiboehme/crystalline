@@ -62,6 +62,9 @@ impl DeviceKind {
 pub enum CpuReason {
     /// [`ACCELERATION_ENV`] is `off`.
     Off,
+    /// The optional GPU add-on is not installed. That is the normal case, so
+    /// the report prints no reason.
+    NoAddon,
     /// The GPU was tried and refused: the reason, one line.
     Fallback(String),
     /// The model loaded on the GPU, then an inference call failed there and
@@ -117,7 +120,7 @@ impl fmt::Display for DeviceReport {
             Some(CpuReason::Fallback(reason)) => write!(f, "{kind} (fallback: {reason})"),
             Some(CpuReason::Runtime(reason)) => write!(f, "{kind} ({reason})"),
             Some(CpuReason::Off) => write!(f, "{kind} (off by {ACCELERATION_ENV})"),
-            None => f.write_str(kind),
+            Some(CpuReason::NoAddon) | None => f.write_str(kind),
         }
     }
 }
@@ -598,6 +601,11 @@ mod tests {
             reason: Some(CpuReason::Off),
         };
         assert_eq!(off.to_string(), "cpu (off by CRYSTALLINE_ACCELERATION)");
+        let no_addon = DeviceReport {
+            kind: DeviceKind::Cpu,
+            reason: Some(CpuReason::NoAddon),
+        };
+        assert_eq!(no_addon.to_string(), "cpu");
         assert_eq!(off.fallback(), None);
         let runtime = DeviceReport {
             kind: DeviceKind::Cpu,
