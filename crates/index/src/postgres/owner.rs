@@ -118,14 +118,24 @@ pub fn timing_scale() -> u32 {
         .unwrap_or(1)
 }
 
+/// The shortest [`OwnerTimings::lock_statement_timeout`] a scale gives. It is
+/// a limit on how slow the server may be and no wait, so dividing it makes no
+/// test faster, but a busy machine then cancels healthy statements.
+const LOCK_STATEMENT_FLOOR: Duration = Duration::from_secs(1);
+
+/// The shortest [`OwnerTimings::probe_timeout`] a scale gives, above
+/// [`LOCK_STATEMENT_FLOOR`] for the reason of [`LOCK_STATEMENT_TIMEOUT`].
+const PROBE_FLOOR: Duration = Duration::from_millis(1500);
+
 /// The owner timings at one scale. The base values are divided by the scale,
-/// and the fence detection bound and the grace are derived from the divided
-/// values, so the inequalities between them hold at any scale.
+/// but the two limits on a slow server keep a floor. The fence detection
+/// bound, the grace and the least idle timeout are derived from the results,
+/// so the inequalities between them hold at any scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnerTimings {
     /// [`PROBE_PERIOD`], scaled.
     pub probe_period: Duration,
-    /// [`PROBE_TIMEOUT`], scaled.
+    /// [`PROBE_TIMEOUT`], scaled, at least [`PROBE_FLOOR`].
     pub probe_timeout: Duration,
     /// [`FENCE_DETECT_MAX`], derived from the scaled values.
     pub fence_detect_max: Duration,
@@ -135,9 +145,10 @@ pub struct OwnerTimings {
     pub grace: Duration,
     /// [`STANDBY_POLL`], scaled.
     pub standby_poll: Duration,
-    /// [`LOCK_IDLE_TIMEOUT`], scaled.
+    /// [`LOCK_IDLE_TIMEOUT`], scaled, and longer than a period with a probe
+    /// that runs into its timeout.
     pub lock_idle_timeout: Duration,
-    /// [`LOCK_STATEMENT_TIMEOUT`], scaled.
+    /// [`LOCK_STATEMENT_TIMEOUT`], scaled, at least [`LOCK_STATEMENT_FLOOR`].
     pub lock_statement_timeout: Duration,
 }
 
@@ -146,7 +157,7 @@ impl OwnerTimings {
     pub fn at(scale: u32) -> OwnerTimings {
         let scale = scale.max(1);
         let probe_period = PROBE_PERIOD / scale;
-        let probe_timeout = PROBE_TIMEOUT / scale;
+        let probe_timeout = (PROBE_TIMEOUT / scale).max(PROBE_FLOOR);
         let exit_margin = EXIT_MARGIN / scale;
         let fence_detect_max = probe_period + probe_timeout * (1 + PROBE_RETRIES);
         OwnerTimings {
@@ -156,8 +167,9 @@ impl OwnerTimings {
             exit_margin,
             grace: fence_detect_max + exit_margin,
             standby_poll: STANDBY_POLL / scale,
-            lock_idle_timeout: LOCK_IDLE_TIMEOUT / scale,
-            lock_statement_timeout: LOCK_STATEMENT_TIMEOUT / scale,
+            lock_idle_timeout: (LOCK_IDLE_TIMEOUT / scale)
+                .max(probe_period + probe_timeout + exit_margin),
+            lock_statement_timeout: (LOCK_STATEMENT_TIMEOUT / scale).max(LOCK_STATEMENT_FLOOR),
         }
     }
 
@@ -2065,7 +2077,7 @@ mod tests {
     /// at the test scale.
     #[test]
     fn grace_exceeds_worst_case_fence_detection() {
-        for scale in [1, 10] {
+        for scale in [1, 2, 10, 100] {
             let t = OwnerTimings::at(scale);
             let worst = t.probe_period + t.probe_timeout * (1 + PROBE_RETRIES);
             assert_eq!(t.fence_detect_max, worst, "scale {scale}");
@@ -2089,7 +2101,7 @@ mod tests {
         // The lock session's settings at both scales.
         let settings = |scale| lock_session_settings(&OwnerTimings::at(scale)).map(|(_, v)| v);
         assert_eq!(settings(1), ["15s".to_string(), "3s".to_string()]);
-        assert_eq!(settings(10), ["1500ms".to_string(), "300ms".to_string()]);
+        assert_eq!(settings(10), ["2200ms".to_string(), "1s".to_string()]);
         assert_eq!(pg_duration(Duration::ZERO), "1ms");
     }
 
@@ -2135,7 +2147,9 @@ mod tests {
         assert_eq!(OwnerTimings::at(0), OwnerTimings::at(1));
         let t = OwnerTimings::at(10);
         assert_eq!(t.probe_period, Duration::from_millis(500));
-        assert_eq!(t.grace, Duration::from_millis(1500));
+        assert_eq!(t.probe_timeout, Duration::from_millis(1500));
+        assert_eq!(t.lock_statement_timeout, Duration::from_secs(1));
+        assert_eq!(t.grace, Duration::from_millis(3700));
         assert_eq!(standby_delay(STANDBY_POLL, 0), STANDBY_POLL);
         assert_eq!(standby_delay(STANDBY_POLL, 9), STANDBY_POLL * 16);
     }
@@ -2572,8 +2586,8 @@ mod tests {
             b.show("application_name").await.unwrap(),
             application_name(b.fence().key, "bbbbbbbb", PgRole::Lock)
         );
-        assert_eq!(b.show("idle_session_timeout").await.unwrap(), "1500ms");
-        assert_eq!(b.show("statement_timeout").await.unwrap(), "300ms");
+        assert_eq!(b.show("idle_session_timeout").await.unwrap(), "2200ms");
+        assert_eq!(b.show("statement_timeout").await.unwrap(), "1s");
         // The probe keeps holding on the renamed session.
         tokio::time::sleep(fast().probe_period * 3).await;
         assert_eq!(*b.fenced().borrow(), FenceState::Holding);
