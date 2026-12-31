@@ -152,15 +152,15 @@ const BOTTLE_GREY: Rgb = [0.55, 0.62, 0.6];
 const WHISKY: Rgb = [0.6, 0.32, 0.08];
 
 /**
- * The laser desk's laser and its pedestal, cabinet and stool seat: an
+ * The laser desk's laser pedestals, white can and stool seat: an
  * off-white, a little warm, like painted lab equipment.
  */
 const LAB_WHITE: Rgb = [0.86, 0.86, 0.83];
 
 /** The laser's barrel and screws and the rack's frame: a polished stainless steel. */
-const STAINLESS: Rgb = [0.74, 0.75, 0.77];
+export const STAINLESS: Rgb = [0.74, 0.75, 0.77];
 
-/** The laser's tall can, the stool's post and the beam pipe's bands: chrome. */
+/** The laser's rods, bars and knob and the stool's post: chrome. */
 const CHROME: Rgb = [0.84, 0.85, 0.87];
 
 /** The red band round the laser's pedestal post. */
@@ -173,7 +173,7 @@ const CONTROL_CREAM: Rgb = [0.85, 0.82, 0.72];
 const POST_BLUE: Rgb = [0.12, 0.2, 0.42];
 
 /** The long tube that feeds the laser: a white enamel. */
-const LINE_WHITE: Rgb = [0.9, 0.9, 0.88];
+export const LINE_WHITE: Rgb = [0.9, 0.9, 0.88];
 
 /** The laser's beam guide: a cyan blue-white. */
 const BEAM_CYAN: Rgb = [0.45, 0.85, 1.0];
@@ -1420,7 +1420,7 @@ export const LASER_DESK = {
 } as const;
 
 /** The black of the laser's works: machined parts, not rubber. */
-const WORKS_BLACK: Rgb = [0.09, 0.09, 0.1];
+export const WORKS_BLACK: Rgb = [0.09, 0.09, 0.1];
 
 /** The violet ring round the laser's lens. */
 const HALO_VIOLET: Rgb = [0.24, 0.2, 0.95];
@@ -1430,7 +1430,7 @@ const RACK_BLUE: Rgb = [0.31, 0.37, 0.43];
 const RACK_FACE: Rgb = [0.07, 0.075, 0.085];
 
 /** The hoses of the laser: black cables and one tan air hose. */
-const CABLE_BLACK: Rgb = [0.07, 0.07, 0.075];
+export const CABLE_BLACK: Rgb = [0.07, 0.07, 0.075];
 const HOSE_TAN: Rgb = [0.72, 0.55, 0.38];
 
 /** The terminal's keys: dark ones, the pale ones at the left and the red one among them. */
@@ -1571,7 +1571,7 @@ const laserDesk: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   run(
     kitAt,
     [
-      [0.86, 1.2, 2.09],
+      [0.86, 1.2, 2.1],
       [0.78, 1.22, 1.72],
       [0.66, 1.25, 1.36],
       [0.53, 1.28, 1.12],
@@ -1712,7 +1712,7 @@ function terminal(k: Kit, kitAt: KitAt, s: Surfaces): void {
   );
   k.bevelBox(MB.a0, MB.a1, MB.d0, M.d0, M.h0, MB.top, HOUSING_BEVEL, cream);
   k.bevelBox(M.a0, M.a1, M.d0 - 0.01, M.d1, M.h0, M.top, HOUSING_BEVEL, cream);
-  // Vents in the back's rear and top, and the cable down behind the table.
+  // Vents in the back's rear and top, and the cable to the side unit.
   for (let i = 0; i < 5; i++) {
     const h = 0.94 + i * 0.026;
     k.box(
@@ -1728,10 +1728,10 @@ function terminal(k: Kit, kitAt: KitAt, s: Surfaces): void {
   run(
     kitAt,
     [
-      [0.55, -0.255, 0.87],
-      [0.56, -0.33, 0.8],
-      [0.57, -0.335, 0.4],
-      [0.66, -0.33, 0.02],
+      [0.55, -0.245, 0.88],
+      [0.6, -0.285, 0.83],
+      [0.86, -0.285, 0.78],
+      [0.9, -0.19, 0.8],
     ],
     0.014,
     s.tinted(CABLE_BLACK),
@@ -1759,7 +1759,15 @@ function terminal(k: Kit, kitAt: KitAt, s: Surfaces): void {
   const outer = (d: number) =>
     outline(M.a0 - Z.out, M.a1 + Z.out, M.h0 - Z.out, M.top + Z.out, Z.cut, d);
   const loops = [
-    outer(M.d1 - 0.05),
+    // Inside the case, so that no slit opens behind the bezel.
+    outline(
+      M.a0 + 0.003,
+      M.a1 - 0.003,
+      M.h0 + 0.003,
+      M.top - 0.003,
+      0.02,
+      M.d1 - 0.05,
+    ),
     outer(Z.d),
     outline(
       M.a0 - Z.out + Z.rim,

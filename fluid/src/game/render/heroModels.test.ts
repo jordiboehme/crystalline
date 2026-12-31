@@ -67,8 +67,8 @@ const SURFACE_GRID = 7;
 
 /**
  * How high above a catalogue surface must stay clear of mesh, in metres:
- * enough room for a hand or a held object. A kind that turns out to need less is a finding for the report, not a reason to
- * shrink this number.
+ * enough room for a hand or a held object. A kind that turns out to need
+ * less is a finding for the report, not a reason to shrink this number.
  */
 const HEADROOM = 0.25;
 

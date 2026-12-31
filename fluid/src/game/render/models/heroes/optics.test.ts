@@ -34,11 +34,15 @@ import { buildHeroMesh } from ".";
 import {
   BADGE_BLUE,
   BADGE_INK,
+  CABLE_BLACK,
   DESK_BADGE_INK,
   LAB_STOOL,
   LASER_DESK,
+  LINE_WHITE,
   MARK_GREY,
   SCREEN_BLUE,
+  STAINLESS,
+  WORKS_BLACK,
 } from "./optics";
 
 /**
@@ -330,7 +334,7 @@ describe("optics hero models", () => {
   });
 
   it("keeps every laser desk part inside its footprint and on or over the floor", () => {
-    // Mutation caught: a part of the new laser, its pipe or its cabinet
+    // Mutation caught: a part of the laser, its tube or its rack
     // pushed past the 2.4 by 3.0 m footprint or under the floor.
     for (const p of partsOf("laser-desk"))
       for (const q of local(p)) {
@@ -414,6 +418,68 @@ describe("optics hero models", () => {
         expect(over).toBeGreaterThan(-1e-9);
         expect(over).toBeLessThan(0.0085);
       }
+  });
+
+  it("closes the monitor's bezel behind: its skirt starts inside the case (0.43.0)", () => {
+    // Mutation caught: the skirt's rear edge standing off the case, a slit
+    // to look into the hollow rim from behind and above.
+    const M = LASER_DESK.monitor;
+    const skirt = partsOf("laser-desk")
+      .filter((p) => p.method === "facet")
+      .map(local)
+      .filter((ps) => {
+        const b = bounds(ps);
+        return b.lo[1] < M.d1 - 0.04 && b.hi[1] > M.d1 + 0.04;
+      });
+    expect(skirt).toHaveLength(16);
+    const rear = skirt.flat().filter((q) => q[1] < M.d1 - 0.04);
+    for (const [a, d, h] of rear) {
+      expect(d).toBeGreaterThan(M.d0);
+      expect(a).toBeGreaterThan(M.a0 + 0.002);
+      expect(a).toBeLessThan(M.a1 - 0.002);
+      expect(h).toBeGreaterThan(M.h0 + 0.002);
+      expect(h).toBeLessThan(M.top - 0.002);
+    }
+  });
+
+  it("rests the tube in its cradle and ends the cables in what they serve (0.43.0)", () => {
+    // Mutation caught: the tube floating over its pedestal, the rack's
+    // cable ending in the air beside the frame, or the monitor's cable
+    // ending on the floor instead of in the side unit.
+    const parts = partsOf("laser-desk");
+    const boxesOf = (tint: Parameters<typeof inked>[1], method: string) =>
+      inked(parts, tint, method).map((p) => bounds(local(p)));
+    type Box = ReturnType<typeof bounds>;
+    const meet = (p: Box, q: Box) =>
+      ([0, 1, 2] as const).every(
+        (k) => Math.min(p.hi[k], q.hi[k]) - Math.max(p.lo[k], q.lo[k]) > 0.002,
+      );
+    const { line, unit, rack, monitorBack, desk } = LASER_DESK;
+    const tube = boxesOf(LINE_WHITE, "cylinderAlong");
+    expect(tube).toHaveLength(1);
+    const cradle = boxesOf(WORKS_BLACK, "box").filter(
+      (b) => Math.abs((b.lo[0] + b.hi[0]) / 2 - line.foot) < 1e-6,
+    );
+    expect(cradle).toHaveLength(1);
+    expect(tube.some((t) => cradle.some((c) => meet(t, c)))).toBe(true);
+    const cables = boxesOf(CABLE_BLACK, "extrude");
+    const top = cables.reduce((p, q) => (q.hi[2] > p.hi[2] ? q : p));
+    const frame = boxesOf(STAINLESS, "box").filter(
+      (b) => b.hi[2] > rack.top - 0.03,
+    );
+    expect(frame.some((f) => meet(f, top))).toBe(true);
+    const behind = cables.filter((b) => b.hi[1] < 0);
+    const unitBox: Box = {
+      lo: [unit.a0, unit.d0, desk.top],
+      hi: [unit.a1, unit.d1, unit.top],
+    };
+    const backBox: Box = {
+      lo: [monitorBack.a0, monitorBack.d0, LASER_DESK.monitor.h0],
+      hi: [monitorBack.a1, 0, monitorBack.top],
+    };
+    expect(behind.some((b) => meet(b, unitBox))).toBe(true);
+    expect(behind.some((b) => meet(b, backBox))).toBe(true);
+    for (const b of behind) expect(b.lo[2]).toBeGreaterThan(desk.top);
   });
 
   it("sets the terminal's two lines in blue and its boxed mark in grey on the screen (0.25.1)", () => {
