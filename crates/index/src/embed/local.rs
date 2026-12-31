@@ -430,7 +430,7 @@ async fn build_on_blocking(
                 files: &files,
                 config_text: &config_text,
                 model,
-                reference: crate::onnx::parity::embedding_reference(),
+                reference: &|| crate::onnx::parity::embedding_reference(),
             },
             candle,
             last,
@@ -462,6 +462,17 @@ fn slot(
     )
 }
 
+/// Whether the weights are what the Hub sent: the cache names the content of
+/// a large file by its SHA-256. `false` when that cannot be told.
+fn weights_are_intact(files: &HubFiles, cache_dir: &Path, model: &LocalModel) -> bool {
+    let blobs = cache_dir.join(model.cache_dir_name()).join("blobs");
+    let digest = files
+        .weights()
+        .ok()
+        .and_then(|path| super::models::sha256_file(path));
+    digest.is_some_and(|name| blobs.join(name).is_file())
+}
+
 /// What a later build needs to download the pinned snapshot again. Only for a
 /// slot that was loaded from that snapshot: an older one is never removed.
 struct Heal {
@@ -486,7 +497,9 @@ impl Heal {
 /// The encoder on the CPU after its GPU failed. A graphics card has its own
 /// file of the model, so nobody may have read these weights yet. When they do
 /// not load, the pinned snapshot is removed and fetched again once, as in
-/// [`load_pinned`]. Runs on a blocking thread.
+/// [`load_pinned`]. Weights that are as the Hub sent them stay: the load then
+/// failed for another reason, such as too little memory. Runs on a blocking
+/// thread.
 fn rebuild(
     files: &HubFiles,
     config_text: &str,
@@ -498,9 +511,12 @@ fn rebuild(
         Ok(encoder) => return Ok(encoder),
         Err(error) => error,
     };
-    let Some(heal) = heal.filter(|heal| !heal.done.swap(true, Ordering::SeqCst)) else {
+    let Some(heal) = heal else {
         return Err(first);
     };
+    if weights_are_intact(files, &heal.cache_dir, model) || heal.done.swap(true, Ordering::SeqCst) {
+        return Err(first);
+    }
     tracing::warn!(
         model = model.id,
         error = %first,
@@ -796,8 +812,9 @@ mod onnx {
         pub(super) files: &'a HubFiles,
         pub(super) config_text: &'a str,
         pub(super) model: &'a LocalModel,
-        /// What the model must give on a card, one list for each call.
-        pub(super) reference: &'a [Vec<Row>],
+        /// What the model must give on a card, one list for each call. Read
+        /// only for a session on a card.
+        pub(super) reference: &'a dyn Fn() -> &'a [Vec<Row>],
     }
 
     /// [`first_that_works`] with the graphics card before `candle`.
@@ -880,7 +897,7 @@ mod onnx {
             pass_budget: CARD_ATTENTION_BUDGET,
         };
         let mut difference = 0.0;
-        for rows in source.reference {
+        for rows in (source.reference)() {
             let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
             let vectors = embed_texts(&encoder, &texts)?;
             difference = larger(largest_difference(&vectors, rows), difference);
@@ -1753,7 +1770,7 @@ mod tests {
             ATTENTION_BUDGET, Encoder, Heal, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
             embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
         };
-        use super::{serving_hub_with, test_client};
+        use super::{serving_hub, serving_hub_with, test_client};
         use crate::device::{
             Candidate, CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, failed_at_runtime,
             load_on_best,
@@ -1838,7 +1855,7 @@ mod tests {
                 files,
                 config_text: CONFIG,
                 model: small_granite(),
-                reference: &*REFERENCE,
+                reference: &|| &*REFERENCE,
             }
         }
 
@@ -1998,7 +2015,14 @@ mod tests {
             for addon in [bad_ends, no_device] {
                 let gate = Gate::new();
                 for time in ["first", "remembered"] {
-                    let reason = refused(found("onnx test closed", &addon, &gate, &files));
+                    // Nor are the reference texts, which most machines never
+                    // need.
+                    let source = Source {
+                        reference: &|| panic!("no session, no check"),
+                        ..source(&files)
+                    };
+                    let ready = || Ok(&addon as &dyn AddOn);
+                    let reason = refused(candidate("onnx test closed", ready, &gate, source));
                     assert!(
                         !matches!(reason, CpuReason::Fallback(_)),
                         "{time}: {reason}"
@@ -2195,7 +2219,7 @@ mod tests {
             reference[1][0].vector[1] += 2e-4;
             let load = |what| {
                 let source = Source {
-                    reference: &reference,
+                    reference: &|| &reference,
                     ..source(&files)
                 };
                 let ready = || Ok(&addon as &dyn AddOn);
@@ -2216,7 +2240,7 @@ mod tests {
             reference[1][0].vector[1] -= 1.5e-4;
             let (addon, gate) = (FakeAddOn::default(), Gate::new());
             let source = Source {
-                reference: &reference,
+                reference: &|| &reference,
                 ..source(&files)
             };
             let ready = || Ok(&addon as &dyn AddOn);
@@ -2322,6 +2346,32 @@ mod tests {
             }
             let files = small_granite().files.len() as u64;
             assert_eq!(gets.load(Ordering::SeqCst), files);
+        }
+
+        /// The build fails for another reason, here a config that does not
+        /// fit, so there is nothing to download again.
+        #[tokio::test]
+        async fn weights_as_the_hub_sent_them_are_not_downloaded_again() {
+            let model = small_granite();
+            let cache = tempfile::tempdir().unwrap();
+            let here = files(cache.path(), None);
+            write_weights(&here);
+            let blobs = cache.path().join(model.cache_dir_name()).join("blobs");
+            std::fs::create_dir_all(&blobs).unwrap();
+            let weights = here.weights().unwrap().clone();
+            let name = crate::embed::models::sha256_file(&weights).unwrap();
+            std::fs::copy(&weights, blobs.join(name)).unwrap();
+            let (endpoint, gets) = serving_hub(model.revision);
+            let heal = Heal::new(&test_client(cache.path(), &endpoint), cache.path());
+            let config = CONFIG.replace("\"hidden_size\": 8", "\"hidden_size\": 16");
+            let error = tokio::task::spawn_blocking(move || {
+                super::super::rebuild(&here, &config, model, Some(&heal)).err()
+            })
+            .await
+            .unwrap();
+            assert!(error.is_some());
+            assert_eq!(gets.load(Ordering::SeqCst), 0);
+            assert!(weights.is_file());
         }
 
         /// An older snapshot may be the only copy on the machine.
