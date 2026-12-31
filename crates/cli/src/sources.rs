@@ -558,7 +558,11 @@ pub enum RemovalPlace {
 /// that source; one that also stands for this machine's own domain the
 /// mount hides is [`RemovalPlace::Ambiguous`] until a place is picked. A
 /// picked server must be the one that mounts the name.
-pub fn removal_place(
+///
+/// This machine's own domains are read with the ones in the database: one
+/// missing there would not be seen as hidden, and the removal would go to the
+/// server instead. A database that cannot be read refuses for that reason.
+pub async fn removal_place(
     domain: &str,
     config: Option<&std::path::Path>,
     picked: Option<&str>,
@@ -574,7 +578,20 @@ pub fn removal_place(
             None => Ok(RemovalPlace::Here),
         };
     };
-    let loaded = crate::cmd::load(config).ok();
+    if SourceSet::load(
+        dir.clone(),
+        Vec::new(),
+        crystalline_core::secret_env::process_var,
+    )
+    .is_empty()
+        && picked.is_none()
+    {
+        return Ok(RemovalPlace::Here);
+    }
+    let loaded = match crate::cmd::load(config) {
+        Ok(_) => Some(crystalline_service::config_with_document(config).await?),
+        Err(_) => None,
+    };
     let locals = loaded
         .as_ref()
         .map(|loaded| local_domains_of(&loaded.effective))

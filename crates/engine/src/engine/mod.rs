@@ -9590,9 +9590,9 @@ impl Engine {
     /// registered domain (a domain registered after start included), and
     /// the names of the domains an environment variable defines. The
     /// database block is left out: a routing block never needs it, and a
-    /// Postgres url can carry a password. For `crystalline prompt system`
-    /// run inside an app package, whose own read of the config file can
-    /// open the package's private copy.
+    /// Postgres url can carry a password. For `crystalline prompt system`,
+    /// whose own read of the config file misses what a database holds and,
+    /// inside an app package, can open the package's private copy.
     pub fn routing_config(&self) -> (GlobalConfig, Vec<String>) {
         let mut cfg = self.reread_config().unwrap_or_else(|_| self.config());
         cfg.domains = self.registered_domain_entries();

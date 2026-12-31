@@ -3051,6 +3051,17 @@ pub async fn config_for_report(
     Ok(loaded)
 }
 
+/// [`config_for_report`] for a command that changes something: a document
+/// that cannot be read is an error, never config.yaml's registrations alone.
+pub async fn config_with_document(
+    config_path: Option<&Path>,
+) -> anyhow::Result<overlay::LoadedConfig> {
+    let mut loaded = overlay::load(config_path)?;
+    crate::claim::keep_secrets_off_local_stores(&loaded.effective);
+    attach_viewed_document(&mut loaded).await?;
+    Ok(loaded)
+}
+
 /// The configuration an advisory line after a command reads (the CLI's
 /// update hint): [`overlay::load`] (config.yaml and the environment, no
 /// connection) and, in document mode, the configuration document read

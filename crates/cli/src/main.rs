@@ -6795,7 +6795,7 @@ async fn domain_remove_dispatch(
     // uses it: the server's question is shown and answered first, as
     // `origin discard` asks before it discards. A name that also stands for
     // this machine's own domain asks which one is meant.
-    let place = match sources::removal_place(&name, config.as_deref(), picked.as_deref())? {
+    let place = match sources::removal_place(&name, config.as_deref(), picked.as_deref()).await? {
         sources::RemovalPlace::Here => picked,
         sources::RemovalPlace::Server(source) => Some(source),
         sources::RemovalPlace::Ambiguous {
@@ -7275,21 +7275,43 @@ fn run_prompt(
         .env_domains()
         .map(|(name, _)| name.clone())
         .collect();
-    // Inside Claude Desktop's app package this read of the config file can
-    // open the package's private copy, so the daemon's configuration is
-    // asked first; the local one is used only when no daemon answers, and
-    // the block then says so.
+    // The file is not the whole configuration when the settings live in a
+    // database, and inside Claude Desktop's app package it can be the
+    // package's private copy. The daemon has the real one, so it is asked.
+    // `config_known` stays false when it does not answer: the block is then
+    // built from the file (inside a package it says so), and nothing below
+    // that installs or removes files runs. A domain or a decision that is
+    // missing in such a file says nothing about what the person decided.
+    let packaged = crystalline_service::runs_in::PackageContext::here().is_packaged();
+    let in_database = loaded_config.mode == crystalline_service::overlay::ConfigMode::Document;
+    let mut config_known = !in_database;
     let mut package_note = None;
-    if crystalline_service::runs_in::PackageContext::here().is_packaged()
-        && config_path.is_none()
-        && db.is_none()
-    {
-        match on_runtime_value(daemon_routing_config) {
-            Ok(Some((config, env))) => {
-                global = config;
-                env_domain_names = env;
+    if config_path.is_none() && db.is_none() {
+        let answer = if packaged {
+            on_runtime_value(|| daemon_routing_config(true))
+        } else {
+            on_runtime_value_current_thread(|| daemon_routing_config(false))
+        }
+        .ok()
+        .flatten();
+        match answer {
+            // With the settings in the file, the file is newer than what a
+            // daemon read from it. The daemon may still keep its settings in
+            // a database this process does not know of, because only the
+            // daemon has the variable that names it.
+            Some(daemon) if packaged || in_database || daemon.in_database => {
+                let database = global.database.take();
+                global = daemon.config;
+                global.database = database;
+                env_domain_names = daemon.env_domains;
+                config_known = true;
             }
-            Ok(None) | Err(_) => package_note = Some(PACKAGED_PROMPT_NOTE.to_string()),
+            Some(_) => {}
+            None if packaged => {
+                config_known = false;
+                package_note = Some(PACKAGED_PROMPT_NOTE.to_string());
+            }
+            None => {}
         }
     }
     // Domains from connected servers: a local copy a server replaces leaves
@@ -7308,15 +7330,19 @@ fn run_prompt(
     // Best-effort, notice lines only.
     // A harness whose files this start held back while it moved to MCP
     // reads no MCP skills in this session; provisioning leaves its files.
+    // `skills.serve` and `skills.mcp.<harness>` decide this, so it waits for
+    // a start that knows them.
     let mut files_held_for = None;
-    if let Some(kind) = skill_delivery::session_harness(
-        std::io::stdin().is_terminal(),
-        harness.as_deref(),
-        session_start.as_ref().and_then(SessionStartPayload::source),
-        session_start
-            .as_ref()
-            .is_some_and(SessionStartPayload::has_cursor_version),
-    ) {
+    if config_known
+        && let Some(kind) = skill_delivery::session_harness(
+            std::io::stdin().is_terminal(),
+            harness.as_deref(),
+            session_start.as_ref().and_then(SessionStartPayload::source),
+            session_start
+                .as_ref()
+                .is_some_and(SessionStartPayload::has_cursor_version),
+        )
+    {
         let step = skill_delivery::session_start(kind, &global);
         reconcile_notices.extend(step.notices);
         files_held_for = step.files_held.then_some(kind);
@@ -7336,8 +7362,9 @@ fn run_prompt(
         .as_deref()
         .and_then(crystalline_core::harness::HarnessKind::from_id)
         .is_some();
-    let session_notices = crystalline_core::provision::receipt_path()
-        .ok()
+    let session_notices = config_known
+        .then(crystalline_core::provision::receipt_path)
+        .and_then(Result::ok)
         .zip(crystalline_core::provision::install_receipt_path().ok())
         .map(|(receipt, install_receipt)| {
             let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
@@ -7390,8 +7417,9 @@ fn run_prompt(
     reconcile_notices.extend(session_notices);
     // A connected domain the account has not decided on is named the same
     // way, from the server's cached hook status: session start never waits
-    // on a server.
-    if config_path.is_none()
+    // on a server. The names depend on this machine's own domains.
+    if config_known
+        && config_path.is_none()
         && db.is_none()
         && let Ok(dir) = crystalline_remote::remote_dir()
     {
@@ -7608,20 +7636,46 @@ const PACKAGED_PROMPT_NOTE: &str = "Note: this session runs inside Claude Deskto
 /// than the local read with its note.
 const PACKAGED_PROMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The configuration and env-defined domain names the daemon builds a
-/// routing block from (the `routing_config` ctl command), for a prompt run
-/// inside an app package. `None` when no daemon answered or the answer
-/// does not read.
-async fn daemon_routing_config() -> Option<(crystalline_core::config::GlobalConfig, Vec<String>)> {
-    let data = crystalline_service::ctl_routed_waiting(
-        serde_json::json!({ "v": 1, "cmd": "routing_config" }),
-        PACKAGED_PROMPT_WAIT,
-    )
-    .await
-    .ok()??;
-    let config = serde_json::from_value(data.get("config")?.clone()).ok()?;
-    let env = serde_json::from_value(data.get("env_domains")?.clone()).unwrap_or_default();
-    Some((config, env))
+/// How long session start waits for a running daemon's configuration outside
+/// an app package. Without an answer it changes no installed file.
+const SESSION_CONFIG_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// What the daemon answers to the `routing_config` ctl command.
+struct DaemonConfig {
+    /// The configuration in effect, without its database block.
+    config: crystalline_core::config::GlobalConfig,
+    /// The names of the domains an environment variable defines.
+    env_domains: Vec<String>,
+    /// Whether the daemon keeps its settings in a database. An older daemon
+    /// does not say, which reads as no.
+    in_database: bool,
+}
+
+/// The configuration the daemon works with, for `prompt system`. `None` when
+/// no daemon answered (a standby, which has not read the database, refuses)
+/// or the answer does not read. Inside an app package (`packaged`) the daemon
+/// is started when needed; elsewhere only one that already runs is asked, for
+/// at most [`SESSION_CONFIG_WAIT`]. This process never opens the database.
+async fn daemon_routing_config(packaged: bool) -> Option<DaemonConfig> {
+    let request = serde_json::json!({ "v": 1, "cmd": "routing_config" });
+    let data = if packaged {
+        crystalline_service::ctl_routed_waiting(request, PACKAGED_PROMPT_WAIT)
+            .await
+            .ok()??
+    } else {
+        tokio::time::timeout(
+            SESSION_CONFIG_WAIT,
+            crystalline_service::ctl_if_running_passive(request),
+        )
+        .await
+        .ok()?
+        .ok()??
+    };
+    Some(DaemonConfig {
+        config: serde_json::from_value(data.get("config")?.clone()).ok()?,
+        env_domains: serde_json::from_value(data.get("env_domains")?.clone()).unwrap_or_default(),
+        in_database: data["in_database"].as_bool().unwrap_or(false),
+    })
 }
 
 /// The text block with each stale source's line after it, then the update

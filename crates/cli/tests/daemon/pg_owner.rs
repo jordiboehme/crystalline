@@ -4845,3 +4845,168 @@ fn a_config_warning_is_said_once_per_command() {
     let warning = "must be an address a browser can open";
     assert_eq!(text.matches(warning).count(), 1, "{text}");
 }
+
+/// Issue 280 on a real database: a domain and a decision that only the
+/// configuration document holds. The session start leaves the installed skill
+/// alone, whether its own `config.yaml` or environment names the database or
+/// only the daemon has the variables.
+#[test]
+fn session_start_keeps_a_skill_that_a_decision_in_the_document_installed() {
+    let Some(pg) = PgScratch::new("sesprov") else {
+        return;
+    };
+    let env = Env::new("sesprov").on_postgres(&pg);
+    let write_skill = |dir: &std::path::Path, name: &str| {
+        let manifest = dir.join("MANIFEST.md");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            format!("{text}\n## Provisioning\n\n- skills: skills\n"),
+        )
+        .unwrap();
+        let skill = dir.join("skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: The {name} skill.\n---\n\nUse it.\n"),
+        )
+        .unwrap();
+    };
+    // `team` is in config.yaml with its decision, so a session start that
+    // reads the file alone has something to reconcile.
+    let team = env.domain_folder("team");
+    write_skill(&team, "release-checks");
+    std::fs::create_dir_all(env.config_path().parent().unwrap()).unwrap();
+    std::fs::write(
+        env.config_path(),
+        format!(
+            "domains:\n  team:\n    path: {}\n    provision: true\n",
+            team.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.state_dir()).unwrap();
+    std::fs::write(
+        env.state_dir().join("installs.json"),
+        serde_json::json!({ "format": 1, "installs": [{
+            "harness": "claude-code", "scope": "user",
+            "version": env!("CARGO_PKG_VERSION"),
+            "parts": { "mcp": true, "hooks": true, "skills": true }, "skills": []
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut serve = Serve::start(&env, None);
+    serve.wait_ready();
+    let harbor = env.domain_folder("harbor");
+    write_skill(&harbor, "tide-tables");
+    let (ok, out, err) = env.run_full(&["domain", "add", "harbor", harbor.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = env.run_full(&["provision", "allow", "harbor"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(pg.document_domains(), "harbor");
+    let skill = harbor
+        .parent()
+        .unwrap()
+        .join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file());
+
+    for daemon_alone_has_the_variables in [false, true] {
+        let mut cmd = Command::new(bin());
+        env.apply(&mut cmd);
+        if daemon_alone_has_the_variables {
+            for (name, _) in pg.env() {
+                cmd.env_remove(name);
+            }
+        }
+        let out = cmd
+            .args(["prompt", "system", "--harness", "claude-code"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let (block, notices) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(out.status.success(), "{notices}");
+        assert!(
+            skill.is_file(),
+            "removed ({daemon_alone_has_the_variables}): {notices}"
+        );
+        assert!(!notices.contains("provision allow"), "{notices}");
+        assert!(block.contains("Route here for harbor"), "{block}");
+    }
+    // Over MCP the daemon serves the skill by the same decision, so a harness
+    // that reads its skills there has it with or without the file.
+    let mut mcp = crate::service::Mcp::spawn(&env);
+    mcp.initialize();
+    mcp.send_call(
+        "skills",
+        serde_json::json!({ "name": "harbor/tide-tables" }),
+    );
+    let served = mcp.read();
+    assert!(served.to_string().contains("Use it."), "{served}");
+}
+
+/// `domain remove` of a name that a connected server's domain and this
+/// machine's own hidden copy share asks which one is meant, also when the
+/// copy is registered in the database alone. Read from config.yaml, the copy
+/// was not there and the removal went to the server.
+#[test]
+fn domain_remove_sees_a_hidden_copy_that_only_the_document_registers() {
+    let Some(pg) = PgScratch::new("rmhidden") else {
+        return;
+    };
+    let env = Env::new("rmhidden").on_postgres(&pg);
+    let dir = env.domain_folder("harbor");
+    let (ok, out, err) = env.run_full(&["domain", "add", "harbor", dir.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    pg.run(&format!(
+        "UPDATE {}.instance_config SET body = \
+         jsonb_set(body, '{{domains,harbor,origin}}', '{{\"repo\": \"acme/harbor\"}}')",
+        pg.schema
+    ))
+    .unwrap();
+    // A source `acme` nobody answers at, with its answer in the cache.
+    let remote = env.state_dir().join("remote");
+    let record = crystalline_remote::SourceRecord {
+        url: "http://127.0.0.1:1".into(),
+        name: "acme".into(),
+        account: "ada".into(),
+        kind: crystalline_remote::CredentialKind::Token,
+        token_endpoint: None,
+        revocation_endpoint: None,
+        connected_at: crystalline_core::time::now(),
+        mounts: vec![crystalline_remote::MountRecord {
+            remote: "harbor".into(),
+            local: "harbor".into(),
+        }],
+        domains: None,
+        from_env: false,
+    };
+    let host = record.host_dir(&remote);
+    crystalline_remote::update_sources(&remote, |file| {
+        file.sources.push(record);
+        Ok(())
+    })
+    .unwrap();
+    crystalline_remote::write_cached(
+        &host,
+        crystalline_remote::ROUTING_FILE,
+        &crystalline_remote::Cached {
+            account: "ada".into(),
+            etag: "seeded".into(),
+            fetched_at: crystalline_core::time::now(),
+            data: serde_json::json!({ "domains": [{
+                "name": "harbor", "bullets": ["docking"],
+                "origin": { "forge": "https://github.com", "repository": "acme/harbor", "branch": "main" }
+            }]}),
+            last_failure: None,
+        },
+    )
+    .unwrap();
+    let (ok, out, err) = env.run_full(&["domain", "remove", "harbor"]);
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("'harbor' names two domains"), "{out}{err}");
+    assert_eq!(pg.document_domains(), "harbor");
+}
