@@ -16,6 +16,8 @@ mod daemon_env;
 mod forge;
 #[path = "../common/remote_server.rs"]
 mod remote_server;
+#[path = "../common/stand_in_forge.rs"]
+mod stand_in_forge;
 
 mod agents;
 mod connect;

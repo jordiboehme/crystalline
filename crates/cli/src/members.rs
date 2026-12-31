@@ -48,13 +48,14 @@ async fn store(config: Option<&Path>) -> Result<AuthStore> {
 }
 
 /// Resolve a domain name against the global config, exactly as it is spelled
-/// there.
+/// there. With the settings in a database its registrations count too, and
+/// settings that cannot be read are an error.
 ///
 /// Deliberately an exact match rather than a folded one: the engine keys its
 /// domain map on the literal name, so `Lab` and `lab` are two registrations,
 /// and a record written for one must never be able to close the other.
-fn require_registered(name: &str, config: Option<&Path>) -> Result<String> {
-    let loaded = crate::cmd::load(config)?;
+async fn require_registered(name: &str, config: Option<&Path>) -> Result<String> {
+    let loaded = crystalline_service::config_with_document(config).await?;
     let name = name.trim();
     if loaded.effective.domains.contains_key(name) {
         return Ok(name.to_string());
@@ -83,9 +84,10 @@ const FOLLOWS_GITHUB: &str = "access to this domain follows GitHub; change it on
 /// process's own read only when no daemon runs or `--config` names another
 /// file, as `crystalline github app status` decides.
 ///
-/// The local read loads the file fresh, with the environment overlay on
-/// top, so the effective config holds the domains the engine counts: its
-/// start-up config and the ones registered in the file since.
+/// The local read loads the settings fresh (the file, and the database when
+/// they are kept there), with the environment overlay on top,
+/// so the effective config holds the domains the engine counts: its start-up
+/// config and the ones registered since.
 async fn access_rule(name: &str, config: Option<&Path>) -> Result<AccessRule> {
     if config.is_none()
         && let Some(answer) = crystalline_service::client::ctl_if_running(serde_json::json!({
@@ -104,7 +106,7 @@ async fn access_rule(name: &str, config: Option<&Path>) -> Result<AccessRule> {
                 .map(str::to_string),
         });
     }
-    let loaded = crate::cmd::load(config)?;
+    let loaded = crystalline_service::config_with_document(config).await?;
     let has_origin = loaded
         .effective
         .domains
@@ -133,8 +135,8 @@ async fn refuse_governed(name: &str, config: Option<&Path>) -> Result<()> {
 
 /// [`require_registered`] for a Reflection grant, which only a domain kept
 /// as files takes: a virtual domain keeps no Reflection.
-fn require_kept_as_files(name: &str, config: Option<&Path>) -> Result<String> {
-    let loaded = crate::cmd::load(config)?;
+async fn require_kept_as_files(name: &str, config: Option<&Path>) -> Result<String> {
+    let loaded = crystalline_service::config_with_document(config).await?;
     let name = name.trim().to_string();
     let Some(entry) = loaded.effective.domains.get(&name) else {
         bail!("no domain named '{name}' is registered; list them with `crystalline domain list`")
@@ -210,7 +212,7 @@ pub async fn close_new_domain(
     config: Option<&Path>,
     json: bool,
 ) -> Result<()> {
-    let domain = &require_registered(domain, config)?;
+    let domain = &require_registered(domain, config).await?;
     let store = store(config).await?;
     let written = store
         .set_domain_visibility(domain, true, owner)
@@ -272,7 +274,7 @@ pub async fn run(domain: String, command: MembersCommand, json: bool) -> Result<
         | MembersCommand::Remove { config, .. } => config.clone(),
         MembersCommand::Reflection { .. } => unreachable!("answered above"),
     };
-    let domain = require_registered(&domain, config.as_deref())?;
+    let domain = require_registered(&domain, config.as_deref()).await?;
     if !matches!(command, MembersCommand::List { .. }) {
         refuse_governed(&domain, config.as_deref()).await?;
     }
@@ -357,7 +359,7 @@ async fn reflection(domain: String, command: ReflectionGrantCommand) -> Result<(
             level,
             config,
         } => {
-            let domain = require_kept_as_files(&domain, config.as_deref())?;
+            let domain = require_kept_as_files(&domain, config.as_deref()).await?;
             let store = store(config.as_deref()).await?;
             let user = require_account(&store, &user).await?;
             let level: ReflectionLevel = level.into();
@@ -370,7 +372,7 @@ async fn reflection(domain: String, command: ReflectionGrantCommand) -> Result<(
             );
         }
         ReflectionGrantCommand::Remove { user, config } => {
-            let domain = require_kept_as_files(&domain, config.as_deref())?;
+            let domain = require_kept_as_files(&domain, config.as_deref()).await?;
             let store = store(config.as_deref()).await?;
             let name = user.trim().to_lowercase();
             if !store.remove_reflection_grant(&domain, &name).await? {
@@ -419,7 +421,7 @@ pub async fn visibility(
     config: Option<PathBuf>,
     json: bool,
 ) -> Result<()> {
-    let domain = require_registered(&domain, config.as_deref())?;
+    let domain = require_registered(&domain, config.as_deref()).await?;
     let rule = access_rule(&domain, config.as_deref()).await?;
     // A governed domain the environment defines applies its readers again
     // on every start, so a change here would not last. Without an App the
@@ -578,7 +580,7 @@ pub async fn transfer(
     config: Option<PathBuf>,
     json: bool,
 ) -> Result<()> {
-    let domain = require_registered(&domain, config.as_deref())?;
+    let domain = require_registered(&domain, config.as_deref()).await?;
     refuse_governed(&domain, config.as_deref()).await?;
     let store = store(config.as_deref()).await?;
     let new_owner = require_account(&store, &new_owner).await?;

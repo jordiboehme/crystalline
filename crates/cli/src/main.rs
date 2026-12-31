@@ -5772,6 +5772,11 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             // standing shared - which is the opposite of what was asked for.
             // `--private` requires `--owner` at the clap level, so the pair is
             // either both present or both absent.
+            // Settings that cannot be read stop the command here too: closing
+            // the domain looks its registration up in them.
+            if private {
+                crystalline_service::config_with_document(config.as_deref()).await?;
+            }
             // A team domain whose access a GitHub App decides drops the owner
             // anyway (the connect records the domain private itself), so the
             // account is not required to exist there.
@@ -6520,8 +6525,13 @@ async fn domain_add_origin_dispatch(
     // name below rather than the caller's own `name`, since with none given
     // the engine derives one from the repository, and that derived name can
     // already be somebody's origin-less file domain (`origin_add` adopts it
-    // in place).
-    let snapshot = cmd::load(config.as_deref())?.file.domains;
+    // in place). With the settings in a database its registrations count,
+    // and a database that cannot be read stops the command here.
+    let snapshot = crystalline_service::config_with_document(config.as_deref())
+        .await?
+        .persisted_view()?
+        .into_owned()
+        .domains;
 
     let connect = |readers: Option<crystalline_service::params::Readers>| {
         crystalline_service::origin_add(
