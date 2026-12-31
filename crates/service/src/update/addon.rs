@@ -1,4 +1,6 @@
-//! The download of the GPU add-on from the release of the running version.
+//! The download of the GPU add-on from a release: the one of the running
+//! version for `gpu install`, and the new one for `update now`, which first
+//! asks what is installed ([`InstalledAddon`]).
 //!
 //! The zip goes through the same checks as every other release asset. What it
 //! holds is checked once more against the table in the binary when it is
@@ -71,7 +73,9 @@ impl InstalledAddon {
 
     /// Whether the add-on of `release` is the very zip that is installed.
     /// The name of its version does not count, only the bytes. `false` also
-    /// when GitHub's API did not say what the release holds.
+    /// when GitHub's API did not say what the release holds. The same files
+    /// can come in a zip with other bytes, which only a download shows
+    /// ([`addon::note_same_files`]).
     pub fn is_of(&self, release: &LatestRelease) -> bool {
         let listed = release
             .digests

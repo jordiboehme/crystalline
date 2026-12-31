@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use crystalline_core::addon::{
     ADDON_VERSION, AddonError, AddonState, FileProblem, PinnedFile, addon_asset_name, addon_dir,
     addon_root, examine, examine_with, inspect, inspect_with, install_from_zip,
-    install_from_zip_with, installed_from, pinned_files, remove, remove_other_versions,
+    install_from_zip_with, installed_from, note_same_files_with, pinned_files, remove,
+    remove_other_versions,
 };
 use crystalline_core::update::Sha256Digest;
 use zip::write::SimpleFileOptions;
@@ -676,6 +677,83 @@ fn remove_takes_everything_of_the_add_on_and_nothing_else() {
 
     install(&good_zip(), state.path()).unwrap();
     assert!(matches!(look(state.path()), AddonState::Ready { .. }));
+}
+
+/// Only what has our names is ours to delete.
+#[test]
+fn remove_leaves_a_folder_of_somebody_else() {
+    let state = tempfile::tempdir().unwrap();
+    let root = addon_root(state.path());
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(root.join("notes").join("keep"), "x").unwrap();
+    std::fs::write(root.join("a-file"), "x").unwrap();
+    assert!(!remove(state.path()).unwrap(), "there was no add-on");
+    install(&good_zip(), state.path()).unwrap();
+    assert!(remove(state.path()).unwrap());
+    assert_eq!(look(state.path()), AddonState::Absent);
+    assert!(root.join("notes").join("keep").is_file() && root.join("a-file").is_file());
+
+    // What a run that died left behind is ours, and no add-on.
+    plant_leftovers(state.path());
+    assert!(!remove(state.path()).unwrap());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+}
+
+/// The same files in a zip with other bytes, as another gzip makes them.
+fn repacked_zip() -> Vec<u8> {
+    let mut manifest = manifest(ADDON_VERSION);
+    manifest.push(b'\n');
+    zip_with(&[("manifest.json", &manifest)])
+}
+
+#[test]
+fn the_same_files_in_another_zip_are_noted() {
+    let state = tempfile::tempdir().unwrap();
+    let note = |zip: &[u8]| note_same_files_with(&table(), zip, state.path());
+    let (first, second) = (good_zip(), repacked_zip());
+    assert_ne!(first, second);
+    assert!(!note(&second));
+    assert!(everything(state.path()).is_empty(), "nothing was created");
+
+    let dir = install(&first, state.path()).unwrap();
+    let before = everything(&dir);
+    assert!(note(&second));
+    assert_eq!(
+        installed_from(state.path()),
+        Some(Sha256Digest::of(&second))
+    );
+    assert_eq!(everything(&dir), before);
+    assert_eq!(
+        std::fs::read_dir(addon_root(state.path())).unwrap().count(),
+        1
+    );
+
+    // Other files, or files that are not good any more, note nothing.
+    assert!(!note(&zip_with(&[("plugin.dll", b"other bytes")])));
+    std::fs::write(dir.join("plugin.dll"), "damaged").unwrap();
+    assert!(!note(&first));
+    assert_eq!(
+        installed_from(state.path()),
+        Some(Sha256Digest::of(&second))
+    );
+}
+
+/// The answer is about the files. The note is only for the next time.
+#[test]
+fn a_note_that_cannot_be_written_changes_no_answer() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = install(&good_zip(), state.path()).unwrap();
+    std::fs::remove_file(dir.join("installed-from")).unwrap();
+    // The lock cannot be taken.
+    let lock = state.path().join("addons").join(".gpu.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert!(note_same_files_with(
+        &table(),
+        &repacked_zip(),
+        state.path()
+    ));
+    assert_eq!(installed_from(state.path()), None);
 }
 
 #[test]

@@ -105,10 +105,10 @@ fn unsafe_code_of_the_add_on_is_in_two_files() {
 }
 
 /// After an update the add-on on the disk can be the one for the version
-/// before. The daemon then runs its models on the CPU and says why, in the
-/// words `crystalline status` prints.
+/// before. The checks before a load then refuse it, and this is the device
+/// line that comes of it.
 #[test]
-fn a_daemon_with_another_add_on_version_says_so() {
+fn an_add_on_of_another_version_is_refused_with_the_line_for_status() {
     use crystalline_core::addon;
     use crystalline_index::device::DeviceReport;
     use crystalline_index::onnx::guard::{NotHeld, Reads, folder_to_load};
