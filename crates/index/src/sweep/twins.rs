@@ -258,19 +258,18 @@ mod tests {
         out
     }
 
-    #[test]
-    fn the_screen_loses_no_pair_and_scores_each_as_cosine_does() {
-        // Widths on both sides of the lane size, mixed in one set.
-        let mut owned = vectors(600, 64);
-        owned.extend(vectors(200, 23));
-        owned.push(vec![0.0; 64]);
-        let refs: Vec<Option<&[f32]>> = owned.iter().map(|v| Some(v.as_slice())).collect();
-        let options = SweepOptions::default();
+    /// Every pair at or above the threshold that `keep` lets through, scored
+    /// by [`cosine`] alone and in the order of the result.
+    fn by_every_pair(
+        owned: &[Vec<f32>],
+        threshold: f64,
+        keep: impl Fn(usize, usize) -> bool,
+    ) -> Vec<TwinPair> {
         let mut want = Vec::new();
         for a in 0..owned.len() {
             for b in a + 1..owned.len() {
                 let sim = cosine(&owned[a], &owned[b]);
-                if sim >= options.twin_threshold {
+                if sim >= threshold && keep(a, b) {
                     want.push(TwinPair { a, b, cosine: sim });
                 }
             }
@@ -280,6 +279,22 @@ mod tests {
                 .total_cmp(&x.cosine)
                 .then((x.a, x.b).cmp(&(y.a, y.b)))
         });
+        want
+    }
+
+    fn present(owned: &[Vec<f32>]) -> Vec<Option<&[f32]>> {
+        owned.iter().map(|v| Some(v.as_slice())).collect()
+    }
+
+    #[test]
+    fn the_screen_loses_no_pair_and_scores_each_as_cosine_does() {
+        // Widths on both sides of the lane size, mixed in one set.
+        let mut owned = vectors(600, 64);
+        owned.extend(vectors(200, 23));
+        owned.push(vec![0.0; 64]);
+        let refs = present(&owned);
+        let options = SweepOptions::default();
+        let want = by_every_pair(&owned, options.twin_threshold, |_, _| true);
         assert!(want.len() > 20);
         assert_eq!(find_twins(&refs, &options).pairs, want);
         // A bounded run is a prefix of the unbounded one, on any thread count.
@@ -296,6 +311,43 @@ mod tests {
                 pool.install(|| find_twins(&refs, &bounded)).pairs,
                 want[..10]
             );
+        }
+    }
+
+    #[test]
+    fn a_filtered_run_at_the_models_width_finds_what_every_pair_finds() {
+        let owned = vectors(300, 384);
+        let refs = present(&owned);
+        let options = SweepOptions::default();
+        let keep = |a: usize, b: usize| !(a + b).is_multiple_of(3);
+        let all = by_every_pair(&owned, options.twin_threshold, |_, _| true);
+        let want = by_every_pair(&owned, options.twin_threshold, keep);
+        assert!(want.len() > 10 && want.len() < all.len());
+        assert_eq!(find_twins_where(&refs, &options, keep).pairs, want);
+        // A refused pair takes no slot from one the caller wants.
+        let bounded = SweepOptions {
+            max_twin_pairs: 5,
+            ..SweepOptions::default()
+        };
+        assert_eq!(find_twins_where(&refs, &bounded, keep).pairs, want[..5]);
+    }
+
+    #[test]
+    fn a_pair_right_at_the_threshold_is_a_twin_and_one_just_under_it_is_not() {
+        let owned = vectors(120, 384);
+        let refs = present(&owned);
+        let planted = by_every_pair(&owned, SweepOptions::default().twin_threshold, |_, _| true);
+        assert!(planted.len() > 5);
+        for pair in planted {
+            let at = |twin_threshold: f64| {
+                let options = SweepOptions {
+                    twin_threshold,
+                    ..SweepOptions::default()
+                };
+                find_twins(&refs, &options).pairs.contains(&pair)
+            };
+            assert!(at(pair.cosine), "{pair:?}");
+            assert!(!at(pair.cosine.next_up()), "{pair:?}");
         }
     }
 }

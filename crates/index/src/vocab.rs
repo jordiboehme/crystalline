@@ -249,9 +249,52 @@ mod tests {
     }
 
     /// The relation as a test over one pair of names, the definition the
-    /// lookups in [`tag_clusters`] have to agree with.
-    fn related(a: &str, b: &str) -> bool {
-        separator_fold(a) == separator_fold(b) || b == format!("{a}s") || b == format!("{a}es")
+    /// lookups in [`tag_clusters`] have to agree with. The strongest one wins.
+    fn relation(a: &str, b: &str) -> Option<Reason> {
+        if separator_fold(a) == separator_fold(b) {
+            return Some(Reason::Separator);
+        }
+        let plural =
+            |one: &str, many: &str| ["s", "es"].iter().any(|s| *many == format!("{one}{s}"));
+        (plural(a, b) || plural(b, a)).then_some(Reason::Plural)
+    }
+
+    /// The clusters found by comparing every pair of names.
+    fn clusters_by_every_pair(names: &[&str]) -> Vec<TagCluster> {
+        let mut uf = UnionFind::new(names.len());
+        let mut edges = Vec::new();
+        for i in 0..names.len() {
+            for j in i + 1..names.len() {
+                if let Some(reason) = relation(names[i], names[j]) {
+                    uf.union(i, j);
+                    edges.push((i, reason));
+                }
+            }
+        }
+        let mut groups: HashMap<usize, (Vec<String>, Reason)> = HashMap::new();
+        for (i, reason) in edges {
+            let group = groups
+                .entry(uf.find(i))
+                .or_insert_with(|| (Vec::new(), reason));
+            group.1 = group.1.min(reason);
+        }
+        for (i, name) in names.iter().enumerate() {
+            if let Some((tags, _)) = groups.get_mut(&uf.find(i)) {
+                tags.push(name.to_string());
+            }
+        }
+        let mut out: Vec<TagCluster> = groups
+            .into_values()
+            .map(|(mut tags, reason)| {
+                tags.sort();
+                TagCluster {
+                    tags,
+                    reason: reason.label().to_string(),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.tags.cmp(&b.tags));
+        out
     }
 
     #[test]
@@ -264,25 +307,67 @@ mod tests {
             .flat_map(|stem| ["", "s", "es", "-s", "ss"].map(|end| format!("{stem}{end}")))
             .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let mut uf = UnionFind::new(names.len());
-        for i in 0..names.len() {
-            for j in 0..names.len() {
-                if i != j && related(names[i], names[j]) {
-                    uf.union(i, j);
-                }
+        assert_eq!(clusters(&names), clusters_by_every_pair(&names));
+        // Short lists too, where a cluster can hold plurals only.
+        for from in 0..names.len() {
+            for len in 2..8 {
+                let some: Vec<&str> = names
+                    .iter()
+                    .copied()
+                    .skip(from)
+                    .step_by(3)
+                    .take(len)
+                    .collect();
+                assert_eq!(clusters(&some), clusters_by_every_pair(&some), "{some:?}");
             }
         }
-        let mut groups: HashMap<usize, Vec<String>> = HashMap::new();
-        for (i, name) in names.iter().enumerate() {
-            groups.entry(uf.find(i)).or_default().push(name.to_string());
+    }
+
+    #[test]
+    fn lookups_give_the_reason_comparing_every_pair_gives() {
+        let separator = "separator variants";
+        let plural = "plural variants";
+        /// The tags of a cluster and why they are one.
+        type Want<'a> = (&'a [&'a str], &'a str);
+        let cases: [(&[&str], &[Want<'_>]); 7] = [
+            // One name listed twice.
+            (&["box", "box"], &[(&["box", "box"], separator)]),
+            (
+                &["boxes", "box", "boxes"],
+                &[(&["box", "boxes", "boxes"], separator)],
+            ),
+            // Not ASCII: one letter is more than one byte.
+            (
+                &["caf\u{e9}", "caf\u{e9}s", "stra\u{df}e", "stra\u{df}-e"],
+                &[
+                    (&["caf\u{e9}", "caf\u{e9}s"], plural),
+                    (&["stra\u{df}-e", "stra\u{df}e"], separator),
+                ],
+            ),
+            // One letter in two spellings stays two names.
+            (&["caf\u{e9}", "cafe\u{301}"], &[]),
+            // Nothing but separators.
+            (&["-", "_ ", "box"], &[(&["-", "_ "], separator)]),
+            (&["-", "-s"], &[(&["-", "-s"], plural)]),
+            // The stronger reason names a cluster both reasons built.
+            (&["a-b", "ab", "abs"], &[(&["a-b", "ab", "abs"], separator)]),
+        ];
+        for (names, want) in cases {
+            let got = clusters(names);
+            assert_eq!(got, clusters_by_every_pair(names), "{names:?}");
+            let got: Vec<(Vec<&str>, &str)> = got
+                .iter()
+                .map(|c| {
+                    let tags = c.tags.iter().map(String::as_str).collect();
+                    (tags, c.reason.as_str())
+                })
+                .collect();
+            let want: Vec<(Vec<&str>, &str)> = want
+                .iter()
+                .map(|(tags, why)| (tags.to_vec(), *why))
+                .collect();
+            assert_eq!(got, want, "{names:?}");
         }
-        let mut want: Vec<Vec<String>> = groups.into_values().filter(|g| g.len() > 1).collect();
-        for group in &mut want {
-            group.sort();
-        }
-        want.sort();
-        let got: Vec<Vec<String>> = clusters(&names).into_iter().map(|c| c.tags).collect();
-        assert_eq!(got, want);
     }
 
     #[test]

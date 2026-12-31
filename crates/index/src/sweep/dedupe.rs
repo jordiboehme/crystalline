@@ -422,6 +422,44 @@ mod tests {
     }
 
     #[test]
+    fn clustering_is_the_same_on_any_number_of_threads() {
+        // Forty subjects with words of their own, each with an exact copy and
+        // an edited one.
+        let bodies: Vec<String> = (0..120)
+            .map(|i| {
+                let words: Vec<String> = (0..60)
+                    .map(|k| format!("w{}x{}", i % 40, k * k % 37))
+                    .collect();
+                let edit = if i < 80 { "" } else { " and a line more" };
+                format!("{}{edit}", words.join(" "))
+            })
+            .collect();
+        let refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let on = |threads: usize, options: &SweepOptions| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| cluster_near_duplicates(&refs, options))
+        };
+        let whole = SweepOptions::default();
+        let capped = SweepOptions {
+            max_candidate_pairs: 25,
+            ..SweepOptions::default()
+        };
+        for (options, hits_cap) in [(&whole, false), (&capped, true)] {
+            let one = on(1, options);
+            assert_eq!(one.capped, hits_cap);
+            for threads in [3, 8] {
+                assert_eq!(on(threads, options), one, "{threads} threads");
+            }
+        }
+        let copies: Vec<Vec<usize>> = (0..40).map(|i| vec![i, i + 40, i + 80]).collect();
+        assert_eq!(on(1, &whole).clusters, copies);
+        assert!(!on(1, &capped).clusters.is_empty());
+    }
+
+    #[test]
     fn a_chain_of_pairs_merges_into_one_cluster() {
         let base = long_body("deploy");
         let middle = base.replace("pages the on-call engineer", "wakes the duty engineer");
