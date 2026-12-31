@@ -3,8 +3,8 @@
  * with, what the detailed models must stay inside and what the generator
  * keeps clear when it puts up scaffolding, places heroes or dresses a room.
  * The things are fixtures, decor, floor props and the hero props
- * (`FOOTPRINTS.hero`, `heroFootprint`, `heroBlocker`), whose sizes stand
- * apart from the floor props' so `MAX_FLOOR_PROP` stays true of every
+ * (`FOOTPRINTS.hero`, `heroFootprint`; `heroBlockers` is what blocks), whose
+ * sizes stand apart from the floor props' so `MAX_FLOOR_PROP` stays true of every
  * floor prop kind (H2). The three hovering heroes' lifts and the hanging
  * one's (`HERO_LIFT`,
  * `heroLift`, C4) live here too, since collision reads them: a hero lifted
@@ -620,8 +620,8 @@ const HERO_SOLIDS: Partial<
   "recruit-fighter": [
     { a0: -3.55, a1: -1.9, d0: -4.9, d1: 0.75 },
     { a0: 1.9, a1: 3.55, d0: -4.9, d1: 0.75 },
-    { a0: -4.35, a1: -3.5, d0: -4.9, d1: -1.4 },
-    { a0: 3.5, a1: 4.35, d0: -4.9, d1: -1.4 },
+    { a0: -4.35, a1: -3.5, d0: -5.0, d1: -1.4 },
+    { a0: 3.5, a1: 4.35, d0: -5.0, d1: -1.4 },
   ],
 };
 
@@ -638,8 +638,9 @@ export function heroBlockers(h: Hero): Box[] {
 }
 
 /**
- * The floor a hero takes from the player as a whole: `heroFootprint`, or
- * null for a flush hero and for one that hovers over the player's head
+ * A hero's whole footprint as one box, wider than what blocks the player
+ * under a hero in `HERO_SOLIDS` (`heroBlockers`): `heroFootprint`, or null
+ * for a flush hero and for one that hovers over the player's head
  * (`heroLift` at least `HERO_WALK_UNDER`, C5).
  */
 export function heroBlocker(h: Hero): Box | null {

@@ -15,10 +15,11 @@ import {
   heroAt,
   inked,
   partsOf,
+  placeParts,
   scale,
   toLocal,
 } from "../../modelChecks";
-import { frameAt } from "../../kit";
+import { frameAt, turnPoint } from "../../kit";
 import type { V3 } from "../../geometry";
 import { surfaces } from "../common";
 import { facetTint } from "../curios/common";
@@ -115,44 +116,54 @@ describe("the recruit's fighter", () => {
     expect(low).toHaveLength(4);
   });
 
-  it("blocks the player wherever it comes down lower than a head, and only near there", () => {
-    // Mutation caught: a solid moved or left out, so the player walks
-    // through an engine, or the whole pad blocked again.
-    for (const turn of [0, 1, 2, 3]) {
-      const hero = { ...heroAt("recruit-fighter"), turn };
+  it.each([0, 1, 2, 3])(
+    "blocks the player wherever it comes down lower than a head, and only near there, at turn %i",
+    (turn) => {
+      // Mutation caught: a solid moved, left out or not turned with the ship,
+      // so the player walks through an engine, or the whole pad blocked again.
+      const hero = { ...heroAt("recruit-fighter"), x: 0, y: 0, turn };
       const boxes = heroBlockers(hero);
       expect(boxes).toHaveLength(4);
-    }
-    const hero = { ...heroAt("recruit-fighter"), x: 0, y: 0, turn: 0 };
-    const boxes = heroBlockers(hero);
-    const held = ([x, , z]: V3) =>
-      boxes.some(
-        (b) =>
-          x > b.x0 - 0.01 &&
-          x < b.x1 + 0.01 &&
-          z > b.z0 - 0.01 &&
-          z < b.z1 + 0.01,
-      );
-    const low: string[] = [];
-    const n = 12;
-    for (const p of parts)
-      for (let t = 0; t + 2 < p.points.length; t += 3) {
-        const [a, b, c] = p.points.slice(t, t + 3);
-        if (!a || !b || !c) continue;
-        if (Math.min(a[1], b[1], c[1]) >= HERO_WALK_UNDER) continue;
-        for (let i = 0; i <= n; i++)
-          for (let j = 0; i + j <= n; j++) {
-            const q = add(
-              add(scale(a, i / n), scale(b, j / n)),
-              scale(c, (n - i - j) / n),
-            );
+      const held = ([x, , z]: V3) =>
+        boxes.some((b) => x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1);
+      const between = (a: V3, b: V3, t: number) =>
+        add(scale(a, 1 - t), scale(b, t));
+      const low: string[] = [];
+      const n = 12;
+      for (const p of placeParts(parts, turn, [0, 0, 0]))
+        for (let t = 0; t + 2 < p.points.length; t += 3) {
+          const [a, b, c] = p.points.slice(t, t + 3);
+          if (!a || !b || !c) continue;
+          if (Math.min(a[1], b[1], c[1]) >= HERO_WALK_UNDER) continue;
+          const spots: V3[] = [];
+          for (let i = 0; i <= n; i++)
+            for (let j = 0; i + j <= n; j++)
+              spots.push(
+                add(
+                  add(scale(a, i / n), scale(b, j / n)),
+                  scale(c, (n - i - j) / n),
+                ),
+              );
+          // Where an edge passes the head's height: the low part's outermost
+          // points, which the grid above can miss.
+          for (const [q, r] of [
+            [a, b],
+            [b, c],
+            [c, a],
+          ] as const)
+            if (q[1] < HERO_WALK_UNDER !== r[1] < HERO_WALK_UNDER) {
+              const at = (HERO_WALK_UNDER - q[1]) / (r[1] - q[1]);
+              const [x, , z] = between(q, r, at);
+              spots.push([x, HERO_WALK_UNDER - 1e-6, z]);
+            }
+          for (const q of spots)
             if (q[1] < HERO_WALK_UNDER && !held(q))
-              low.push(q.map((x) => x.toFixed(2)).join());
-          }
-      }
-    expect(low.slice(0, 5)).toEqual([]);
-    // The middle of the pad, right under the belly, is free.
-    expect(held([0, 0, 0])).toBe(false);
-    expect(held([0, 0, -5])).toBe(false);
-  });
+              low.push(q.map((x) => x.toFixed(3)).join());
+        }
+      expect(low.slice(0, 5)).toEqual([]);
+      // The middle of the pad, right under the belly, is free.
+      expect(held([0, 0, 0])).toBe(false);
+      expect(held(turnPoint([0, 0, -5], turn))).toBe(false);
+    },
+  );
 });
