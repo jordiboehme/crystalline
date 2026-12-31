@@ -30,6 +30,10 @@ use crate::error::IndexError;
 /// and takes far less.
 const LEAVE_LIMIT: Duration = Duration::from_secs(20);
 
+/// After this time on a proven card the earlier bad ends say nothing about it
+/// any more.
+const HEALTHY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// How long a load waits for a driver that frees memory late.
 const SETTLE_LIMIT: Duration = Duration::from_secs(2);
 const SETTLE_STEP: Duration = Duration::from_millis(100);
@@ -150,6 +154,13 @@ impl Gate {
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
     pub(crate) fn leave(&self) {
         self.sessions.leave();
+    }
+
+    /// Forgets earlier bad ends when the card has run for [`HEALTHY_AFTER`]
+    /// by `now`.
+    #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
+    pub(crate) fn healthy(&self, now: Instant) {
+        self.sessions.healthy(now);
     }
 
     /// Counts a session that is not there, note included, and never ends it.
@@ -343,7 +354,7 @@ impl OpenGate<'_> {
             return Err(CpuReason::Fallback(wrong));
         }
         if kept_proven {
-            self.sessions.proven();
+            self.sessions.proven(Instant::now());
         }
         let rise = measured.rises.iter().find(|r| r.luid == self.card.luid);
         tracing::info!(
@@ -399,6 +410,8 @@ struct State {
     first_use: Option<Vec<AdapterUse>>,
     /// The note on disk, and what the earlier runs say. Read once.
     note: Option<(CardUse, GpuAllowed)>,
+    /// When the card was proven that the living sessions are on.
+    proven_since: Option<Instant>,
     /// The process ends, and the note is closed for good.
     left: bool,
 }
@@ -451,12 +464,28 @@ impl Sessions {
     }
 
     /// The card gave the right numbers. The note forgets the earlier bad ends
-    /// when it closes. A daemon that runs for months closes it at its end
-    /// only, so this is also where a clock for `CardUse::on_healthy` starts,
-    /// the call after 24 hours on a proven card.
-    fn proven(&self) {
-        if let Some((note, _)) = &mut lock(&self.state).note {
+    /// when it closes.
+    fn proven(&self, now: Instant) {
+        let mut state = lock(&self.state);
+        state.proven_since.get_or_insert(now);
+        if let Some((note, _)) = &mut state.note {
             note.on_card_proven();
+        }
+    }
+
+    /// A daemon that runs for months closes the note at its end only, so a
+    /// long good run counts too.
+    fn healthy(&self, now: Instant) {
+        let mut state = lock(&self.state);
+        let long = |since| now.saturating_duration_since(since) >= HEALTHY_AFTER;
+        if state.left || !state.proven_since.is_some_and(long) {
+            return;
+        }
+        // Without a bad end to forget it writes nothing.
+        if let Some((note, _)) = &mut state.note
+            && let Err(error) = note.on_healthy()
+        {
+            tracing::warn!("could not write the file gpu-in-use: {error}");
         }
     }
 
@@ -578,6 +607,7 @@ impl Drop for Counted {
         }
         if state.count == 0 {
             state.kept = Kept::default();
+            state.proven_since = None;
             self.0.ended.notify_all();
         }
     }
@@ -1281,6 +1311,40 @@ pub(crate) mod tests {
         gate.leave();
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "a successor's");
         assert_eq!(addon.sessions.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_day_on_a_proven_card_forgets_the_bad_ends() {
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        addon.a_run_ends_badly();
+        let note = || addon.note().map(|note| (note.bad_ends, note.open));
+        let first = load("gpu test day one", &gate, &addon, 0.0).unwrap();
+        let since = Instant::now();
+        std::thread::sleep(Duration::from_millis(20));
+        // Another model does not start the day again.
+        let second = load("gpu test day two", &gate, &addon, 0.0).unwrap();
+        gate.healthy(since + HEALTHY_AFTER - Duration::from_secs(60));
+        assert_eq!(note(), Some((1, true)));
+        gate.healthy(since + HEALTHY_AFTER);
+        assert_eq!(note(), Some((0, true)));
+        drop((first, second));
+    }
+
+    #[test]
+    fn a_day_counts_only_without_a_break_and_before_the_stop() {
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        drop(load("gpu test break", &gate, &addon, 0.0).unwrap());
+        assert_eq!(lock(&gate.sessions.state).proven_since, None);
+
+        // With a bad end to forget, or there would be nothing to write.
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        addon.a_run_ends_badly();
+        let model = load("gpu test break", &gate, &addon, 0.0).unwrap();
+        gate.leave();
+        std::fs::write(marker_path(addon.state.path()), "a successor's").unwrap();
+        gate.healthy(Instant::now() + HEALTHY_AFTER * 2);
+        assert_eq!(addon.note(), None, "not written again");
+        drop(model);
     }
 
     /// Without the note there is no session, and a later load asks again.

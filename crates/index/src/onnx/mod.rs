@@ -85,6 +85,16 @@ pub fn leave_card() {
     gpu::CARD_GATE.leave();
 }
 
+/// The daemon calls this every few minutes. After a day on a proven card the
+/// earlier bad ends are forgotten.
+pub fn check_card_health() {
+    #[cfg(all(
+        feature = "local-embeddings",
+        any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
+    ))]
+    gpu::CARD_GATE.healthy(std::time::Instant::now());
+}
+
 /// Whether a `RUST_LOG` text asks for the log of ONNX Runtime by its name,
 /// as in `ort=debug`. A general `debug` does not: the library then writes
 /// many lines for each run of a model.

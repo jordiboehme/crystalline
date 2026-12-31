@@ -124,6 +124,12 @@ fn only_the_daemon_may_use_the_graphics_card() {
         "pub async fn run_serve(",
         &["onnx::allow_card", "= CardLeaver", "build_provider("],
     );
+    // Before anything that ends a tick early.
+    assert_order(
+        DAEMON,
+        "pub async fn run_embed_tick(",
+        &["onnx::check_card_health()", "continue;"],
+    );
 }
 
 /// Where each of `parts` stands first after `from` is in this order.

@@ -193,7 +193,11 @@ impl CardUse {
         if self.proven {
             self.marker.bad_ends = 0;
         }
-        write_marker(&self.state_dir, &self.marker)
+        write_marker(&self.state_dir, &self.marker)?;
+        // The next model may get another card, and that one needs a proof of
+        // its own before it may forget anything.
+        self.proven = false;
+        Ok(())
     }
 }
 
@@ -335,6 +339,23 @@ mod tests {
                 "bad_ends": 0, "open": true, "addon": "a1", "crystalline": "c1"
             })
         );
+    }
+
+    /// Every model left the card, the add-on picks one again, and this time
+    /// nothing proves it.
+    #[test]
+    fn a_proof_holds_only_until_the_last_model_left_the_card() {
+        let state = tempfile::tempdir().unwrap();
+        let (mut card, _) = start(state.path());
+        card.on_session_open().unwrap();
+        card.on_card_proven();
+        card.on_clean_close().unwrap();
+        // As if a run had ended badly.
+        card.marker.bad_ends = 1;
+        card.on_session_open().unwrap();
+        card.on_healthy().unwrap();
+        card.on_clean_close().unwrap();
+        assert_eq!(read_marker(state.path()), Some(marker(1, false)));
     }
 
     #[test]
