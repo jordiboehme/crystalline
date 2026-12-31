@@ -80,6 +80,7 @@ Running Crystalline:
     "reason": null
   },
   "daemon": {
+    "answers": true,
     "models": [
       {
         "device": "cpu (onnx runtime; no dedicated card: A is integrated)",

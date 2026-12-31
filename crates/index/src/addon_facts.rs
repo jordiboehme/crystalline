@@ -9,6 +9,38 @@ use crate::onnx::guard::{self, DeveloperMode, VcFile};
 /// Whether there is an add-on for this system.
 pub const ADDON_EXISTS_HERE: bool = cfg!(all(windows, target_arch = "x86_64"));
 
+/// Whether this build runs a model through ONNX Runtime on the CPU.
+const ONNX_RUNTIME_ON_CPU: bool = false;
+
+/// What this build does with a complete add-on. Every text about the use of
+/// the add-on comes from here, so none promises more than the loader does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildUse {
+    /// It can run a model on a graphics card.
+    pub card: bool,
+    /// It can run a model through ONNX Runtime on the CPU.
+    pub onnx_cpu: bool,
+}
+
+/// What this build does with a complete add-on.
+pub const fn build_use() -> BuildUse {
+    // The gate in front of the card is compiled only where a loader asks it.
+    #[cfg(all(
+        feature = "local-embeddings",
+        any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
+    ))]
+    let card = crate::onnx::gpu::CARD_CAN_BE_PROVEN;
+    #[cfg(not(all(
+        feature = "local-embeddings",
+        any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
+    )))]
+    let card = false;
+    BuildUse {
+        card,
+        onnx_cpu: ONNX_RUNTIME_ON_CPU,
+    }
+}
+
 /// The video memory the embedding model needs on a card, in megabytes.
 pub const EMBEDDING_CARD_MEMORY_MB: u64 = 2048;
 
@@ -87,6 +119,12 @@ pub fn list_devices() -> Result<Vec<ListedDevice>, CpuReason> {
 mod tests {
     use super::*;
     use crate::onnx::guard::{VC_RUNTIME_INSTALLER, VcVersion};
+
+    #[cfg(feature = "local-embeddings")]
+    #[test]
+    fn the_use_of_the_card_is_what_the_gate_says() {
+        assert_eq!(build_use().card, crate::onnx::gpu::CARD_CAN_BE_PROVEN);
+    }
 
     /// The loader keeps its number to itself, so this reads its source.
     #[test]

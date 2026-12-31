@@ -7,11 +7,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// The plug-in's name in the device list.
 pub const WEBGPU_PROVIDER: &str = "WebGpuExecutionProvider";
 
 /// One device of the list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedDevice {
     /// What runs models on it, for example [`WEBGPU_PROVIDER`].
     pub provider: String,

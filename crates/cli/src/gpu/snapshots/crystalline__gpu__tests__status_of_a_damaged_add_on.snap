@@ -52,6 +52,7 @@ Running Crystalline: none
     "reason": null
   },
   "daemon": {
+    "answers": false,
     "models": [],
     "running": false
   },

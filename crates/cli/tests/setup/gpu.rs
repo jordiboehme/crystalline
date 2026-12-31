@@ -2,13 +2,14 @@
 //! has no add-on.
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
-const COMMANDS: [&[&str]; 6] = [
+const COMMANDS: [&[&str]; 7] = [
     &["gpu", "install"],
     &["gpu", "install", "--yes", "--from", "nothing.zip"],
     &["gpu", "remove"],
     &["gpu", "status"],
     &["gpu", "status", "--json"],
     &["gpu", "retry"],
+    &["gpu", "list-cards"],
 ];
 
 #[test]
@@ -21,6 +22,7 @@ fn the_help_lists_the_four_commands() {
     assert!(help(&["--help"]).contains("  gpu "));
     let gpu = help(&["gpu", "--help"]);
     for command in ["install", "remove", "status", "retry"] {
+        assert!(!gpu.contains("list-cards"), "it is for gpu status only");
         assert!(gpu.contains(&format!("  {command} ")), "{gpu}");
         let text = help(&["gpu", command, "--help"]);
         assert!(text.contains("Exit codes: 0 "), "{text}");
