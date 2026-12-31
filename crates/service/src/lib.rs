@@ -91,7 +91,7 @@ pub use client::{
     domain_review, machine_rename_owner, name_report, origin_add, origin_changes, origin_discard,
     origin_resolve, origin_share, origin_status, origin_update, origin_withdraw,
     register_in_document, run_mcp, run_tool, scaffold_virtual_manifest, served_skills,
-    skill_sightings, tags_retag, use_daemon, virtual_routing_bullets,
+    skill_sightings, tags_retag, use_daemon, virtual_routing_bullets, virtual_routing_from_daemon,
 };
 pub use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 pub use crystalline_engine::config_read::load_yaml_without_values;

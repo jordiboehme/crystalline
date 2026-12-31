@@ -2855,8 +2855,8 @@ fn session_start_changes_nothing_when_the_settings_in_the_database_are_out_of_re
 }
 
 /// A harness that reads its skills over MCP loses the skill files at session
-/// start on purpose, also when the decisions are in the database. Its commands and agents stay, and no domain is said to wait
-/// for a decision.
+/// start on purpose, also when the decisions are in the database. Its commands
+/// and agents stay, and no domain is said to wait for a decision.
 #[test]
 fn a_move_to_mcp_with_the_settings_in_the_database_takes_the_skill_files_alone() {
     let mut m = DatabaseSettings::new("dbmcp");
@@ -2872,4 +2872,117 @@ fn a_move_to_mcp_with_the_settings_in_the_database_takes_the_skill_files_alone()
     }
     assert!(m.commands_and_agents_stay(), "{notices}");
     assert!(!notices.contains("no decision yet"), "{notices}");
+}
+
+/// Something at the daemon's socket that gives each ctl command the reply
+/// `answer` has for it, and holds the connection without a word when it has
+/// none.
+fn listen_as_daemon(m: &DatabaseSettings, answer: impl Fn(&str) -> Option<Value> + Send + 'static) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener =
+        std::os::unix::net::UnixListener::bind(m.env.state_dir().join("service.sock")).unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            // The mode line, then the command.
+            let request = lines.nth(1).and_then(Result::ok).unwrap_or_default();
+            let request: Value = serde_json::from_str(&request).unwrap_or_default();
+            if let Some(reply) = answer(request["cmd"].as_str().unwrap_or_default()) {
+                let _ = writeln!(stream, "{reply}");
+            } else {
+                held.push(stream);
+            }
+        }
+    });
+}
+
+/// The artifacts are installed and the daemon that knew every decision is
+/// gone. The hook's file names no database, as when only the service has the
+/// variables of one.
+fn installed_with_a_file_that_names_no_database(tag: &str) -> DatabaseSettings {
+    let mut m = DatabaseSettings::new(tag);
+    m.env.serve();
+    m.ok(&["provision"]);
+    m.env.shutdown();
+    let file = std::fs::read_to_string(&m.hook_config).unwrap();
+    let (file, _) = file.split_once("database:").unwrap();
+    std::fs::write(&m.hook_config, file).unwrap();
+    m
+}
+
+/// A session start beside a daemon that listens but answers `reply`: the
+/// configuration is not known, so nothing changes and nothing is said.
+fn session_start_beside(tag: &str, reply: Option<Value>) {
+    let m = installed_with_a_file_that_names_no_database(tag);
+    listen_as_daemon(&m, move |_| reply.clone());
+    let (_, notices) = m.session_start();
+    assert!(m.all_installed(), "{notices}");
+    assert!(m.commands_and_agents_stay(), "{notices}");
+    assert_eq!(notices, "", "nothing is said");
+}
+
+#[test]
+fn session_start_changes_nothing_beside_a_silent_daemon() {
+    session_start_beside("dbsilent", None);
+}
+
+#[test]
+fn session_start_changes_nothing_beside_a_daemon_that_refuses() {
+    session_start_beside(
+        "dbrefuse",
+        Some(json!({ "v": 1, "ok": false, "error": "this daemon is a standby" })),
+    );
+}
+
+#[test]
+fn session_start_changes_nothing_beside_a_daemon_that_does_not_name_its_settings_place() {
+    let config = crystalline_core::config::GlobalConfig::default();
+    session_start_beside(
+        "dbolder",
+        Some(json!({ "v": 1, "ok": true, "data": { "config": config, "env_domains": [] } })),
+    );
+}
+
+/// With nobody listening and a file that names no database, the file is the
+/// configuration, as ever.
+#[test]
+fn session_start_goes_by_the_file_when_no_daemon_listens() {
+    let m = installed_with_a_file_that_names_no_database("dbnobody");
+    let (_, notices) = m.session_start();
+    assert!(notices.contains("no decision yet"), "{notices}");
+    assert!(m.installed("release-checks") && !m.installed("tide-tables"));
+}
+
+/// A virtual domain's routing lines come from the daemon too, and one that
+/// stalls on that question must not hold the hook until the harness kills it.
+#[test]
+fn session_start_does_not_wait_for_the_routing_of_a_virtual_domain() {
+    let m = installed_with_a_file_that_names_no_database("dbvirtual");
+    let mut config = crystalline_core::config::GlobalConfig::default();
+    config.domains.insert(
+        "notes".to_string(),
+        serde_json::from_value(json!({ "kind": "virtual" })).unwrap(),
+    );
+    listen_as_daemon(&m, move |cmd| {
+        let data = match cmd {
+            "routing_config" => json!({
+                "config": config, "env_domains": [], "in_database": true
+            }),
+            "holder" => json!({
+                "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION")
+            }),
+            "routing_bullets" => return None,
+            _ => return Some(json!({ "v": 1, "ok": false, "error": "not here" })),
+        };
+        Some(json!({ "v": 1, "ok": true, "data": data }))
+    });
+    let start = std::time::Instant::now();
+    let (block, _) = m.session_start();
+    let elapsed = start.elapsed();
+    assert!(block.contains("notes"), "{block}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(8),
+        "a hook stays fast: {elapsed:?}"
+    );
 }

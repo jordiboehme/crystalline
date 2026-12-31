@@ -3497,6 +3497,19 @@ fn split_routing_answer(
     }
 }
 
+/// The virtual domains' routing from a daemon that is already running, for
+/// at most `wait`. Without an answer in time there are no bullets: no store
+/// is opened here and no daemon is displaced or started.
+pub async fn virtual_routing_from_daemon(wait: std::time::Duration) -> VirtualRouting {
+    let asked = ctl_if_running_passive(serde_json::json!({ "v": 1, "cmd": "routing_bullets" }));
+    match tokio::time::timeout(wait, asked).await {
+        Ok(Ok(Some(data))) => serde_json::from_value(data)
+            .map(split_routing_answer)
+            .unwrap_or_default(),
+        _ => VirtualRouting::default(),
+    }
+}
+
 /// Resolve virtual-domain routing bullets for `prompt system`: over the daemon
 /// when one is running (its warm state) and no explicit `--config`/`--db`
 /// override was given, else against a directly opened store, with the

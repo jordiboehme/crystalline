@@ -7278,13 +7278,16 @@ fn run_prompt(
     // The file is not the whole configuration when the settings live in a
     // database, and inside Claude Desktop's app package it can be the
     // package's private copy. The daemon has the real one, so it is asked.
-    // `config_known` stays false when it does not answer: the block is then
+    // `config_known` is false when it does not answer: the block is then
     // built from the file (inside a package it says so), and nothing below
     // that installs or removes files runs. A domain or a decision that is
-    // missing in such a file says nothing about what the person decided.
+    // missing in such a file says nothing about what the person decided. The
+    // file alone decides only when it names no database and nobody listens,
+    // or the daemon says its settings are in the file.
     let packaged = crystalline_service::runs_in::PackageContext::here().is_packaged();
     let in_database = loaded_config.mode == crystalline_service::overlay::ConfigMode::Document;
     let mut config_known = !in_database;
+    let mut daemon_listens = false;
     let mut package_note = None;
     if config_path.is_none() && db.is_none() {
         let answer = if packaged {
@@ -7292,26 +7295,29 @@ fn run_prompt(
         } else {
             on_runtime_value_current_thread(|| daemon_routing_config(false))
         }
-        .ok()
-        .flatten();
+        .flatten()
+        .unwrap_or(DaemonAnswer::Unknown);
+        daemon_listens = !matches!(answer, DaemonAnswer::Nobody);
         match answer {
             // With the settings in the file, the file is newer than what a
             // daemon read from it. The daemon may still keep its settings in
             // a database this process does not know of, because only the
-            // daemon has the variable that names it.
-            Some(daemon) if packaged || in_database || daemon.in_database => {
-                let database = global.database.take();
-                global = daemon.config;
-                global.database = database;
-                env_domain_names = daemon.env_domains;
-                config_known = true;
+            // daemon has the variable that names it. A daemon that does not
+            // say where its settings are leaves that open.
+            DaemonAnswer::Config(daemon) => {
+                config_known = daemon.in_database.is_some();
+                if packaged || in_database || daemon.in_database == Some(true) {
+                    let database = global.database.take();
+                    global = daemon.config;
+                    global.database = database;
+                    env_domain_names = daemon.env_domains;
+                }
             }
-            Some(_) => {}
-            None if packaged => {
+            DaemonAnswer::Nobody if !packaged => {}
+            DaemonAnswer::Nobody | DaemonAnswer::Unknown => {
                 config_known = false;
-                package_note = Some(PACKAGED_PROMPT_NOTE.to_string());
+                package_note = packaged.then(|| PACKAGED_PROMPT_NOTE.to_string());
             }
-            None => {}
         }
     }
     // Domains from connected servers: a local copy a server replaces leaves
@@ -7445,6 +7451,11 @@ fn run_prompt(
         let db_bullets = db.clone();
         let config_bullets = config_path.clone();
         on_runtime_value(move || async move {
+            // A daemon that listens is asked with a limit, as for its
+            // configuration: the hook must not hang on it.
+            if daemon_listens {
+                return crystalline_service::virtual_routing_from_daemon(SESSION_CONFIG_WAIT).await;
+            }
             crystalline_service::virtual_routing_bullets(
                 &global_bullets,
                 db_bullets.as_deref(),
@@ -7646,36 +7657,45 @@ struct DaemonConfig {
     config: crystalline_core::config::GlobalConfig,
     /// The names of the domains an environment variable defines.
     env_domains: Vec<String>,
-    /// Whether the daemon keeps its settings in a database. An older daemon
-    /// does not say, which reads as no.
-    in_database: bool,
+    /// Whether the daemon keeps its settings in a database. `None` from an
+    /// older daemon, which does not say.
+    in_database: Option<bool>,
 }
 
-/// The configuration the daemon works with, for `prompt system`. `None` when
-/// no daemon answered (a standby, which has not read the database, refuses)
-/// or the answer does not read. Inside an app package (`packaged`) the daemon
-/// is started when needed; elsewhere only one that already runs is asked, for
-/// at most [`SESSION_CONFIG_WAIT`]. This process never opens the database.
-async fn daemon_routing_config(packaged: bool) -> Option<DaemonConfig> {
+/// What asking the daemon for its configuration gave.
+enum DaemonAnswer {
+    /// Nobody listens at the daemon's socket.
+    Nobody,
+    /// Somebody listens and gave no usable answer: it refused (a standby has
+    /// not read the database), the wait ran out or the answer does not read.
+    Unknown,
+    /// Its configuration.
+    Config(Box<DaemonConfig>),
+}
+
+/// The configuration the daemon works with, for `prompt system`. Inside an
+/// app package (`packaged`) the daemon is started when needed; elsewhere only
+/// one that already runs is asked, for at most [`SESSION_CONFIG_WAIT`]. This
+/// process never opens the database.
+async fn daemon_routing_config(packaged: bool) -> anyhow::Result<DaemonAnswer> {
     let request = serde_json::json!({ "v": 1, "cmd": "routing_config" });
     let data = if packaged {
-        crystalline_service::ctl_routed_waiting(request, PACKAGED_PROMPT_WAIT)
-            .await
-            .ok()??
+        crystalline_service::ctl_routed_waiting(request, PACKAGED_PROMPT_WAIT).await?
     } else {
         tokio::time::timeout(
             SESSION_CONFIG_WAIT,
             crystalline_service::ctl_if_running_passive(request),
         )
-        .await
-        .ok()?
-        .ok()??
+        .await??
     };
-    Some(DaemonConfig {
-        config: serde_json::from_value(data.get("config")?.clone()).ok()?,
-        env_domains: serde_json::from_value(data.get("env_domains")?.clone()).unwrap_or_default(),
-        in_database: data["in_database"].as_bool().unwrap_or(false),
-    })
+    let Some(data) = data else {
+        return Ok(DaemonAnswer::Nobody);
+    };
+    Ok(DaemonAnswer::Config(Box::new(DaemonConfig {
+        config: serde_json::from_value(data["config"].clone())?,
+        env_domains: serde_json::from_value(data["env_domains"].clone()).unwrap_or_default(),
+        in_database: data["in_database"].as_bool(),
+    })))
 }
 
 /// The text block with each stale source's line after it, then the update
