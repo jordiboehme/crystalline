@@ -801,8 +801,10 @@ mod onnx {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use super::*;
+    use crate::addon_facts::model_file_problem;
     use crate::device::{failed_at_runtime, panic_text};
     use crate::embed::models::{OnnxFile, sha256_file};
+    use crate::embed::{OnnxFileState, check_onnx_file};
     use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
     use crate::onnx::gpu::{AddOn, CardGate, Checked, Gate, TokenModel};
     use crate::onnx::parity::{Row, larger, largest_difference, wrong_vectors};
@@ -882,7 +884,7 @@ mod onnx {
             CardGate::Open(open) => open,
             CardGate::Closed(reason) => return Err(reason),
         };
-        let file = model_file(source.files, onnx)?;
+        let file = model_file(source.files, source.model, onnx)?;
         let open = open.ask_again(addon)?;
         Ok(Candidate {
             report: DeviceReport::webgpu(open.card.name.clone()),
@@ -918,18 +920,23 @@ mod onnx {
     /// there with the pinned content.
     pub(super) fn model_file(
         files: &HubFiles,
+        model: &LocalModel,
         onnx: &OnnxFile,
     ) -> std::result::Result<std::path::PathBuf, CpuReason> {
-        files
-            .snapshot_dir()
-            .ok()
-            .map(|dir| dir.join(onnx.path))
-            .filter(|path| sha256_file(path).as_deref() == Some(onnx.sha256))
+        let dir = files.snapshot_dir().ok();
+        let path = dir.as_ref().map(|dir| dir.join(onnx.path));
+        path.filter(|path| sha256_file(path).as_deref() == Some(onnx.sha256))
             .ok_or_else(|| {
-                CpuReason::Fallback(
-                    "the model file for the add-on is missing, run crystalline gpu install"
-                        .to_string(),
-                )
+                // <models>/<repository>/snapshots/<commit>
+                let state = dir
+                    .as_deref()
+                    .and_then(|dir| dir.ancestors().nth(3))
+                    .and_then(|models_dir| check_onnx_file(models_dir, model))
+                    .map(|found| found.state);
+                state
+                    .and_then(model_file_problem)
+                    .or_else(|| model_file_problem(OnnxFileState::Missing))
+                    .unwrap_or(CpuReason::NoAddon)
             })
     }
 
@@ -1999,9 +2006,30 @@ mod tests {
             let (addon, gate) = (FakeAddOn::default(), Gate::new());
             assert!(matches!(
                 refused(found("onnx test digest", &addon, &gate, &files)),
-                CpuReason::Fallback(why) if why.contains("run crystalline gpu install")
+                CpuReason::Fallback(why)
+                    if why.contains("wrong content, run crystalline gpu install")
             ));
             assert!(addon.sessions.borrow().is_empty());
+        }
+
+        /// Another install would bring no file for it, so the reason names
+        /// none.
+        #[test]
+        fn a_model_older_than_the_file_is_told_from_a_missing_file() {
+            let tmp = tempfile::tempdir().unwrap();
+            let granite = lookup_local_model("granite-embedding-97m-multilingual-r2").unwrap();
+            let older = "1111111111111111111111111111111111111111";
+            super::cache_from_main(tmp.path(), granite, older);
+            super::cache_at_pin(tmp.path(), granite);
+            let pinned = HubFiles::from_snapshot(tmp.path(), &hub_repo(granite), granite.revision);
+            std::fs::write(pinned.weights().unwrap(), "other weights").unwrap();
+            let files = HubFiles::from_snapshot(tmp.path(), &hub_repo(granite), older);
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            assert_eq!(
+                refused(found("onnx test older", &addon, &gate, &files)).to_string(),
+                "fallback: the index uses an older version of the model, and the add-on has no \
+                 file for it"
+            );
         }
 
         /// A file with the wrong content shows whether it was read: then the

@@ -149,10 +149,12 @@ struct Fake {
     model: RefCell<ModelFile>,
     model_download: Result<(), &'static str>,
     daemon: Cell<Runs>,
+    /// What a running daemon says.
+    answer_of_daemon: Value,
     can: BuildUse,
     vc: VcRuntime,
     developer_mode: DeveloperMode,
-    off: Option<String>,
+    off: Option<OffBy>,
     devices: Devices,
     said: RefCell<Vec<String>>,
     /// The steps that change something, in their order.
@@ -168,6 +170,13 @@ fn machine() -> Fake {
         model: RefCell::new(granite(OnnxFileState::Missing)),
         model_download: Ok(()),
         daemon: Cell::new(Runs::No),
+        answer_of_daemon: json!({
+            "embeddings": {
+                "active_model": "granite-embedding-97m-multilingual-r2",
+                "device": "cpu (onnx runtime; no dedicated card: A is integrated)",
+            },
+            "contradictions": { "model": "mdeberta-v3-base-xnli-2mil7", "device": null },
+        }),
         can: FULL,
         vc: vc(VcVersion(14, 44)),
         developer_mode: DeveloperMode::Off,
@@ -307,13 +316,7 @@ impl Machine for Fake {
         match self.daemon.get() {
             Runs::No => Daemon::None,
             Runs::DoesNotAnswer => Daemon::Silent,
-            Runs::Yes | Runs::DoesNotEnd => Daemon::Answers(daemon_models(&json!({
-                "embeddings": {
-                    "active_model": "granite-embedding-97m-multilingual-r2",
-                    "device": "cpu (onnx runtime; no dedicated card: A is integrated)",
-                },
-                "contradictions": { "model": "mdeberta-v3-base-xnli-2mil7", "device": null },
-            }))),
+            Runs::Yes | Runs::DoesNotEnd => Daemon::Answers(daemon_models(&self.answer_of_daemon)),
         }
     }
     async fn facts(&self) -> anyhow::Result<Facts> {
@@ -325,7 +328,7 @@ impl Machine for Fake {
             developer_mode: self.developer_mode,
             telemetry_off: true,
             marker: self.marker(),
-            off: self.off.clone(),
+            off: self.off,
             daemon: self.daemon().await,
             can: self.can,
         })
@@ -595,11 +598,12 @@ async fn install_says_what_keeps_the_add_on_or_the_card_from_being_used() {
                 developer_mode: DeveloperMode::On,
                 ..machine()
             },
-            "uses the add-on on the CPU and not the graphics card: Windows Developer Mode is on.",
+            "uses the add-on on the CPU and not the graphics card: Windows Developer Mode is on, \
+             the graphics card cannot be used with it.",
         ),
         (
             Fake {
-                off: Some("off by embeddings.acceleration".to_string()),
+                off: Some(OffBy::Setting),
                 ..machine()
             },
             "The graphics card is off by embeddings.acceleration",
@@ -757,6 +761,250 @@ async fn status_of_a_good_add_on_on_a_laptop() {
     insta::assert_snapshot!(both(&fake).await);
 }
 
+/// A daemon with the embedding model on the card.
+fn on_the_card() -> Fake {
+    let mut fake = installed();
+    fake.daemon.set(Runs::Yes);
+    let measured = Measured {
+        card: "The dedicated card".to_string(),
+        largest_difference: 0.0000021,
+        took_ms: 1500,
+        proven: true,
+        memory_rise: vec![crystalline_index::addon_facts::MemoryRise {
+            name: "The dedicated card".to_string(),
+            adapter: "120327".to_string(),
+            software: false,
+            local_mb: 812,
+            non_local_mb: 3,
+        }],
+    };
+    let embeddings = &mut fake.answer_of_daemon["embeddings"];
+    embeddings["device"] = json!("webgpu (The dedicated card)");
+    embeddings["card_check"] = json!(measured);
+    fake
+}
+
+#[tokio::test]
+async fn status_shows_what_the_check_on_the_card_measured() {
+    let mut fake = on_the_card();
+    status(&fake, false).await.unwrap();
+    let said = fake.said();
+    let shown = said.split("Running Crystalline:\n").nth(1).unwrap();
+    assert_eq!(
+        shown,
+        "  embedding model granite-embedding-97m-multilingual-r2: webgpu (The dedicated card)\n    \
+         Its results on the card differ from the expected ones by 0.0000021 at most. The card's \
+         memory use changed by +815 MB when the first model was loaded on it.\n  \
+         contradiction model mdeberta-v3-base-xnli-2mil7: not loaded"
+    );
+    fake.said.borrow_mut().clear();
+    status(&fake, true).await.unwrap();
+    let value: Value = serde_json::from_str(&fake.said()).unwrap();
+    let models = &value["daemon"]["models"];
+    assert_eq!(models[0]["card_check"]["memory_rise"][0]["local_mb"], 812);
+    assert_eq!(models[1]["card_check"], Value::Null);
+
+    // Kept by a tester although nothing proved the card.
+    let check = &mut fake.answer_of_daemon["embeddings"]["card_check"];
+    check["proven"] = json!(false);
+    check["memory_rise"] = json!([]);
+    fake.said.borrow_mut().clear();
+    status(&fake, false).await.unwrap();
+    assert!(
+        fake.said().contains(
+            "How the card's memory use changed is not known, which does not prove that it is \
+             this card."
+        ),
+        "{}",
+        fake.said()
+    );
+}
+
+#[test]
+fn a_small_number_is_written_out() {
+    for (number, text) in [
+        (0.0, "0"),
+        (0.0000021, "0.0000021"),
+        (0.001, "0.0010"),
+        (0.25, "0.25"),
+        (3.0, "3.0"),
+        (f32::NAN, "NaN"),
+    ] {
+        assert_eq!(plain_number(number), text);
+    }
+}
+
+/// A machine where a load ends with this reason, and whether the reason is
+/// known before the cards are.
+fn machines_with_a_reason() -> Vec<(Fake, CpuReason)> {
+    let fallback = |why: &str| CpuReason::Fallback(why.to_string());
+    let mut all = Vec::new();
+    for by in [OffBy::Environment, OffBy::Setting] {
+        let fake = Fake {
+            off: Some(by),
+            ..installed()
+        };
+        all.push((fake, CpuReason::Off(by)));
+    }
+    let fake = installed();
+    let ours = addon::addon_dir(fake.state.path());
+    std::fs::rename(&ours, ours.with_file_name("ort1.0.0-webgpu0.1.0")).unwrap();
+    all.push((
+        fake,
+        fallback("gpu add-on is for another version, run crystalline gpu install"),
+    ));
+    let fake = installed();
+    std::fs::write(fake.dll(), "damaged").unwrap();
+    all.push((
+        fake,
+        fallback("gpu add-on is damaged: onnxruntime.dll, run crystalline gpu install"),
+    ));
+    for found in [
+        VcFile::Missing,
+        VcFile::Unreadable,
+        VcFile::Version(VcVersion(14, 20)),
+    ] {
+        let mut runtime = vc(VcVersion(14, 44));
+        runtime.files[1].1 = found;
+        let why = fallback(&runtime.problem().unwrap());
+        let fake = Fake {
+            vc: runtime,
+            ..installed()
+        };
+        all.push((fake, why));
+    }
+    let fake = installed();
+    bad_run(fake.state.path());
+    bad_run(fake.state.path());
+    all.push((fake, CpuReason::BadEnds));
+    for (developer_mode, why) in [
+        (DeveloperMode::On, DeveloperModeWhy::On),
+        (DeveloperMode::Unknown, DeveloperModeWhy::Unknown),
+    ] {
+        let fake = Fake {
+            developer_mode,
+            ..installed()
+        };
+        all.push((fake, CpuReason::DeveloperMode(why)));
+    }
+    for state in [
+        OnnxFileState::Missing,
+        OnnxFileState::WrongContent,
+        OnnxFileState::OlderModel,
+    ] {
+        let fake = installed();
+        fake.model.replace(granite(state));
+        all.push((fake, addon_facts::model_file_problem(state).unwrap()));
+    }
+    all
+}
+
+/// `crystalline status` prints the device of the loaded model, which is the
+/// reason itself. The other two commands work it out from the machine and
+/// must come to the same words.
+#[tokio::test]
+async fn status_gpu_status_and_doctor_say_the_same_about_every_reason() {
+    let mut golden = Vec::new();
+    for (fake, reason) in machines_with_a_reason() {
+        let facts = fake.facts().await.unwrap();
+        let Devices::Listed(cards) = &fake.devices else {
+            unreachable!()
+        };
+        assert_eq!(choice(&facts, cards), Err(reason.words()));
+
+        let (device, said) = doctor::judge(&facts).unwrap();
+        let onnx = matches!(reason, CpuReason::BadEnds | CpuReason::DeveloperMode(_));
+        let start = if onnx { "cpu (onnx runtime; " } else { "cpu (" };
+        assert_eq!(device, format!("{start}{reason})"));
+        let warnings = match reason {
+            // Somebody chose it.
+            CpuReason::Off(_) => Vec::new(),
+            _ => vec![reason.explained()],
+        };
+        assert_eq!(said.warnings, warnings, "{reason}");
+        assert_eq!(said.hint, None);
+        golden.push(format!("device: {device}"));
+        golden.extend(said.lines());
+    }
+    insta::assert_snapshot!(golden.join("\n"));
+}
+
+#[tokio::test]
+async fn only_the_cards_can_say_that_there_is_no_dedicated_one() {
+    let fake = installed();
+    let facts = fake.facts().await.unwrap();
+    let why = choice(&facts, &laptop()[..1]).unwrap_err();
+    assert!(why.starts_with("no dedicated card: "), "{why}");
+    // So doctor leaves it open.
+    let (device, said) = doctor::judge(&facts).unwrap();
+    assert!(device.starts_with("webgpu or cpu ("), "{device}");
+    assert_eq!(said, doctor::GpuDoctor::default());
+}
+
+#[tokio::test]
+async fn doctor_names_everything_that_is_wrong_and_loads_nothing() {
+    let mut fake = installed();
+    std::fs::write(fake.dll(), "damaged").unwrap();
+    bad_run(fake.state.path());
+    bad_run(fake.state.path());
+    fake.developer_mode = DeveloperMode::On;
+    fake.vc.files.clear();
+    let facts = fake.facts().await.unwrap();
+    let (device, said) = doctor::judge(&facts).unwrap();
+    assert!(device.contains("damaged"), "{device}");
+    assert_eq!(said.warnings.len(), 4, "{:?}", said.warnings);
+    assert!(fake.done.borrow().is_empty(), "nothing is loaded");
+}
+
+#[tokio::test]
+async fn doctor_hints_at_the_add_on_only_where_it_helps() {
+    for can in builds() {
+        let fake = Fake { can, ..machine() };
+        let found = doctor::judge(&fake.facts().await.unwrap());
+        if !can.card && !can.onnx_cpu {
+            assert_eq!(found, None);
+            continue;
+        }
+        let (device, said) = found.unwrap();
+        assert_eq!(device, "cpu");
+        assert_eq!(said.warnings, Vec::<String>::new());
+        let hint = said.hint.unwrap();
+        assert!(hint.contains("run crystalline gpu install"), "{hint}");
+        // Only a dedicated card is promised without the way over the CPU.
+        assert!(
+            hint.contains("dedicated graphics card") || !can.card,
+            "{hint}"
+        );
+        assert_eq!(hint.contains("on the CPU"), can.onnx_cpu, "{hint}");
+    }
+    let hint = |fake: Fake| async move {
+        let found = doctor::judge(&fake.facts().await.unwrap());
+        found.and_then(|(_, said)| said.hint)
+    };
+    let fake = Fake {
+        developer_mode: DeveloperMode::On,
+        ..machine()
+    };
+    let said = hint(fake).await.unwrap();
+    assert!(said.contains("turn Developer Mode off"), "{said}");
+
+    let off = Fake {
+        off: Some(OffBy::Setting),
+        ..machine()
+    };
+    assert_eq!(hint(off).await, None);
+    for model in [
+        ModelFile::Remote,
+        ModelFile::None {
+            model: "x".to_string(),
+        },
+    ] {
+        let fake = machine();
+        fake.model.replace(model);
+        assert_eq!(hint(fake).await, None);
+    }
+}
+
 #[tokio::test]
 async fn status_with_developer_mode_on() {
     let fake = Fake {
@@ -907,10 +1155,9 @@ async fn every_text_follows_what_the_build_does_with_the_add_on() {
         };
         status(&fake, false).await.unwrap();
         let said = fake.said();
-        assert_eq!(
-            said.contains("The add-on still runs the model on the CPU."),
-            can.onnx_cpu,
-            "{can:?}: {said}"
+        assert!(
+            said.contains("the models run on the CPU until then"),
+            "{said}"
         );
 
         let fake = Fake { can, ..installed() };
@@ -944,7 +1191,8 @@ async fn a_closed_card_without_the_cpu_path_leaves_the_add_on_unused() {
     install(&fake, None, true).await.unwrap();
     assert!(
         fake.said().ends_with(
-            "The next start of Crystalline does not use the add-on: Windows Developer Mode is on."
+            "The next start of Crystalline does not use the add-on: Windows Developer Mode is on, \
+             the graphics card cannot be used with it."
         ),
         "{}",
         fake.said()
@@ -961,7 +1209,7 @@ async fn the_choice_knows_the_model() {
             },
             "has no file for the add-on",
         ),
-        (granite(OnnxFileState::Missing), "its file is missing"),
+        (granite(OnnxFileState::Missing), "add-on is missing"),
         (granite(OnnxFileState::WrongContent), "the wrong content"),
         (granite(OnnxFileState::OlderModel), "an older version"),
     ] {
@@ -1095,8 +1343,7 @@ async fn the_help_names_every_field_of_the_json() {
             _ => {}
         }
     }
-    let fake = installed();
-    fake.daemon.set(Runs::Yes);
+    let fake = on_the_card();
     status(&fake, true).await.unwrap();
     let mut found = Vec::new();
     names(&serde_json::from_str(&fake.said()).unwrap(), &mut found);

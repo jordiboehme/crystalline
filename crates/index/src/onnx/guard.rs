@@ -243,7 +243,11 @@ fn held_add_on(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
         (held, state) = look();
     }
     let in_use = |file: &str| refuse(format!("gpu add-on is in use by another program: {file}"));
-    let damaged = |file: &str| refuse(format!("gpu add-on is damaged: {file}"));
+    let damaged = |file: &str| {
+        refuse(format!(
+            "gpu add-on is damaged: {file}, run crystalline gpu install"
+        ))
+    };
     match (state, held) {
         (AddonState::Absent, _) => Err(CpuReason::NoAddon),
         (AddonState::OtherVersion { .. }, _) => {
@@ -601,7 +605,7 @@ mod tests {
         reads.addon = Box::new(|| damaged("dxcompiler.dll", FileProblem::WrongDigest));
         assert_eq!(
             folder(&reads),
-            fallback("gpu add-on is damaged: dxcompiler.dll")
+            fallback("gpu add-on is damaged: dxcompiler.dll, run crystalline gpu install")
         );
         // A wrong content does not get better, so nothing waits for it.
         assert_eq!(*asked.borrow(), ["hold"]);
@@ -658,7 +662,7 @@ mod tests {
         reads.addon = Box::new(|| damaged("onnxruntime.dll", FileProblem::WrongSize));
         assert_eq!(
             folder(&reads),
-            fallback("gpu add-on is damaged: onnxruntime.dll")
+            fallback("gpu add-on is damaged: onnxruntime.dll, run crystalline gpu install")
         );
         reads.hold = Box::new(|_| {
             Err(NotHeld {
@@ -669,7 +673,7 @@ mod tests {
         reads.addon = Box::new(|| AddonState::Ready { dir: "dir".into() });
         assert_eq!(
             folder(&reads),
-            fallback("gpu add-on is damaged: dxcompiler.dll")
+            fallback("gpu add-on is damaged: dxcompiler.dll, run crystalline gpu install")
         );
     }
 

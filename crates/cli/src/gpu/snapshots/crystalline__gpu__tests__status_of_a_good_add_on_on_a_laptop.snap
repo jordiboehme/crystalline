@@ -83,11 +83,13 @@ Running Crystalline:
     "answers": true,
     "models": [
       {
+        "card_check": null,
         "device": "cpu (onnx runtime; no dedicated card: A is integrated)",
         "kind": "embedding",
         "model": "granite-embedding-97m-multilingual-r2"
       },
       {
+        "card_check": null,
         "device": null,
         "kind": "contradiction",
         "model": "mdeberta-v3-base-xnli-2mil7"

@@ -1982,6 +1982,10 @@ pub struct DoctorReport {
     /// provider and on a build without the local model stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_device: Option<String>,
+    /// The GPU add-on for the embedding model, on Windows x64: what keeps an
+    /// installed one from being used, or that there is one. Never a problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_addon: Option<crate::gpu::doctor::GpuDoctor>,
     /// Onboarding trace for the Claude Code and Codex integrations
     /// `crystalline install` wires up. `None` when neither harness leaves
     /// any trace on disk at all: no settings/hooks file and no managed
@@ -2792,6 +2796,17 @@ pub async fn run(
         .flatten()
         .map(|d| d.to_string());
 
+    // On Windows the add-on decides too, for the embedding model alone.
+    let addon = if embedding_local {
+        // A report without this part is better than none.
+        crate::gpu::doctor::look(config_override)
+            .await
+            .unwrap_or_default()
+    } else {
+        None
+    };
+    let (addon_device, gpu_addon) = addon.unzip();
+
     // Only when a daemon already answered this run's file stamps: reusing
     // that daemon's own numbers is one extra round trip on the route that
     // already has one, never a second blind probe on the direct or absent
@@ -2832,7 +2847,7 @@ pub async fn run(
     // warm-up or runtime failure on the GPU.
     let embedding_device = live_device(
         daemon_status.as_ref().map(|d| &d["embeddings"]),
-        probed_device.clone(),
+        addon_device.or_else(|| probed_device.clone()),
     )
     .filter(|_| embedding_local);
     let contradictions = Some(contradiction_summary(
@@ -2927,6 +2942,7 @@ pub async fn run(
         contradictions,
         model_locks,
         embedding_device,
+        gpu_addon: gpu_addon.filter(|said| said.lines().next().is_some()),
         harnesses,
         skills,
         claude_desktop,
@@ -7260,6 +7276,9 @@ pub fn render_human(report: &DoctorReport) -> String {
     if let Some(device) = &report.embedding_device {
         let _ = writeln!(out, "  device: {device}");
     }
+    for line in report.gpu_addon.iter().flat_map(|said| said.lines()) {
+        let _ = writeln!(out, "  {line}");
+    }
 
     if let Some(c) = &report.contradictions {
         match c["model"].as_str() {
@@ -9039,6 +9058,28 @@ mod tests {
         }
         let remote = render_human(&DoctorReport::default());
         assert!(!remote.contains("device:"), "{remote}");
+    }
+
+    /// What doctor says about the add-on stands under the device and counts
+    /// as no problem, so the exit code stays.
+    #[test]
+    fn the_add_ons_lines_stand_under_the_device_and_are_no_problem() {
+        let report = DoctorReport {
+            embedding_device: Some("cpu".to_string()),
+            gpu_addon: Some(crate::gpu::doctor::GpuDoctor {
+                warnings: vec!["one".to_string()],
+                hint: Some("two".to_string()),
+            }),
+            ..DoctorReport::default()
+        };
+        let out = render_human(&report);
+        assert!(
+            out.contains("\n  device: cpu\n  [warning] one\n  [hint] two\n"),
+            "{out}"
+        );
+        assert_eq!(report.remaining_problems(), 0);
+        let without = serde_json::to_value(DoctorReport::default()).unwrap();
+        assert!(without.get("gpu_addon").is_none(), "{without}");
     }
 
     /// The update section names the install method and whether this is an

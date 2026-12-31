@@ -13,14 +13,14 @@ Visual C++ runtime: ok (14.44.35211.0)
   MSVCP140_ATOMIC_WAIT.dll: 14.44
   VCRUNTIME140.dll: 14.44
   VCRUNTIME140_1.dll: 14.44
-Windows Developer Mode: on. The graphics card is not used with it, because the plug-in would end Crystalline. The add-on still runs the model on the CPU.
+Windows Developer Mode: on. The plug-in for the card would end Crystalline with it, so turn Developer Mode off in Windows settings to use the graphics card; the models run on the CPU until then
 Telemetry of ONNX Runtime: off for this process
 Earlier runs on the graphics card: none ended badly
 Graphics cards:
   The dedicated card (0x10de): dedicated, 7956 MB of video memory, place 1 for high performance, adapter 120327
   The integrated card (0x8086): integrated, 128 MB of video memory, place 2 for high performance, adapter 114516
   The integrated card (0x8086): not said whether dedicated, 128 MB of video memory, place 4 for high performance, adapter 252475
-Card for the embedding model: none, Windows Developer Mode is on
+Card for the embedding model: none, Windows Developer Mode is on, the graphics card cannot be used with it
 Running Crystalline: none
 
 {
@@ -75,7 +75,7 @@ Running Crystalline: none
   "choice": {
     "card": null,
     "needed_memory_mb": 2048,
-    "reason": "Windows Developer Mode is on"
+    "reason": "Windows Developer Mode is on, the graphics card cannot be used with it"
   },
   "daemon": {
     "answers": false,

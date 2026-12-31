@@ -1369,6 +1369,7 @@ impl Engine {
                 ),
             );
         }
+        let device = self.provider().and_then(|p| p.device());
         let mut result = json!({
             "fts_mode": info.fts_mode,
             "schema_version": info.schema_version,
@@ -1384,7 +1385,7 @@ impl Engine {
                 // The device the loaded local model runs on, with the reason
                 // when it is the CPU on a Mac that has a GPU; absent for a
                 // remote provider or none at all.
-                "device": self.provider().and_then(|p| p.device()).map(|d| d.to_string()),
+                "device": device.as_ref().map(ToString::to_string),
                 "embedded_chunks": active_embedded,
                 "total_chunks": coverage.total_chunks,
                 "hybrid_available": coverage.has_active_embeddings(&self.model_id),
@@ -1394,6 +1395,13 @@ impl Engine {
             "contradictions": contradictions,
             "activity": activity,
         });
+        // Only while the model is on a graphics card.
+        if let Some(measured) = device
+            .as_ref()
+            .and_then(crystalline_index::addon_facts::embedding_measured)
+        {
+            result["embeddings"]["card_check"] = json!(measured);
+        }
         // Only where shares exist at all, so a local install reports what it did.
         if self.github_enabled() {
             let share_identity = self.share_identity_effective();

@@ -1722,8 +1722,16 @@ enum GpuCommand {
     /// choice: needed_memory_mb, card, reason (why there is no card).
     ///
     /// daemon: running, answers (false when it runs and does not say its
-    /// status within a few seconds), models (kind, model, device; device is null while
-    /// the model is not loaded).
+    /// status within a few seconds), models (kind, model, device, card_check;
+    /// device is null while the model is not loaded).
+    ///
+    /// card_check: what the check of the model on the graphics card measured,
+    /// or null when it is not there. card, largest_difference (between the
+    /// results and the expected ones), took_ms, proven (whether the memory
+    /// use showed that it was this card), memory_rise (of every card: name,
+    /// adapter, software, local_mb in its own memory, non_local_mb in the
+    /// memory of the computer), measured when the first of the models that
+    /// are on the card now was loaded.
     ///
     /// Exit codes: 0 shown, whatever it says; 1 failed; 2 there is no add-on
     /// for this system.

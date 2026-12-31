@@ -24,8 +24,9 @@ use crystalline_core::addon::{
 use crystalline_core::config::{self, EmbeddingsConfig};
 use crystalline_core::update::display_path;
 use crystalline_index::addon_facts::{
-    self, ADDON_EXISTS_HERE, BuildUse, EMBEDDING_CARD_MEMORY_MB, VcRuntime,
+    self, ADDON_EXISTS_HERE, BuildUse, EMBEDDING_CARD_MEMORY_MB, Known, Measured, VcRuntime,
 };
+use crystalline_index::device::{CpuReason, DeveloperModeWhy, OffBy};
 use crystalline_index::onnx::card::{Card, CardChoice, ListedDevice, choose_card};
 use crystalline_index::onnx::guard::{
     DeveloperMode, VC_RUNTIME_INSTALLER, VC_RUNTIME_MINIMUM, VcFile,
@@ -36,6 +37,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ExitWith;
+
+pub(crate) mod doctor;
 
 /// The exit code on a system without an add-on.
 const EXIT_NOT_HERE: u8 = 2;
@@ -137,19 +140,20 @@ enum Stop {
 }
 
 /// What a running daemon says about one model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct DaemonModel {
     /// `embedding` or `contradiction`.
     kind: &'static str,
     model: String,
     /// Where it runs, in the words of `crystalline status`; `None` while it is
-    /// not loaded. What a card proved about itself (the difference of its
-    /// vectors, its memory) belongs here once the daemon's status carries it.
+    /// not loaded.
     device: Option<String>,
+    /// What its check on the graphics card measured, while it is there.
+    measured: Option<Measured>,
 }
 
 /// The running daemon, as far as it answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Daemon {
     /// None runs.
     None,
@@ -178,8 +182,8 @@ struct Facts {
     developer_mode: DeveloperMode,
     telemetry_off: bool,
     marker: Option<Marker>,
-    /// Who switched the graphics card off, in the words of the device line.
-    off: Option<String>,
+    /// Who switched the graphics card off.
+    off: Option<OffBy>,
     daemon: Daemon,
     /// What this build does with the add-on.
     can: BuildUse,
@@ -451,7 +455,7 @@ fn render_checks(facts: &Facts) -> String {
         format!("  Visual C++ runtime: {}", vc_line(&facts.vc)),
         format!(
             "  Windows Developer Mode: {}",
-            developer_mode_line(facts.developer_mode, facts.can)
+            developer_mode_line(facts.developer_mode)
         ),
     ];
     lines.push(format!("  Model file: {}", model_line(&facts.model)));
@@ -467,7 +471,8 @@ fn next_start(facts: &Facts) -> String {
     if !card && !onnx_cpu {
         return NOT_USED_YET.to_string();
     }
-    if let Some(off) = &facts.off {
+    if let Some(off) = facts.off {
+        let off = CpuReason::Off(off);
         return format!("The graphics card is {off}, so the next start does not use the add-on.");
     }
     if facts.vc.problem().is_some() {
@@ -586,54 +591,46 @@ fn earlier_runs(mut marker: Option<Marker>, daemon: &Daemon) -> (u32, GpuAllowed
     (marker.bad_ends, allowed)
 }
 
+/// Every reason against the graphics card that is known without a DLL.
+fn problems(facts: &Facts) -> Vec<CpuReason> {
+    addon_facts::problems(&Known {
+        off: facts.off,
+        folder: &facts.folder,
+        addon: &facts.addon.state,
+        vc: &facts.vc,
+        telemetry_off: facts.telemetry_off,
+        bad_ends: earlier_runs(facts.marker.clone(), &facts.daemon).1 == GpuAllowed::No,
+        developer_mode: facts.developer_mode,
+    })
+}
+
 /// Why no graphics card is used, whatever cards there are; `None` when the
 /// cards decide.
 fn card_closed(facts: &Facts) -> Option<String> {
-    let why = if !facts.can.card {
-        NO_CARD_YET
-    } else if let Some(off) = &facts.off {
-        off
-    } else {
-        match facts.developer_mode {
-            DeveloperMode::On => "Windows Developer Mode is on",
-            DeveloperMode::Unknown => "could not read whether Windows Developer Mode is on",
-            DeveloperMode::Off
-                if earlier_runs(facts.marker.clone(), &facts.daemon).1 == GpuAllowed::No =>
-            {
-                "two runs on it ended badly, to try it again run crystalline gpu retry"
-            }
-            DeveloperMode::Off => return None,
-        }
-    };
-    Some(why.to_string())
+    if !facts.can.card {
+        return Some(NO_CARD_YET.to_string());
+    }
+    problems(facts).first().map(CpuReason::words)
 }
 
-/// Which card the rule takes for the embedding model, or why none.
+/// Which card the rule takes for the embedding model, or why none. The order
+/// is that of a load, which looks at the model's file last.
 fn choice(facts: &Facts, listed: &[ListedDevice]) -> Result<Card, String> {
-    match &facts.model {
+    let file = match &facts.model {
         ModelFile::Remote => return Err("the embeddings come from a service".to_string()),
         ModelFile::None { .. } => return Err("this model has no file for the add-on".to_string()),
-        ModelFile::File { check, .. } => match check.state {
-            OnnxFileState::Good => {}
-            OnnxFileState::Missing => {
-                return Err("its file is missing, run crystalline gpu install".to_string());
-            }
-            OnnxFileState::WrongContent => {
-                return Err(
-                    "its file has the wrong content, run crystalline gpu install".to_string(),
-                );
-            }
-            OnnxFileState::OlderModel => {
-                return Err("the index uses an older version of the model".to_string());
-            }
-        },
-    }
+        ModelFile::File { check, .. } => check.state,
+    };
     if let Some(why) = card_closed(facts) {
         return Err(why);
     }
-    match choose_card(listed, EMBEDDING_CARD_MEMORY_MB) {
-        CardChoice::Card(card) => Ok(card),
-        CardChoice::None(why) => Err(why.to_string()),
+    let card = match choose_card(listed, EMBEDDING_CARD_MEMORY_MB) {
+        CardChoice::Card(card) => card,
+        CardChoice::None(why) => return Err(CpuReason::NoCard(why.to_string()).words()),
+    };
+    match addon_facts::model_file_problem(file) {
+        Some(why) => Err(why.words()),
+        None => Ok(card),
     }
 }
 
@@ -645,21 +642,17 @@ fn vc_line(vc: &VcRuntime) -> String {
     }
 }
 
-fn developer_mode_line(mode: DeveloperMode, can: BuildUse) -> String {
-    let start = match mode {
+fn developer_mode_line(mode: DeveloperMode) -> String {
+    let (start, why) = match mode {
         DeveloperMode::Off => return "off".to_string(),
-        DeveloperMode::On => {
-            "on. The graphics card is not used with it, because the plug-in would end Crystalline."
-        }
-        DeveloperMode::Unknown => {
-            "could not be read. That counts as on, and the graphics card is not used."
-        }
+        DeveloperMode::On => (
+            "on. The plug-in for the card would end Crystalline with it, so",
+            DeveloperModeWhy::On,
+        ),
+        DeveloperMode::Unknown => ("could not be read,", DeveloperModeWhy::Unknown),
     };
-    if can.onnx_cpu {
-        format!("{start} The add-on still runs the model on the CPU.")
-    } else {
-        format!("{start} The model runs on the CPU.")
-    }
+    let advice = CpuReason::DeveloperMode(why).advice().unwrap_or_default();
+    format!("{start} {advice}")
 }
 
 fn model_line(model: &ModelFile) -> String {
@@ -749,7 +742,7 @@ fn render_facts(facts: &Facts) -> String {
     }
     lines.push(format!(
         "Windows Developer Mode: {}",
-        developer_mode_line(facts.developer_mode, facts.can)
+        developer_mode_line(facts.developer_mode)
     ));
     lines.push(format!(
         "Telemetry of ONNX Runtime: {}",
@@ -803,17 +796,46 @@ fn render_devices(facts: &Facts, devices: &Devices) -> String {
         }
         Daemon::Answers(models) => {
             lines.push("Running Crystalline:".to_string());
-            lines.extend(models.iter().map(|model| {
-                format!(
+            for model in models {
+                lines.push(format!(
                     "  {} model {}: {}",
                     model.kind,
                     model.model,
                     model.device.as_deref().unwrap_or("not loaded")
-                )
-            }));
+                ));
+                lines.extend(model.measured.as_ref().map(measured_line));
+            }
         }
     }
     lines.join("\n")
+}
+
+/// What the check of a model on the card measured, in one line.
+fn measured_line(measured: &Measured) -> String {
+    let memory = match measured.rise_mb() {
+        Some(mb) => format!(
+            "The card's memory use changed by {mb:+} MB when the first model was loaded on it"
+        ),
+        None => "How the card's memory use changed is not known".to_string(),
+    };
+    let proven = if measured.proven {
+        ""
+    } else {
+        ", which does not prove that it is this card"
+    };
+    format!(
+        "    Its results on the card differ from the expected ones by {} at most. {memory}{proven}.",
+        plain_number(measured.largest_difference)
+    )
+}
+
+/// A small number without an exponent, with two digits that count.
+fn plain_number(number: f32) -> String {
+    if number == 0.0 || !number.is_finite() {
+        return number.to_string();
+    }
+    let zeros = (-number.abs().log10().floor()).max(0.0) as usize;
+    format!("{number:.*}", zeros + 1)
 }
 
 fn card_line(card: &ListedDevice) -> String {
@@ -937,7 +959,7 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
             DeveloperMode::Unknown => "unreadable",
         },
         "telemetry_off": facts.telemetry_off,
-        "switched_off": facts.off,
+        "switched_off": facts.off.map(|by| CpuReason::Off(by).to_string()),
         "earlier_runs": {
             "bad_ends": bad_ends,
             "open": facts.marker.as_ref().is_some_and(|marker| marker.open),
@@ -957,6 +979,7 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
                 "kind": model.kind,
                 "model": model.model,
                 "device": model.device,
+                "card_check": model.measured,
             })).collect::<Vec<_>>(),
         },
     })
@@ -985,6 +1008,8 @@ fn daemon_models(status: &Value) -> Vec<DaemonModel> {
             kind,
             model: part[key].as_str()?.to_string(),
             device: part["device"].as_str().map(str::to_string),
+            // An older daemon has none, a newer one may say it another way.
+            measured: Measured::deserialize(&part["card_check"]).ok(),
         })
     })
     .collect()
@@ -1217,8 +1242,7 @@ impl Machine for Here {
             developer_mode: addon_facts::developer_mode(),
             telemetry_off: addon_facts::telemetry_is_off(),
             marker: self.marker(),
-            off: crystalline_index::device::acceleration_off()
-                .map(|by| crystalline_index::CpuReason::Off(by).to_string()),
+            off: crystalline_index::device::acceleration_off(),
             daemon: self.daemon().await,
             can: self.build_use(),
         })
@@ -1335,11 +1359,7 @@ fn crashed(code: Option<i32>) -> bool {
 fn list_here() -> Devices {
     match addon_facts::list_devices() {
         Ok(listed) => Devices::Listed(listed),
-        Err(crystalline_index::CpuReason::NoAddon) => {
-            Devices::Unknown("the add-on is not installed".to_string())
-        }
-        Err(crystalline_index::CpuReason::Fallback(why)) => Devices::Unknown(why),
-        Err(why) => Devices::Unknown(why.to_string()),
+        Err(why) => Devices::Unknown(why.words()),
     }
 }
 

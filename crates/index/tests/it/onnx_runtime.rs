@@ -380,7 +380,7 @@ fn a_damaged_add_on_loads_nothing() {
             });
             assert_eq!(
                 refused(load_with(&Reads::system(copy.path()))),
-                format!("gpu add-on is damaged: {file}")
+                format!("gpu add-on is damaged: {file}, run crystalline gpu install")
             );
             nothing_is_loaded();
         }

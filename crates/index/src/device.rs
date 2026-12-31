@@ -39,7 +39,8 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The environment variable that forces the CPU when set to `off`.
+/// The environment variable that forces the CPU when set to `off`: on an
+/// Apple Silicon Mac, and on Windows x64 with the GPU add-on.
 pub const ACCELERATION_ENV: &str = "CRYSTALLINE_ACCELERATION";
 
 /// The setting that forces the CPU when it is `off`.
@@ -152,6 +153,41 @@ impl fmt::Display for CpuReason {
             ),
             CpuReason::Fallback(why) => write!(f, "fallback: {why}"),
             CpuReason::NotProven(phrase) | CpuReason::Runtime(phrase) => f.write_str(phrase),
+        }
+    }
+}
+
+impl CpuReason {
+    /// The reason for a line that needs no `fallback: ` before it.
+    pub fn words(&self) -> String {
+        match self {
+            CpuReason::NoAddon => "the add-on is not installed".to_string(),
+            CpuReason::Fallback(why) => why.clone(),
+            reason => reason.to_string(),
+        }
+    }
+
+    /// What to do, or what follows, where [`words`](Self::words) do not say
+    /// it already.
+    pub fn advice(&self) -> Option<&'static str> {
+        match self {
+            CpuReason::DeveloperMode(DeveloperModeWhy::On) => Some(
+                "turn Developer Mode off in Windows settings to use the graphics card; the \
+                 models run on the CPU until then",
+            ),
+            CpuReason::DeveloperMode(DeveloperModeWhy::Unknown) => {
+                Some("that counts as on, so the graphics card is not used")
+            }
+            _ => None,
+        }
+    }
+
+    /// The words with the advice.
+    pub fn explained(&self) -> String {
+        let words = self.words();
+        match self.advice() {
+            Some(advice) => format!("{words}: {advice}"),
+            None => words,
         }
     }
 }

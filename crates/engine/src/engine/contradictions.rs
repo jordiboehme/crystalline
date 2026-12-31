@@ -312,9 +312,11 @@ impl Engine {
                 .as_ref()
                 .filter(|h| h.repo == m.repo)
                 .and_then(|h| h.scorer.device())
-                .map(|d| d.to_string())
         });
-        Ok(json!({
+        let measured = device
+            .as_ref()
+            .and_then(crystalline_index::addon_facts::contradiction_measured);
+        let mut report = json!({
             "profile": profile,
             "model": model.map(|m| m.id),
             "pending_pairs": pending_pairs,
@@ -325,13 +327,18 @@ impl Engine {
             "load_retry": load_retry,
             "read_only": self.read_only,
             "embedding_pending": embedding_pending,
-            "device": device,
+            "device": device.map(|d| d.to_string()),
             "embedding_model": self.model_id,
             "line_floor": line_floor,
             "line_floor_missing": model.is_some() && line_floor.is_none(),
             "lines_embedded": lines_embedded,
             "lines_eligible": lines_eligible,
-        }))
+        });
+        // Only while the model is on a graphics card.
+        if let Some(measured) = measured {
+            report["card_check"] = json!(measured);
+        }
+        Ok(report)
     }
 
     /// The line-similarity floor of the embedding model this engine stores
