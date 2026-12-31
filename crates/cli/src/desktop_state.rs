@@ -170,6 +170,9 @@ pub struct MergeReport {
     pub private_kept: Vec<String>,
     /// Where the private folder went.
     pub renamed_to: Option<PathBuf>,
+    /// The private folders that were not renamed because a conflict or an
+    /// engram that could not be moved remains.
+    pub kept_for_problems: Vec<PathBuf>,
 }
 
 impl MergeReport {
@@ -487,7 +490,9 @@ fn copy_private_state(folder: &Path, scratch: &Path) -> anyhow::Result<(PathBuf,
 /// the private virtual domains, never overwrites what the real side has and
 /// renames the private folder when no conflict is left. The private folder
 /// is only read. On an error, `report` still holds what was done before it,
-/// so a doctor run never hides a registration it already saved.
+/// so a doctor run never hides a registration it already saved. A rename that
+/// fails is the last such error: everything else is done by then, so a second
+/// run only has the rename left.
 pub async fn merge_into(
     state: &DesktopState,
     real_config: Option<&Path>,
@@ -716,14 +721,20 @@ pub async fn merge_into(
             report.private_kept.push(kept.to_string());
         }
     }
-    let now_at = if report.conflicts.len() + report.not_moved.len() == problems_before {
+    let mut now_at = format!("stay in {}", shown(&state.folder));
+    let mut rename_error = None;
+    if report.conflicts.len() + report.not_moved.len() == problems_before {
         let target = merged_name(&state.folder, today);
-        std::fs::rename(&state.folder, &target)?;
-        report.renamed_to = Some(target.clone());
-        format!("are now in {}", shown(&target))
+        match std::fs::rename(&state.folder, &target) {
+            Ok(()) => {
+                now_at = format!("are now in {}", shown(&target));
+                report.renamed_to = Some(target);
+            }
+            Err(e) => rename_error = Some(e),
+        }
     } else {
-        format!("stay in {}", shown(&state.folder))
-    };
+        report.kept_for_problems.push(state.folder.clone());
+    }
     for (name, real, rel) in inside {
         let place = if rel.as_os_str().is_empty() {
             now_at.clone()
@@ -733,6 +744,12 @@ pub async fn merge_into(
         report.kept_this_machine.push(format!(
             "'{name}' in Claude Desktop's state kept its files inside Claude Desktop's private folder; they {place}. Kept {real} as this machine registers it"
         ));
+    }
+    if let Some(e) = rename_error {
+        anyhow::bail!(
+            "everything in {} was merged, only the rename of this folder failed: {e}. Quit Claude Desktop (also its icon in the tray), then run crystalline doctor --fix --merge-desktop-state again",
+            shown(&state.folder)
+        );
     }
     Ok(())
 }

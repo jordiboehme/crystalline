@@ -6361,6 +6361,14 @@ fn render_merge(out: &mut String, merge: &crate::desktop_state::MergeReport) {
     if !merge.changed_something() {
         let _ = writeln!(out, "  the merge changed nothing");
     }
+    // Last, so the reason the folder is still there closes the section.
+    for folder in &merge.kept_for_problems {
+        let _ = writeln!(
+            out,
+            "  the private folder {} was not renamed because of the problems above. Solve them, then run the merge again",
+            dunce::simplified(folder).display()
+        );
+    }
 }
 
 /// The service's mismatches in the two places a report prints them: another
@@ -7944,6 +7952,33 @@ fn probe_device(cfg: &GlobalConfig) -> Option<crystalline_index::device::DeviceR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every private folder that problems kept is named, after everything
+    /// else the merge says, and a merge without one says nothing about it.
+    #[test]
+    fn each_folder_problems_kept_is_named_at_the_end_of_the_merge() {
+        let mut merge = crate::desktop_state::MergeReport {
+            folders: vec!["/a/crystalline".into(), "/b/crystalline".into()],
+            conflicts: vec!["'notes' is two things".to_string()],
+            ..Default::default()
+        };
+        let mut clean = String::new();
+        render_merge(&mut clean, &merge);
+        assert!(!clean.contains("was not renamed"), "{clean}");
+
+        merge.kept_for_problems = merge.folders.clone();
+        let mut out = String::new();
+        render_merge(&mut out, &merge);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [
+                "  the private folder /a/crystalline was not renamed because of the problems above. Solve them, then run the merge again",
+                "  the private folder /b/crystalline was not renamed because of the problems above. Solve them, then run the merge again",
+            ],
+            "{out}"
+        );
+    }
 
     #[test]
     fn the_agents_warning_names_them_and_the_remedy() {
