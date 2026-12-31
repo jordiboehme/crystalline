@@ -63,10 +63,21 @@ pub enum VcFile {
 /// Microsoft's installer of [`VC_RUNTIME_FILES`].
 pub const VC_RUNTIME_INSTALLER: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 
-/// The variable that turns the telemetry of ONNX Runtime and its plug-in
-/// off, and the value that does it. Both DLLs read it once, when they are
-/// loaded, so the program sets it as the first thing in `main`.
+/// The documented variable that turns the telemetry of ONNX Runtime off, and
+/// the value that does it. It stops the uploader, which only the graphics
+/// plug-in has. The DLLs read it while they are loaded, so the program sets
+/// it as the first thing in `main`, and [`TRACING_SWITCH`] with it.
 pub const TELEMETRY_SWITCH: (&str, &str) = ("ORT_DISABLE_TELEMETRY", "1");
+
+/// The variable that keeps `onnxruntime.dll` from the tracing of Windows.
+///
+/// It is an internal signal of ONNX Runtime's own unit tests and not
+/// documented. We need it because the library writes three events there at
+/// each load (its version, the processor and the memory of this machine) and
+/// ignores [`TELEMETRY_SWITCH`]. In 1.32.0 only the telemetry reads it. The
+/// next version may change that, so the CI job `gpu-addon` looks for the
+/// events (`crates/index/tests/it/onnx_telemetry.rs`).
+pub const TRACING_SWITCH: (&str, &str) = ("ORT_RUNNING_UNIT_TESTS", "1");
 
 /// The registry key of a Developer Mode set by policy, under
 /// `HKEY_LOCAL_MACHINE`.
@@ -155,11 +166,18 @@ pub fn vc_runtime_problem(read: impl Fn(&str) -> VcFile) -> Option<String> {
     Some(format!("{why}, install it from {VC_RUNTIME_INSTALLER}"))
 }
 
-/// Whether [`TELEMETRY_SWITCH`] is in place. The DLLs accept more values;
-/// only the one the program sets counts here.
+/// Whether [`TELEMETRY_SWITCH`] and [`TRACING_SWITCH`] are in place. The DLLs
+/// accept more values; only the one the program sets counts here.
 pub fn telemetry_is_off(read: impl Fn(&str) -> Option<String>) -> bool {
-    let (name, off) = TELEMETRY_SWITCH;
-    read(name).is_some_and(|value| value == off)
+    missing_switches(read).is_empty()
+}
+
+fn missing_switches(read: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    [TELEMETRY_SWITCH, TRACING_SWITCH]
+        .into_iter()
+        .filter(|(name, off)| read(name).as_deref() != Some(*off))
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// How a folder is handed to the plug-in, which reads paths in the code page
@@ -233,7 +251,6 @@ pub struct Reads {
 /// and the answer stays until the program is started again. So a file that
 /// could not be opened gets a second look.
 fn held_add_on(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
-    let refuse = |why: String| Err(CpuReason::Fallback(why));
     // Opened before the check, so that nothing can change in between.
     let look = || ((reads.hold)(&reads.folder), (reads.addon)());
     let (mut held, mut state) = look();
@@ -242,26 +259,82 @@ fn held_add_on(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
         (reads.pause)();
         (held, state) = look();
     }
-    let in_use = |file: &str| refuse(format!("gpu add-on is in use by another program: {file}"));
-    let damaged = |file: &str| refuse(format!("gpu add-on is damaged: {file}"));
     match (state, held) {
-        (AddonState::Absent, _) => Err(CpuReason::NoAddon),
-        (AddonState::OtherVersion { .. }, _) => {
-            refuse("gpu add-on is for another version, run crystalline gpu install".to_string())
-        }
         (AddonState::Ready { dir }, Ok(held)) => Ok((dir, held)),
-        (AddonState::Ready { .. }, Err(not)) if not.in_use => in_use(not.file),
-        (AddonState::Ready { .. }, Err(not)) => damaged(not.file),
-        // The check could not read it for the same reason.
-        (
-            AddonState::Damaged {
-                problem: FileProblem::Unreadable(_),
-                ..
-            },
-            Err(not),
-        ) if not.in_use => in_use(not.file),
-        (AddonState::Damaged { file, .. }, _) => damaged(&file),
+        (AddonState::Ready { .. }, Err(not)) => Err(if not.in_use {
+            unreadable(not.file)
+        } else {
+            damaged(not.file)
+        }),
+        (state, _) => Err(addon_refusal(&state).unwrap_or(CpuReason::NoAddon)),
     }
+}
+
+fn unreadable(file: &str) -> CpuReason {
+    CpuReason::Fallback(format!(
+        "gpu add-on cannot be read now: {file}, maybe another program uses it, restart \
+         Crystalline to try again"
+    ))
+}
+
+fn damaged(file: &str) -> CpuReason {
+    CpuReason::Fallback(format!(
+        "gpu add-on is damaged: {file}, run crystalline gpu install"
+    ))
+}
+
+/// Why an add-on in this state is not loaded; `None` when it is complete.
+pub(crate) fn addon_refusal(state: &AddonState) -> Option<CpuReason> {
+    match state {
+        AddonState::Ready { .. } => None,
+        AddonState::Absent => Some(CpuReason::NoAddon),
+        AddonState::OtherVersion { .. } => Some(CpuReason::Fallback(
+            "gpu add-on is for another version, run crystalline gpu install".to_string(),
+        )),
+        AddonState::Damaged {
+            file,
+            problem: FileProblem::Unreadable(_),
+        } => Some(unreadable(file)),
+        AddonState::Damaged { file, .. } => Some(damaged(file)),
+    }
+}
+
+/// The path of the add-on's folder that the plug-in can read.
+fn readable_path(reads: &Reads, dir: &Path) -> Result<PathBuf, CpuReason> {
+    match load_path(dir, &reads.fits_code_page, &reads.short_path) {
+        LoadPath::AsIs(path) | LoadPath::Short(path) => Ok(path),
+        LoadPath::Unusable => Err(CpuReason::PlugIn(format!(
+            "the add-on folder {} has letters that the graphics plug-in cannot read",
+            dir.display()
+        ))),
+    }
+}
+
+/// What the checks after the add-on's own state have against a load from
+/// `dir`, in their order. Each one is made only when its answer is taken, and
+/// none changes anything.
+pub(crate) fn refusals<'a>(
+    reads: &'a Reads,
+    dir: &'a Path,
+) -> impl Iterator<Item = CpuReason> + 'a {
+    type Check = fn(&Reads, &Path) -> Option<CpuReason>;
+    let checks: [Check; 3] = [
+        |reads, _| vc_runtime_problem(&reads.vc_file).map(CpuReason::Fallback),
+        |reads, _| {
+            let missing = missing_switches(&reads.env);
+            (!missing.is_empty()).then(|| {
+                CpuReason::Fallback(format!(
+                    "telemetry could not be switched off ({} not set to 1), the add-on is not \
+                     loaded",
+                    missing.join(" and ")
+                ))
+            })
+        },
+        |reads, dir| readable_path(reads, dir).err(),
+    ];
+    checks
+        .into_iter()
+        .filter_map(move |check| check(reads, dir))
 }
 
 /// The answer of [`folder_to_load`].
@@ -280,30 +353,21 @@ pub struct Folder {
 /// folder to load from with its DLLs held open. The first check that fails is
 /// the reason, and the later ones are not asked.
 pub fn folder_to_load(reads: &Reads) -> Result<Folder, CpuReason> {
-    let refuse = |why: String| Err(CpuReason::Fallback(why));
     let (dir, held) = held_add_on(reads)?;
-    if let Some(why) = vc_runtime_problem(&reads.vc_file) {
-        return refuse(why);
-    }
-    if !telemetry_is_off(&reads.env) {
-        return refuse("telemetry could not be switched off, the add-on is not loaded".to_string());
-    }
-    let (path, no_plug_in) = match load_path(&dir, &reads.fits_code_page, &reads.short_path) {
-        LoadPath::AsIs(path) | LoadPath::Short(path) => (path, None),
-        LoadPath::Unusable => {
-            let why = format!(
-                "the add-on folder {} has letters that the graphics plug-in cannot read",
-                dir.display()
-            );
-            (dir, Some(CpuReason::Fallback(why)))
+    let mut no_plug_in = None;
+    for reason in refusals(reads, &dir) {
+        if !reason.closes_only_the_card() {
+            return Err(reason);
         }
-    };
+        no_plug_in = Some(reason);
+    }
+    let path = readable_path(reads, &dir).unwrap_or(dir);
     // Last, because it holds for the rest of the process.
     if !(reads.only_system_dlls)() {
-        return refuse(
+        return Err(CpuReason::Fallback(
             "Windows could not be told to load other libraries from its own folder only"
                 .to_string(),
-        );
+        ));
     }
     Ok(Folder {
         path,
@@ -456,9 +520,15 @@ mod tests {
                 "{value:?}"
             );
         }
-        assert!(telemetry_is_off(
-            |name| (name == "ORT_DISABLE_TELEMETRY").then(|| "1".to_string())
-        ));
+        let both = ["ORT_DISABLE_TELEMETRY", "ORT_RUNNING_UNIT_TESTS"];
+        assert!(telemetry_is_off(|name| both
+            .contains(&name)
+            .then(|| "1".to_string())));
+        for alone in both {
+            assert!(!telemetry_is_off(
+                |name| (name == alone).then(|| "1".to_string())
+            ));
+        }
     }
 
     #[test]
@@ -618,7 +688,7 @@ mod tests {
         reads.addon = Box::new(|| damaged("dxcompiler.dll", FileProblem::WrongDigest));
         assert_eq!(
             folder(&reads),
-            fallback("gpu add-on is damaged: dxcompiler.dll")
+            fallback("gpu add-on is damaged: dxcompiler.dll, run crystalline gpu install")
         );
         // A wrong content does not get better, so nothing waits for it.
         assert_eq!(*asked.borrow(), ["hold"]);
@@ -662,7 +732,10 @@ mod tests {
             reads.addon = Box::new(move || state.clone());
             assert_eq!(
                 folder(&reads),
-                fallback("gpu add-on is in use by another program: dxcompiler.dll")
+                fallback(
+                    "gpu add-on cannot be read now: dxcompiler.dll, maybe another program uses \
+                     it, restart Crystalline to try again"
+                )
             );
             assert_eq!(*asked.borrow(), ["pause"]);
         }
@@ -675,7 +748,7 @@ mod tests {
         reads.addon = Box::new(|| damaged("onnxruntime.dll", FileProblem::WrongSize));
         assert_eq!(
             folder(&reads),
-            fallback("gpu add-on is damaged: onnxruntime.dll")
+            fallback("gpu add-on is damaged: onnxruntime.dll, run crystalline gpu install")
         );
         reads.hold = Box::new(|_| {
             Err(NotHeld {
@@ -686,7 +759,7 @@ mod tests {
         reads.addon = Box::new(|| AddonState::Ready { dir: "dir".into() });
         assert_eq!(
             folder(&reads),
-            fallback("gpu add-on is damaged: dxcompiler.dll")
+            fallback("gpu add-on is damaged: dxcompiler.dll, run crystalline gpu install")
         );
     }
 
@@ -724,12 +797,22 @@ mod tests {
     #[test]
     fn folder_to_load_refuses_without_the_telemetry_switch() {
         let (mut reads, asked) = good();
-        reads.env = Box::new(|_| None);
-        assert_eq!(
-            folder(&reads),
-            fallback("telemetry could not be switched off, the add-on is not loaded")
-        );
-        assert_eq!(*asked.borrow(), ["hold", "add-on", "vc"]);
+        for (set, missing) in [
+            ("", "ORT_DISABLE_TELEMETRY and ORT_RUNNING_UNIT_TESTS"),
+            ("ORT_DISABLE_TELEMETRY", "ORT_RUNNING_UNIT_TESTS"),
+            ("ORT_RUNNING_UNIT_TESTS", "ORT_DISABLE_TELEMETRY"),
+        ] {
+            asked.borrow_mut().clear();
+            reads.env = Box::new(move |name| (name == set).then(|| "1".to_string()));
+            assert_eq!(
+                folder(&reads),
+                fallback(&format!(
+                    "telemetry could not be switched off ({missing} not set to 1), \
+                     the add-on is not loaded"
+                ))
+            );
+            assert_eq!(*asked.borrow(), ["hold", "add-on", "vc"]);
+        }
     }
 
     #[test]
@@ -744,7 +827,7 @@ mod tests {
         let folder = folder_to_load(&reads).unwrap();
         assert_eq!(folder.path, Path::new("dir"));
         let why = "the add-on folder dir has letters that the graphics plug-in cannot read";
-        let why = CpuReason::Fallback(why.to_string());
+        let why = CpuReason::PlugIn(why.to_string());
         assert_eq!(folder.no_plug_in, Some(why));
     }
 

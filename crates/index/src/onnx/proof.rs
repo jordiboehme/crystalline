@@ -84,6 +84,8 @@ pub struct CardCheck {
     pub what: String,
     /// The name of the card that was asked for.
     pub card: String,
+    /// Its number, as in [`Card::luid`](super::card::Card::luid).
+    pub luid: u64,
     /// The time for the load and the check.
     pub took: Duration,
     /// The largest difference between a number of the card and the reference.

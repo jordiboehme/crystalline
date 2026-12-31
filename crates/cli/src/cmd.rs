@@ -6490,6 +6490,74 @@ mod embeddings_line_tests {
         );
     }
 
+    /// Both lines with the device of each kind and with every reason, the
+    /// two models apart.
+    #[test]
+    fn both_lines_name_the_card_or_the_reason() {
+        use crystalline_index::CpuReason::{self, *};
+        use crystalline_index::device::{DeveloperModeWhy, DeviceReport, OffBy};
+        let because = |reason: CpuReason| {
+            DeviceReport {
+                reason: Some(reason),
+                ..DeviceReport::onnx_cpu()
+            }
+            .to_string()
+        };
+        // Without the add-on's runtime.
+        let built_in = |reason: CpuReason| {
+            DeviceReport {
+                reason: Some(reason),
+                ..DeviceReport::cpu()
+            }
+            .to_string()
+        };
+        let fallback = |why: &str| built_in(Fallback(why.to_string()));
+        let devices = [
+            DeviceReport::webgpu("Some Card 5").to_string(),
+            DeviceReport::onnx_cpu().to_string(),
+            DeviceReport::cpu().to_string(),
+            built_in(Off(OffBy::Environment)),
+            built_in(Off(OffBy::Setting)),
+            because(NoCard("no graphics card was found".to_string())),
+            because(OnlyDaemon),
+            because(DeveloperMode(DeveloperModeWhy::On)),
+            because(DeveloperMode(DeveloperModeWhy::Unknown)),
+            because(NotProven(
+                "could not confirm which graphics card ran: Windows does not list the card"
+                    .to_string(),
+            )),
+            because(NotProven(
+                "the model ran on Other Card, not on the dedicated card".to_string(),
+            )),
+            because(BadEnds),
+            fallback("onnxruntime did not load: broken"),
+            fallback("the graphics plug-in did not load: broken"),
+        ];
+        let devices: Vec<String> = devices
+            .into_iter()
+            .chain(
+                crate::gpu::doctor::refusals_of_an_add_on()
+                    .into_iter()
+                    .map(built_in),
+            )
+            .collect();
+        let mut lines = Vec::new();
+        for (at, device) in devices.iter().enumerate() {
+            // The other model has another reason.
+            let other = &devices[(at + 1) % devices.len()];
+            let embeddings = serde_json::json!({
+                "active_model": "e", "embedded_chunks": 3, "total_chunks": 4,
+                "hybrid_available": true, "device": device,
+            });
+            lines.push(embeddings_line(&embeddings));
+            let data = serde_json::json!({ "contradictions": {
+                "profile": "full", "model": "c", "pending_pairs": 0, "device": other,
+            }});
+            lines.extend(super::contradictions_lines(&data));
+        }
+        insta::assert_snapshot!(lines.join("\n"));
+    }
+
     #[test]
     fn the_embeddings_line_names_the_device_when_the_report_has_one() {
         let base = serde_json::json!({

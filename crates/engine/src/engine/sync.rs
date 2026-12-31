@@ -1369,6 +1369,8 @@ impl Engine {
                 ),
             );
         }
+        use crystalline_index::addon_facts::{OnCard, card_checks, note_device};
+        let device = self.provider().and_then(|p| p.device());
         let mut result = json!({
             "fts_mode": info.fts_mode,
             "schema_version": info.schema_version,
@@ -1381,10 +1383,6 @@ impl Engine {
             "embeddings": {
                 "active_model": self.model_id,
                 "provider": self.provider().is_some(),
-                // The device the loaded local model runs on, with the reason
-                // when it is the CPU on a Mac that has a GPU; absent for a
-                // remote provider or none at all.
-                "device": self.provider().and_then(|p| p.device()).map(|d| d.to_string()),
                 "embedded_chunks": active_embedded,
                 "total_chunks": coverage.total_chunks,
                 "hybrid_available": coverage.has_active_embeddings(&self.model_id),
@@ -1394,6 +1392,15 @@ impl Engine {
             "contradictions": contradictions,
             "activity": activity,
         });
+        // The device the loaded local model runs on, with the reason when it
+        // is the CPU although a GPU was possible; null for a remote provider
+        // or none at all.
+        note_device(
+            &mut result["embeddings"],
+            OnCard::Embedding,
+            device.as_ref(),
+            &card_checks(),
+        );
         // Only where shares exist at all, so a local install reports what it did.
         if self.github_enabled() {
             let share_identity = self.share_identity_effective();

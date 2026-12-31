@@ -5,13 +5,14 @@
 //! loads and never fetches it. So this looks in the same place, and a check
 //! that says [`OnnxFileState::Good`] is one the loader agrees with.
 
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::models::{
     LocalModel, OnnxFile, SnapshotChoice, choose_snapshot, hub_dir_name, sha256_file,
 };
-use crate::error::Result;
+use crate::error::{IndexError, Result};
 use crate::nli::NliModel;
 
 /// A model that the add-on may have a file for.
@@ -82,8 +83,10 @@ pub enum OnnxFileState {
     Good,
     /// It is not there.
     Missing,
-    /// It is there with another content, or cannot be read.
+    /// It is there with another content.
     WrongContent,
+    /// It is there and cannot be read now, so nobody knows its content.
+    Unreadable,
     /// The index was made with an older version of the model, which stays in
     /// use, and the file fits only the pinned one.
     OlderModel,
@@ -112,18 +115,41 @@ fn snapshot_file(models_dir: &Path, repo: &str, commit: &str, file: &str) -> Pat
     feature = "local-embeddings",
     any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
 ))]
-pub(crate) fn onnx_file(
+pub(crate) fn onnx_file<'a>(
     files: &crate::hub::HubFiles,
+    model: impl Into<AddOnModel<'a>>,
     onnx: &OnnxFile,
 ) -> std::result::Result<PathBuf, crate::device::CpuReason> {
-    let there = files.snapshot_dir().ok().map(|dir| dir.join(onnx.path));
-    there
-        .filter(|path| sha256_file(path).as_deref() == Some(onnx.sha256))
-        .ok_or_else(|| {
-            crate::device::CpuReason::Fallback(
-                "the model file for the add-on is missing, run crystalline gpu install".to_string(),
-            )
-        })
+    use crate::addon_facts::model_file_problem;
+    let model = model.into();
+    let missing = || model_file_problem(OnnxFileState::Missing, false);
+    let Ok(dir) = files.snapshot_dir() else {
+        return Err(missing().unwrap_or(crate::device::CpuReason::NoAddon));
+    };
+    let path = dir.join(onnx.path);
+    let mut state = file_state(&path, onnx);
+    // <models>/<repository>/snapshots/<commit>
+    if state != OnnxFileState::Good
+        && !dir.ends_with(model.revision())
+        && let Some(models_dir) = dir.ancestors().nth(3)
+        && let SnapshotChoice::Older {
+            pinned_differs: true,
+            ..
+        } = snapshot_in_use(models_dir, model)
+    {
+        state = OnnxFileState::OlderModel;
+    }
+    let own_folder = crystalline_core::config::models_dir_is_user_provided();
+    model_file_problem(state, own_folder).map_or(Ok(path), Err)
+}
+
+/// The snapshot that a load of the model takes.
+fn snapshot_in_use(models_dir: &Path, model: AddOnModel<'_>) -> SnapshotChoice {
+    match model {
+        AddOnModel::Embedding(model) => choose_snapshot(models_dir, model),
+        // Its loader takes the pinned commit and never an older one.
+        AddOnModel::Contradiction(_) => SnapshotChoice::Missing,
+    }
 }
 
 /// Looks for the model's file and reads it whole to check its digest, which
@@ -134,12 +160,7 @@ pub fn check_onnx_file<'a>(
 ) -> Option<OnnxFileCheck> {
     let model = model.into();
     let onnx = model.onnx()?;
-    let choice = match model {
-        AddOnModel::Embedding(model) => choose_snapshot(models_dir, model),
-        // Its loader takes the pinned commit and never an older one.
-        AddOnModel::Contradiction(_) => SnapshotChoice::Missing,
-    };
-    let (commit, older) = match choice {
+    let (commit, older) = match snapshot_in_use(models_dir, model) {
         SnapshotChoice::Older {
             commit,
             pinned_differs,
@@ -151,14 +172,164 @@ pub fn check_onnx_file<'a>(
     let path = snapshot_file(models_dir, model.repo(), &commit, onnx.path);
     let state = if older {
         OnnxFileState::OlderModel
-    } else if !path.is_file() {
-        OnnxFileState::Missing
-    } else if sha256_file(&path).as_deref() == Some(onnx.sha256) {
-        OnnxFileState::Good
     } else {
-        OnnxFileState::WrongContent
+        file_state(&path, &onnx)
     };
     Some(OnnxFileCheck { path, state })
+}
+
+/// The state of the file at `path`, read once.
+pub(crate) fn file_state(path: &Path, onnx: &OnnxFile) -> OnnxFileState {
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_file() => match sha256_file(path) {
+            Some(digest) if digest == onnx.sha256 => OnnxFileState::Good,
+            Some(_) => OnnxFileState::WrongContent,
+            None => OnnxFileState::Unreadable,
+        },
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => OnnxFileState::Unreadable,
+        _ => OnnxFileState::Missing,
+    }
+}
+
+/// Where a new file waits until it is checked, beside the models. The name is
+/// short, because Windows limits the length of a path.
+const NEW_FILES: &str = "onnx-new";
+
+/// The lock of [`lock_onnx_files`]. It stays on the disk, empty.
+const NEW_FILES_LOCK: &str = "onnx-new.lock";
+
+/// Held by the one install that changes the files for ONNX Runtime. It goes
+/// when this drops or the process ends.
+#[derive(Debug)]
+pub struct OnnxFilesLock(#[allow(dead_code)] File);
+
+/// Takes the lock for a whole install, without waiting: the other one can
+/// download for a long time. Only for Crystalline's own cache.
+pub fn lock_onnx_files(models_dir: &Path) -> Result<OnnxFilesLock> {
+    let path = models_dir.join(NEW_FILES_LOCK);
+    let failed = |err: io::Error| IndexError::Embedding(at(&path, err).to_string());
+    std::fs::create_dir_all(models_dir).map_err(failed)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => Ok(OnnxFilesLock(file)),
+        Err(TryLockError::WouldBlock) => Err(IndexError::Embedding(
+            "another crystalline gpu install is running".to_string(),
+        )),
+        Err(TryLockError::Error(err)) => Err(failed(err)),
+    }
+}
+
+/// Removes what waits for this model. A file of the other model stays, so one
+/// install can bring both.
+fn clear_waiting(models_dir: &Path, model: AddOnModel<'_>) -> io::Result<bool> {
+    let waiting = models_dir.join(NEW_FILES);
+    let removed = remove_file(&waiting.join(hub_dir_name(model.repo())))?;
+    // Only when nothing waits any more.
+    let _ = std::fs::remove_dir(&waiting);
+    Ok(removed)
+}
+
+/// Clears what an earlier replacement of this model's file left. A good file
+/// among it is put in its place first when there is none, so it is not
+/// downloaded again; when that fails, it stays for the next try. No network.
+pub fn settle_new_files<'a>(
+    _lock: &OnnxFilesLock,
+    models_dir: &Path,
+    model: impl Into<AddOnModel<'a>>,
+) -> Result<()> {
+    let model = model.into();
+    let failed = |err: io::Error| IndexError::Embedding(err.to_string());
+    if let Some(onnx) = &model.onnx() {
+        let waiting = models_dir.join(NEW_FILES);
+        let new = snapshot_file(&waiting, model.repo(), model.revision(), onnx.path);
+        let wanted = check_onnx_file(models_dir, model).is_some_and(|found| {
+            matches!(
+                found.state,
+                OnnxFileState::Missing | OnnxFileState::WrongContent
+            )
+        });
+        if wanted && file_state(&new, onnx) == OnnxFileState::Good {
+            put_in_place(&new, models_dir, model, onnx).map_err(failed)?;
+        }
+    }
+    clear_waiting(models_dir, model).map_err(failed)?;
+    Ok(())
+}
+
+/// Puts a freshly fetched file in the place of one with the wrong content.
+/// The hub's cache would take the bad file for the download, so the new one
+/// comes into a folder of its own, and the bad one goes only after the new
+/// one was checked. Only for Crystalline's own cache.
+pub async fn replace_onnx_file(
+    _lock: &OnnxFilesLock,
+    models_dir: &Path,
+    model: impl Into<AddOnModel<'static>>,
+) -> Result<()> {
+    let model = model.into();
+    replace_with(models_dir, model, |folder| async move {
+        download_onnx_file(&folder, model).await
+    })
+    .await
+}
+
+async fn replace_with<F: Future<Output = Result<PathBuf>>>(
+    models_dir: &Path,
+    model: AddOnModel<'_>,
+    fetch: impl FnOnce(PathBuf) -> F,
+) -> Result<()> {
+    let Some(onnx) = &model.onnx() else {
+        return Ok(());
+    };
+    let failed = |err: io::Error| IndexError::Embedding(err.to_string());
+    let waiting = models_dir.join(NEW_FILES);
+    clear_waiting(models_dir, model).map_err(failed)?;
+    let fetched = async {
+        let new = fetch(waiting).await?;
+        if file_state(&new, onnx) != OnnxFileState::Good {
+            return Err(IndexError::Embedding(
+                "the downloaded file has the wrong content".to_string(),
+            ));
+        }
+        Ok(new)
+    }
+    .await;
+    // A good file that cannot be put in its place stays for the next try.
+    let put = match fetched {
+        Ok(new) => {
+            put_in_place(&new, models_dir, model, onnx).map_err(failed)?;
+            Ok(())
+        }
+        Err(err) => Err(err),
+    };
+    let _ = clear_waiting(models_dir, model);
+    put
+}
+
+/// Moves the checked file `new` over the one in the snapshot, then removes
+/// what the cache still holds of the old one.
+fn put_in_place(
+    new: &Path,
+    models_dir: &Path,
+    model: AddOnModel<'_>,
+    onnx: &OnnxFile,
+) -> io::Result<()> {
+    // The snapshot can hold a link to the content.
+    let new = std::fs::canonicalize(new)?;
+    let path = snapshot_file(models_dir, model.repo(), model.revision(), onnx.path);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // Replaces a file, and a link itself and not what it leads to.
+    std::fs::rename(&new, &path).map_err(|err| at(&path, err))?;
+    if let Err(err) = remove_cached(models_dir, model, Some(&path)) {
+        tracing::warn!("an old copy of the model file for the GPU add-on stays: {err}");
+    }
+    Ok(())
 }
 
 /// Fetches the model's file into the model cache at the pinned commit, with
@@ -172,7 +343,6 @@ pub async fn download_onnx_file(
     let model = model.into();
     #[cfg(feature = "local-embeddings")]
     {
-        use crate::error::IndexError;
         use crate::hub::{HubRepo, ensure_files};
         let onnx: &'static OnnxFile = match model {
             AddOnModel::Embedding(model) => model.onnx.as_ref(),
@@ -200,7 +370,7 @@ pub async fn download_onnx_file(
     #[cfg(not(feature = "local-embeddings"))]
     {
         let _ = (models_dir, model);
-        Err(crate::error::IndexError::Unsupported(
+        Err(IndexError::Unsupported(
             "this build has no local embedding support; rebuild with the 'local-embeddings' feature".into(),
         ))
     }
@@ -239,6 +409,8 @@ pub fn onnx_files_in_cache<'a>(
     let blobs = repo.join("blobs");
     found.push(blobs.join(onnx.sha256));
     found.push(blobs.join(format!("{}.incomplete", onnx.sha256)));
+    // From a replacement that broke off.
+    found.push(models_dir.join(NEW_FILES).join(hub_dir_name(model.repo())));
     found.retain(|path| path.symlink_metadata().is_ok());
     Ok(found)
 }
@@ -250,8 +422,23 @@ pub fn remove_onnx_file<'a>(
     models_dir: &Path,
     model: impl Into<AddOnModel<'a>>,
 ) -> io::Result<bool> {
+    let model = model.into();
+    let waiting = clear_waiting(models_dir, model)?;
+    Ok(remove_cached(models_dir, model, None)? || waiting)
+}
+
+/// [`remove_onnx_file`] without the file that waits and without `keep`.
+fn remove_cached(
+    models_dir: &Path,
+    model: AddOnModel<'_>,
+    keep: Option<&Path>,
+) -> io::Result<bool> {
     let mut removed = false;
+    let waiting = models_dir.join(NEW_FILES).join(hub_dir_name(model.repo()));
     for path in onnx_files_in_cache(models_dir, model)? {
+        if path == waiting || Some(path.as_path()) == keep {
+            continue;
+        }
         removed |= remove_file(&path)?;
         // Only the folder of a snapshot, and only when it is empty now.
         if let Some(folder) = path.parent()
@@ -263,8 +450,15 @@ pub fn remove_onnx_file<'a>(
     Ok(removed)
 }
 
+/// Removes a file, or a folder of ours with everything in it.
 fn remove_file(path: &Path) -> io::Result<bool> {
-    match std::fs::remove_file(path) {
+    let is_folder = path.symlink_metadata().is_ok_and(|found| found.is_dir());
+    let removed = if is_folder {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match removed {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(at(path, err)),
@@ -341,6 +535,149 @@ mod tests {
                 state: OnnxFileState::Good
             })
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_called_wrong() {
+        use std::os::unix::fs::PermissionsExt;
+        let cache = tempfile::tempdir().unwrap();
+        let path = snapshot(cache.path(), model().revision, "w", Some("good"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads everything.
+        if std::fs::File::open(&path).is_err() {
+            assert_eq!(state(cache.path()), OnnxFileState::Unreadable);
+        }
+    }
+
+    /// A download into the folder that waits, with this content.
+    async fn fetched(folder: PathBuf, content: &str) -> Result<PathBuf> {
+        Ok(snapshot(&folder, model().revision, "", Some(content)))
+    }
+
+    #[tokio::test]
+    async fn a_bad_file_goes_only_after_the_new_one_was_checked() {
+        let cache = tempfile::tempdir().unwrap();
+        let path = snapshot(cache.path(), model().revision, "w", Some("bad"));
+        let there = || std::fs::read_to_string(&path).unwrap();
+        let waiting = cache.path().join(NEW_FILES);
+
+        let offline = |_| async {
+            assert_eq!(there(), "bad", "it is still there during the download");
+            Err(IndexError::Embedding("offline".to_string()))
+        };
+        let model = model();
+        let err = replace_with(cache.path(), (&model).into(), offline).await;
+        assert!(err.unwrap_err().to_string().contains("offline"));
+        assert_eq!(there(), "bad");
+        let wrong = |folder| fetched(folder, "bad too");
+        assert!(
+            replace_with(cache.path(), (&model).into(), wrong)
+                .await
+                .is_err()
+        );
+        assert_eq!(there(), "bad");
+        assert!(!waiting.exists());
+
+        let good = |folder| fetched(folder, "good");
+        replace_with(cache.path(), (&model).into(), good)
+            .await
+            .unwrap();
+        assert_eq!(there(), "good");
+        assert_eq!(state(cache.path()), OnnxFileState::Good);
+        assert!(!waiting.exists());
+
+        // What a replacement that broke off left goes with the rest.
+        std::fs::create_dir_all(waiting.join("models--test--small/more")).unwrap();
+        assert!(remove_onnx_file(cache.path(), &model).unwrap());
+        assert!(!waiting.exists() && !path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_good_download_that_cannot_be_put_in_place_waits_for_the_next_try() {
+        let cache = tempfile::tempdir().unwrap();
+        let (model, waiting) = (model(), cache.path().join(NEW_FILES));
+        let path = snapshot(cache.path(), model.revision, "w", None);
+        // Nothing can be moved over a folder that is not empty.
+        std::fs::create_dir_all(path.join("more")).unwrap();
+        let good = |folder| fetched(folder, "good");
+        assert!(
+            replace_with(cache.path(), (&model).into(), good)
+                .await
+                .is_err()
+        );
+        let lock = lock_onnx_files(cache.path()).unwrap();
+        assert!(settle_new_files(&lock, cache.path(), &model).is_err());
+        let left = snapshot_file(&waiting, model.repo, model.revision, "onnx/model.onnx");
+        assert_eq!(std::fs::read_to_string(left).unwrap(), "good");
+
+        std::fs::remove_dir_all(&path).unwrap();
+        std::fs::write(&path, "bad").unwrap();
+        settle_new_files(&lock, cache.path(), &model).unwrap();
+        assert_eq!(state(cache.path()), OnnxFileState::Good);
+        assert!(!waiting.exists());
+    }
+
+    #[test]
+    fn what_a_replacement_left_is_cleared_and_used_only_when_it_is_good() {
+        for (left, there, after) in [
+            ("bad", None, OnnxFileState::Missing),
+            ("bad", Some("bad"), OnnxFileState::WrongContent),
+            ("good", None, OnnxFileState::Good),
+            ("bad", Some("good"), OnnxFileState::Good),
+        ] {
+            let cache = tempfile::tempdir().unwrap();
+            let waiting = cache.path().join(NEW_FILES);
+            snapshot(cache.path(), model().revision, "w", there);
+            snapshot(&waiting, model().revision, "w", Some(left));
+            let lock = lock_onnx_files(cache.path()).unwrap();
+            settle_new_files(&lock, cache.path(), &model()).unwrap();
+            assert_eq!(state(cache.path()), after, "{left} {there:?}");
+            assert!(!waiting.exists());
+        }
+    }
+
+    #[test]
+    fn a_second_install_hears_of_the_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = folder.path().join("models");
+        let first = lock_onnx_files(&cache).unwrap();
+        let second = lock_onnx_files(&cache).unwrap_err().to_string();
+        assert!(
+            second.contains("another crystalline gpu install is running"),
+            "{second}"
+        );
+        drop(first);
+        lock_onnx_files(&cache).unwrap();
+        // The lock is no file of a model.
+        assert!(!remove_onnx_file(&cache, &model()).unwrap());
+    }
+
+    /// The cache links a file in a snapshot to its content.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_file_replaces_the_link_and_not_what_it_leads_to() {
+        use std::os::unix::fs::symlink;
+        let cache = tempfile::tempdir().unwrap();
+        let outside = cache.path().join("outside");
+        std::fs::write(&outside, "bad").unwrap();
+        let blobs = cache.path().join("models--test--small/blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join(GOOD), "bad").unwrap();
+        let path = snapshot(cache.path(), model().revision, "w", None);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for target in [&outside, &blobs.join(GOOD)] {
+            let _ = std::fs::remove_file(&path);
+            symlink(target, &path).unwrap();
+            let good = |folder| fetched(folder, "good");
+            replace_with(cache.path(), (&model()).into(), good)
+                .await
+                .unwrap();
+            assert!(path.symlink_metadata().unwrap().is_file());
+            assert_eq!(state(cache.path()), OnnxFileState::Good);
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "bad");
+        assert!(!blobs.join(GOOD).exists());
     }
 
     #[test]
@@ -456,5 +793,47 @@ mod tests {
         );
         assert!(remove_onnx_file(cache.path(), &nli).unwrap());
         assert!(!file.exists() && weights.is_file());
+    }
+
+    /// The hub cache of `cache` with this content as the model's file.
+    fn onnx_of(cache: &Path, model: AddOnModel<'_>, content: &str) -> PathBuf {
+        let path = snapshot_file(cache, model.repo(), model.revision(), "onnx/model.onnx");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    /// One install brings both files, one after the other. What waits for the
+    /// second one is not lost over the first.
+    #[tokio::test]
+    async fn the_file_that_waits_for_one_model_stays_while_the_other_is_replaced() {
+        let nli = NliModel {
+            onnx: model().onnx,
+            ..crate::nli::NLI_MODELS[0]
+        };
+        let model = model();
+        let (first, second) = (AddOnModel::from(&model), AddOnModel::from(&nli));
+        for (one, other) in [(first, second), (second, first)] {
+            let cache = tempfile::tempdir().unwrap();
+            let waiting = cache.path().join(NEW_FILES);
+            let waits = onnx_of(&waiting, other, "good");
+            onnx_of(cache.path(), other, "bad");
+            let path = onnx_of(cache.path(), one, "bad");
+            let state = |model| check_onnx_file(cache.path(), model).unwrap().state;
+
+            let lock = lock_onnx_files(cache.path()).unwrap();
+            settle_new_files(&lock, cache.path(), one).unwrap();
+            assert_eq!(state(one), OnnxFileState::WrongContent);
+            let good = |folder: PathBuf| async move { Ok(onnx_of(&folder, one, "good")) };
+            replace_with(cache.path(), one, good).await.unwrap();
+            assert_eq!(state(one), OnnxFileState::Good);
+            assert!(waits.is_file(), "{}", other.id());
+
+            assert!(remove_onnx_file(cache.path(), one).unwrap());
+            assert!(!path.exists() && waits.is_file());
+            settle_new_files(&lock, cache.path(), other).unwrap();
+            assert_eq!(state(other), OnnxFileState::Good);
+            assert!(!waiting.exists());
+        }
     }
 }

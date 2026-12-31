@@ -653,7 +653,7 @@ mod onnx {
         // Read once, however many ways need it: it has 1.1 GB.
         let found = OnceCell::new();
         let file = || {
-            let read = || onnx_file(source.files, onnx);
+            let read = || onnx_file(source.files, source.model, onnx);
             found.get_or_init(read).clone()
         };
         let card = card(what, || addon.clone(), gate, source, |_| file());
@@ -1462,16 +1462,36 @@ mod tests {
         #[test]
         fn without_its_file_the_model_runs_on_candle_and_says_what_to_do() {
             let tmp = tempfile::tempdir().unwrap();
-            for content in [None, Some("y")] {
-                let files = files(&tmp.path().join(content.unwrap_or("none")), content);
+            let says = |files: &HubFiles, why: &str| {
                 let (addon, gate) = (addon(), Gate::new());
-                let (_, report) = loaded("nli test file", &addon, &gate, source(&files));
+                let (_, report) = loaded("nli test file", &addon, &gate, source(files));
                 assert_eq!(
                     report.to_string(),
-                    "cpu (fallback: the model file for the add-on is missing, run crystalline \
-                     gpu install)"
+                    format!("cpu (fallback: the model file for the add-on {why})")
                 );
                 assert!(addon.sessions.borrow().is_empty());
+            };
+            let missing = files(&tmp.path().join("missing"), None);
+            says(&missing, "is missing, run crystalline gpu install");
+            let wrong = files(&tmp.path().join("wrong"), Some("y"));
+            // The advice is another one for a model folder of the user's own.
+            let own_folder = crystalline_core::config::models_dir_is_user_provided();
+            let advice = crate::addon_facts::wrong_content_advice(own_folder);
+            says(&wrong, &format!("has the wrong content, {advice}"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let locked = files(&tmp.path().join("locked"), Some("x"));
+                let path = locked.snapshot_dir().unwrap().join("onnx/model.onnx");
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+                // Root reads everything.
+                if std::fs::File::open(&path).is_err() {
+                    says(
+                        &locked,
+                        "cannot be read now, maybe another program uses it, restart Crystalline \
+                         to try again",
+                    );
+                }
             }
         }
 
@@ -1809,7 +1829,7 @@ mod tests {
                 let cache = crate::hub::models_cache_dir().unwrap();
                 let files = HubFiles::from_snapshot(&cache, &hub_repo(model), model.revision);
                 let config_text = check_files(&files, model).unwrap();
-                let file = onnx_file(&files, &model.onnx.unwrap()).unwrap();
+                let file = onnx_file(&files, model, &model.onnx.unwrap()).unwrap();
                 let session = OnnxModel::on_cpu(runtime, &file).unwrap();
                 let loaded = Loaded {
                     head: Head::Onnx(Box::new(session), ON_CPU),

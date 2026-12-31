@@ -855,7 +855,7 @@ mod onnx {
         // Read once, however many ways need it.
         let found = OnceCell::new();
         let file = || {
-            let read = || onnx_file(source.files, onnx);
+            let read = || onnx_file(source.files, source.model, onnx);
             found.get_or_init(read).clone()
         };
         let card = card(what, || addon.clone(), gate, source, |_| file());
@@ -876,7 +876,7 @@ mod onnx {
         source: Source<'a>,
     ) -> Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>> {
         card(what, addon, gate, source, |onnx| {
-            onnx_file(source.files, onnx)
+            onnx_file(source.files, source.model, onnx)
         })
     }
 
@@ -1742,12 +1742,14 @@ pub(crate) mod tests {
         // removes the blobs only it used and the refetch downloads them all
         // again. On Windows hf-hub copies instead of linking, the blobs
         // cannot be told apart from the older snapshot's, they stay, and the
-        // refetch reuses them (a HEAD, no GET).
-        let expected_gets = if cfg!(unix) {
-            2 * granite.files.len() as u64
-        } else {
-            granite.files.len() as u64
-        };
+        // refetch reuses them (a HEAD, no GET). In a folder the user provides
+        // no blob is removed either.
+        let expected_gets =
+            if cfg!(unix) && !crystalline_core::config::models_dir_is_user_provided() {
+                2 * granite.files.len() as u64
+            } else {
+                granite.files.len() as u64
+            };
         assert_eq!(
             gets.load(Ordering::SeqCst),
             expected_gets,
@@ -1768,7 +1770,8 @@ pub(crate) mod tests {
 
     /// The plain self-heal case: no older snapshot, the pinned download does
     /// not build, the whole repository directory is cleared and every file
-    /// is downloaded again, on every platform.
+    /// is downloaded again, on every platform. Not in a folder the user
+    /// provides, where the blobs stay.
     #[tokio::test]
     async fn a_failed_pinned_build_alone_in_the_cache_is_downloaded_again_in_full() {
         let granite = lookup_local_model("granite-embedding-97m-multilingual-r2").unwrap();
@@ -1783,9 +1786,14 @@ pub(crate) mod tests {
         .await
         .expect("the stub answers at once");
         assert!(result.is_err(), "what the stub serves is not a model");
+        let times = if crystalline_core::config::models_dir_is_user_provided() {
+            1
+        } else {
+            2
+        };
         assert_eq!(
             gets.load(Ordering::SeqCst),
-            2 * granite.files.len() as u64,
+            times * granite.files.len() as u64,
             "the cleared cache fetched every file a second time"
         );
     }
@@ -2029,11 +2037,36 @@ pub(crate) mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("y"));
             let (addon, gate) = (FakeAddOn::default(), Gate::new());
-            assert!(matches!(
-                refused(found("onnx test digest", &addon, &gate, &files)),
-                CpuReason::Fallback(why) if why.contains("run crystalline gpu install")
-            ));
+            let read = || crate::embed::models::DIGESTS_READ.get();
+            let before = read();
+            let reason = refused(found("onnx test digest", &addon, &gate, &files));
+            assert_eq!(read() - before, 1, "the large file is read once");
+            // The advice is another one for a model folder of the user's own.
+            let own_folder = crystalline_core::config::models_dir_is_user_provided();
+            let advice = crate::addon_facts::wrong_content_advice(own_folder);
+            let says = format!("wrong content, {advice}");
+            assert!(matches!(reason, CpuReason::Fallback(why) if why.contains(&says)));
             assert!(addon.sessions.borrow().is_empty());
+        }
+
+        /// Another install would bring no file for it, so the reason names
+        /// none.
+        #[test]
+        fn a_model_older_than_the_file_is_told_from_a_missing_file() {
+            let tmp = tempfile::tempdir().unwrap();
+            let granite = lookup_local_model("granite-embedding-97m-multilingual-r2").unwrap();
+            let older = "1111111111111111111111111111111111111111";
+            super::cache_from_main(tmp.path(), granite, older);
+            super::cache_at_pin(tmp.path(), granite);
+            let pinned = HubFiles::from_snapshot(tmp.path(), &hub_repo(granite), granite.revision);
+            std::fs::write(pinned.weights().unwrap(), "other weights").unwrap();
+            let files = HubFiles::from_snapshot(tmp.path(), &hub_repo(granite), older);
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            assert_eq!(
+                refused(found("onnx test older", &addon, &gate, &files)).to_string(),
+                "fallback: the index uses an older version of the model, and the add-on has no \
+                 file for it"
+            );
         }
 
         /// A file with the wrong content shows whether it was read: then the
@@ -2945,7 +2978,8 @@ pub(crate) mod tests {
                 let files = HubFiles::from_snapshot(&cache, &hub_repo(granite), granite.revision);
                 let config_text = check_files(&files, granite).unwrap();
                 let file =
-                    crate::embed::onnx_file::onnx_file(&files, &granite.onnx.unwrap()).unwrap();
+                    crate::embed::onnx_file::onnx_file(&files, granite, &granite.onnx.unwrap())
+                        .unwrap();
                 let encoder = Encoder {
                     loaded: Loaded::Onnx(
                         Box::new(OnnxModel::on_cpu(runtime, &file).unwrap()),

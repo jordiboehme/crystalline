@@ -49,12 +49,13 @@ pub use device::{
 pub use embed::{
     AddOnModel, Architecture, ChunkParams, EMBED_PAGE_SIZE, EmbedErrorKind, EmbedReport,
     EmbeddingProvider, LocalModel, ModelDownload, OnnxFile, OnnxFileCheck, OnnxFileState,
-    SnapshotChoice, cached_model_dirs, check_onnx_file, choose_snapshot, chunk_engram,
-    chunk_reflection, configured_model_id, download_local_model, download_onnx_file, hub_dir_name,
-    local_model, lookup_local_model, older_snapshot_warning, onnx_files_in_cache,
-    order_jobs_for_batching, provider_from_config, prune_model_cache, remove_onnx_file,
-    remove_stale_model_lock_dirs, retire_older_snapshots, run_embedding_pass,
-    run_embedding_pass_with_page, stale_model_lock_dirs, update_local_model,
+    OnnxFilesLock, SnapshotChoice, cached_model_dirs, check_onnx_file, choose_snapshot,
+    chunk_engram, chunk_reflection, configured_model_id, download_local_model, download_onnx_file,
+    hub_dir_name, local_model, lock_onnx_files, lookup_local_model, older_snapshot_warning,
+    onnx_files_in_cache, order_jobs_for_batching, provider_from_config, prune_model_cache,
+    remove_onnx_file, remove_stale_model_lock_dirs, replace_onnx_file, retire_older_snapshots,
+    run_embedding_pass, run_embedding_pass_with_page, settle_new_files, stale_model_lock_dirs,
+    update_local_model,
 };
 /// The size of the write pool, for the tests that fill it.
 #[cfg(feature = "postgres")]

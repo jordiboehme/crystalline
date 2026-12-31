@@ -15,8 +15,8 @@ use crystalline_core::addon::{self, AddonState};
 use crystalline_core::config;
 use crystalline_index::CpuReason;
 use crystalline_index::onnx::guard::{
-    PLUGIN_DLL, RUNTIME_DLL, Reads, TELEMETRY_SWITCH, VC_RUNTIME_FILES, VC_RUNTIME_INSTALLER,
-    VC_RUNTIME_MINIMUM, VcFile, VcVersion,
+    PLUGIN_DLL, RUNTIME_DLL, Reads, TELEMETRY_SWITCH, TRACING_SWITCH, VC_RUNTIME_FILES,
+    VC_RUNTIME_INSTALLER, VC_RUNTIME_MINIMUM, VcFile, VcVersion,
 };
 use crystalline_index::onnx::runtime::{Runtime, load_with, runtime};
 use crystalline_index::onnx::win;
@@ -53,7 +53,7 @@ fn in_child(name: &str, body: impl FnOnce(&Path)) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([&format!("onnx_runtime::{name}"), "--exact", "--nocapture"])
         .env(CHILD, "1")
-        .env(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1)
+        .envs([TELEMETRY_SWITCH, TRACING_SWITCH])
         .stdin(Stdio::null())
         .stdout(file.try_clone().unwrap())
         .stderr(file)
@@ -386,7 +386,7 @@ fn a_damaged_add_on_loads_nothing() {
             });
             assert_eq!(
                 refused(load_with(&Reads::system(copy.path()))),
-                format!("gpu add-on is damaged: {file}")
+                format!("gpu add-on is damaged: {file}, run crystalline gpu install")
             );
             nothing_is_loaded();
         }
@@ -462,10 +462,11 @@ fn the_runtime_refuses_to_load_without_the_telemetry_switch() {
         "the_runtime_refuses_to_load_without_the_telemetry_switch",
         |state_dir| {
             // SAFETY: on Windows the environment may be changed at any time.
-            unsafe { std::env::remove_var(TELEMETRY_SWITCH.0) };
+            unsafe { std::env::remove_var(TRACING_SWITCH.0) };
             assert_eq!(
                 refused(load_with(&Reads::system(state_dir))),
-                "telemetry could not be switched off, the add-on is not loaded"
+                "telemetry could not be switched off (ORT_RUNNING_UNIT_TESTS not set to 1), \
+                 the add-on is not loaded"
             );
             nothing_is_loaded();
         },

@@ -312,9 +312,9 @@ impl Engine {
                 .as_ref()
                 .filter(|h| h.repo == m.repo)
                 .and_then(|h| h.scorer.device())
-                .map(|d| d.to_string())
         });
-        Ok(json!({
+        use crystalline_index::addon_facts::{OnCard, card_checks, note_device};
+        let mut report = json!({
             "profile": profile,
             "model": model.map(|m| m.id),
             "pending_pairs": pending_pairs,
@@ -325,13 +325,19 @@ impl Engine {
             "load_retry": load_retry,
             "read_only": self.read_only,
             "embedding_pending": embedding_pending,
-            "device": device,
             "embedding_model": self.model_id,
             "line_floor": line_floor,
             "line_floor_missing": model.is_some() && line_floor.is_none(),
             "lines_embedded": lines_embedded,
             "lines_eligible": lines_eligible,
-        }))
+        });
+        note_device(
+            &mut report,
+            OnCard::Contradiction,
+            device.as_ref(),
+            &card_checks(),
+        );
+        Ok(report)
     }
 
     /// The line-similarity floor of the embedding model this engine stores

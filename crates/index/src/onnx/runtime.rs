@@ -192,6 +192,8 @@ fn hold(folder: &Path) -> Result<Vec<File>, NotHeld> {
 fn load(reads: &Reads) -> Result<Runtime, CpuReason> {
     let folder = folder_to_load(reads)?;
     let dir = folder.path.clone();
+    #[cfg(all(feature = "testing", feature = "local-embeddings"))]
+    super::testing::before_the_load();
     // `ort` panics where the library breaks its own rules. That is one more
     // reason for the CPU, not for the end of the caller.
     let runtime = with_no_error_dialogs(|| catch_unwind(AssertUnwindSafe(|| open(folder))))
@@ -230,7 +232,7 @@ fn open(folder: Folder) -> Result<Runtime, CpuReason> {
 }
 
 fn no_plug_in(why: &str) -> CpuReason {
-    CpuReason::Fallback(format!(
+    CpuReason::PlugIn(format!(
         "the graphics plug-in did not load: {}",
         one_line(why)
     ))
@@ -253,6 +255,17 @@ fn load_error(error: &LoadDynamicError) -> String {
 }
 
 fn listed(device: &Device<'_>) -> ListedDevice {
+    #[cfg(all(feature = "testing", feature = "local-embeddings"))]
+    {
+        super::testing::listed(read_device(device))
+    }
+    #[cfg(not(all(feature = "testing", feature = "local-embeddings")))]
+    {
+        read_device(device)
+    }
+}
+
+fn read_device(device: &Device<'_>) -> ListedDevice {
     let hardware = device.hardware_device();
     let (facts, plug_in) = meta::metadata(device);
     ListedDevice {
@@ -345,6 +358,10 @@ impl Runtime {
     /// that session inside `with_no_error_dialogs`: the plug-in loads the
     /// shader compiler there.
     pub fn developer_mode(&self) -> DeveloperMode {
+        #[cfg(all(feature = "testing", feature = "local-embeddings"))]
+        if super::testing::skips_developer_mode() {
+            return DeveloperMode::Off;
+        }
         read_developer_mode()
     }
 
@@ -381,7 +398,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::device::{OffBy, set_acceleration_setting};
     #[cfg(feature = "local-embeddings")]
-    use crate::onnx::guard::TELEMETRY_SWITCH;
+    use crate::onnx::guard::{TELEMETRY_SWITCH, TRACING_SWITCH};
 
     /// Names a state folder with the add-on, as in tests/it/onnx_runtime.rs.
     #[cfg(feature = "local-embeddings")]
@@ -395,7 +412,7 @@ pub(crate) mod tests {
 
     /// Runs `body` with the real library in a child process that runs only
     /// the test `name`: a process loads the library once, and the telemetry
-    /// switch must be there from its start. Says that it skips without the
+    /// switches must be there from its start. Says that it skips without the
     /// add-on.
     ///
     /// On another system than Windows the folder holds that system's two
@@ -419,7 +436,7 @@ pub(crate) mod tests {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([name, "--exact", "--nocapture", "--include-ignored"])
             .env(CHILD, "1")
-            .env(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1)
+            .envs([TELEMETRY_SWITCH, TRACING_SWITCH])
             .output()
             .unwrap();
         let said = [child.stdout, child.stderr].map(|s| String::from_utf8_lossy(&s).into_owned());

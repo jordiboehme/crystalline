@@ -114,6 +114,49 @@ A graceful stop waits up to 60 seconds for a share that is running. After that t
 
 A foreground `serve` that cannot bind its HTTP address stops with exit status 1 and an error. In a container that shows as a container that restarts at once. Look at the first lines of the log.
 
+## The GPU add-on on Windows
+
+This section is about the optional add-on that lets the local models run on a graphics card, see [Windows with the GPU add-on](deployment.md#windows-with-the-gpu-add-on). It exists only for Windows x64. On any other system the four commands end with exit code 2.
+
+| Command | What it does |
+|---|---|
+| `crystalline gpu install` | Downloads and installs the add-on and the model files it needs. It asks first, `--yes` skips the question. `--from <zip>` takes the add-on from a file. Run it again to repair a damaged add-on |
+| `crystalline gpu status` | Shows the add-on, its files, the graphics cards, which one fits and why another does not, and what the running daemon does. `--json` gives the same for a program |
+| `crystalline gpu retry` | Forgets the runs on the card that ended badly, so the next start tries the card again |
+| `crystalline gpu remove` | Removes the add-on and its model files |
+
+`install`, `remove` and `retry` stop a running daemon when they have to change something. It finishes a running share first. The next agent session starts it again. If you started it yourself, start it again the same way.
+
+To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason until then, also after you fixed the cause. The last row of the table has the one exception.
+
+`crystalline status` shows the device of each model. When a model is not on the card, the reason stands in brackets after `cpu`. Search still works in all these cases, because the model then runs on the CPU. Plain `device: cpu` means that the add-on is not installed.
+
+| Reason in `crystalline status` | What to do |
+|---|---|
+| `off by CRYSTALLINE_ACCELERATION`, `off by embeddings.acceleration` | Somebody switched it off. Remove the variable, or run `crystalline config unset embeddings.acceleration`, and restart Crystalline |
+| `no dedicated card: <why>` | Nothing. The computer has no card that fits: it is integrated, it has too little video memory, or Windows does not rank it first for high performance. `crystalline gpu status` lists all cards. The contradiction model needs 6144 MB, so it can stay on the CPU while the embedding model is on the card. `crystalline gpu install` then does not download its large file |
+| `only the running Crystalline uses the graphics card` | Nothing. A command that runs a model on its own always uses the CPU |
+| `Windows Developer Mode is on, the graphics card cannot be used with it` | Turn Developer Mode off in the Windows settings and restart Crystalline |
+| `could not read whether Windows Developer Mode is on` | This counts as on. Check that the user of the daemon may read the setting (`AllowDevelopmentWithoutDevLicense` in the registry) |
+| `could not confirm which graphics card ran: <why>` | The memory use of the cards did not show which one did the work. This can happen on a remote desktop, in a virtual machine or when another program uses the card heavily at that moment. Restart Crystalline when the computer is quiet |
+| `Crystalline ended twice while it used the graphics card, to try again run crystalline gpu retry` | Update the graphics driver, then run `crystalline gpu retry` |
+| `fallback: gpu add-on is for another version, run crystalline gpu install` | Run `crystalline gpu install`. This happens after an update by hand |
+| `fallback: gpu add-on is damaged: <file>, run crystalline gpu install` | Run `crystalline gpu install` |
+| `fallback: gpu add-on cannot be read now: <file>, maybe another program uses it, restart Crystalline to try again` | Often a virus scanner has the file open. Restart Crystalline |
+| `fallback: the Visual C++ runtime is missing`, `is too old`, or its version `cannot be read` | Install it from Microsoft: <https://aka.ms/vs/17/release/vc_redist.x64.exe>. Then restart Crystalline |
+| `fallback: the model file for the add-on is missing, run crystalline gpu install` | Run `crystalline gpu install`. For the contradiction model this happens when the check was turned on after the install |
+| `fallback: the model file for the add-on has the wrong content, ...` | Run `crystalline gpu install`. In a model folder of your own (`CRYSTALLINE_MODELS_DIR`) delete the file yourself first |
+| `fallback: the model file for the add-on cannot be read now, maybe another program uses it, restart Crystalline to try again` | Restart Crystalline |
+| `fallback: the index uses an older version of the model, and the add-on has no file for it` | Nothing. The model stays on the CPU. The current version of the model would need every engram embedded again, so Crystalline does not switch on its own |
+| `fallback: the add-on folder <folder> has letters that the graphics plug-in cannot read` | The path has letters that the language setting of Windows does not know. The models stay on the CPU |
+| `fallback: telemetry could not be switched off (<variable> not set to 1), the add-on is not loaded` | This should not happen. Please report it |
+| `fallback: Windows cannot open the graphics card with Direct3D 12: <why>` | Update the graphics driver |
+| `fallback: webgpu vectors differ by <value>`, `fallback: webgpu logits differ by <value>` | The card calculated wrong results, so it is not used. Update the graphics driver, and report it when that does not help |
+| `fallback: webgpu failed: <error>`, `fallback: onnxruntime did not load: <error>` | Update the graphics driver and restart Crystalline. Report it when it stays |
+| `webgpu failed at runtime: <error>` | The card failed after the model had loaded. The model now runs on the CPU. The embedding model gets one new try on the card without a restart, as soon as no other model uses the card. In all other cases restart Crystalline |
+
+`crystalline doctor` shows the same reasons for both models, and a warning where you can do something about it. The warnings do not count as problems. When you report a problem with the card, include the output of `crystalline gpu status` and of `crystalline status`. Read both before you send them, because they contain paths on your computer.
+
 ## Report a problem
 
 When you send a problem to the maintainers, include:

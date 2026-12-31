@@ -15,6 +15,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -25,19 +26,24 @@ use crystalline_core::config::{self, EmbeddingsConfig};
 use crystalline_core::update::display_path;
 use crystalline_index::addon_facts::{
     self, ADDON_EXISTS_HERE, BuildUse, CONTRADICTION_CARD_MEMORY_MB, EMBEDDING_CARD_MEMORY_MB,
-    VcRuntime,
+    Known, Measured, VcRuntime,
 };
+use crystalline_index::device::{CpuReason, DeveloperModeWhy, OffBy};
 use crystalline_index::nli::{NLI_MODELS, NliModel, NliProfile, nli_model, weights_cached};
 use crystalline_index::onnx::card::{Card, CardChoice, ListedDevice, choose_card};
 use crystalline_index::onnx::guard::{
     DeveloperMode, VC_RUNTIME_INSTALLER, VC_RUNTIME_MINIMUM, VcFile,
 };
-use crystalline_index::{AddOnModel, LocalModel, OnnxFileCheck, OnnxFileState, SnapshotChoice};
+use crystalline_index::{
+    AddOnModel, LocalModel, OnnxFileCheck, OnnxFileState, OnnxFilesLock, SnapshotChoice,
+};
 use crystalline_service::instance::{DaemonStop, SessionsHeld};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ExitWith;
+
+pub(crate) mod doctor;
 
 /// The exit code on a system without an add-on.
 const EXIT_NOT_HERE: u8 = 2;
@@ -109,12 +115,23 @@ impl ModelFiles {
             && let ModelFile::File { model, .. } = *file
             && file.must_be_fetched()
             && let Some(have_mb) = largest_mb
-            && have_mb < CONTRADICTION_CARD_MEMORY_MB
+            && let Some(why) = addon_facts::card_too_small(CONTRADICTION_CARD_MEMORY_MB, have_mb)
             && !can.onnx_cpu
         {
-            *file = ModelFile::TooLargeForTheCards { model, have_mb };
+            *file = ModelFile::TooLargeForTheCards { model, why };
         }
         self
+    }
+
+    /// The models whose file cannot be read now, each with the words for it.
+    /// It may be a good one, so nothing replaces it.
+    fn unreadable(&self) -> impl Iterator<Item = (&'static str, String)> {
+        self.each().filter_map(|file| match file {
+            ModelFile::File { model, check, .. } if check.state == OnnxFileState::Unreadable => {
+                Some((model.id(), file.problem()?.words()))
+            }
+            _ => None,
+        })
     }
 
     /// Whether the add-on has a file for one of them.
@@ -133,8 +150,8 @@ enum ModelFile {
     /// It has one, and no card of this machine can use it.
     TooLargeForTheCards {
         model: AddOnModel<'static>,
-        /// The most video memory a card here has, in megabytes.
-        have_mb: u64,
+        /// The reason of [`addon_facts::card_too_small`].
+        why: CpuReason,
     },
     /// This one has.
     File {
@@ -162,6 +179,16 @@ impl ModelFile {
         )
     }
 
+    /// Why the file cannot be used, in the words of a load.
+    fn problem(&self) -> Option<CpuReason> {
+        match self {
+            ModelFile::File {
+                check, user_folder, ..
+            } => addon_facts::model_file_problem(check.state, *user_folder),
+            _ => None,
+        }
+    }
+
     /// The setup in one line, `None` when the file is there or can be fetched.
     fn note(&self) -> Option<String> {
         match self {
@@ -180,17 +207,12 @@ impl ModelFile {
                     model.id()
                 ))
             }
-            ModelFile::TooLargeForTheCards { model, have_mb } => {
-                let cards = match have_mb {
-                    0 => "this machine has no graphics card with memory of its own".to_string(),
-                    mb => format!("no card of this machine has more than {mb} MB of video memory"),
-                };
-                Some(format!(
-                    "The model {} needs a dedicated graphics card with 8 GB or more, and {cards}. It stays \
-                     on the CPU, and its file for the add-on is not downloaded.",
-                    model.id()
-                ))
-            }
+            ModelFile::TooLargeForTheCards { model, why } => Some(format!(
+                "The model {} stays on the CPU, and its file for the add-on is not downloaded: \
+                 {}. A dedicated graphics card with 8 GB or more is large enough.",
+                model.id(),
+                why.words()
+            )),
             ModelFile::File { .. } => None,
         }
     }
@@ -207,19 +229,20 @@ enum Stop {
 }
 
 /// What a running daemon says about one model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct DaemonModel {
     /// `embedding` or `contradiction`.
     kind: &'static str,
     model: String,
     /// Where it runs, in the words of `crystalline status`; `None` while it is
-    /// not loaded. What a card proved about itself (the difference of its
-    /// vectors, its memory) belongs here once the daemon's status carries it.
+    /// not loaded.
     device: Option<String>,
+    /// What its check on the graphics card measured, while it is there.
+    measured: Option<Measured>,
 }
 
 /// The running daemon, as far as it answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Daemon {
     /// None runs.
     None,
@@ -248,11 +271,13 @@ struct Facts {
     developer_mode: DeveloperMode,
     telemetry_off: bool,
     marker: Option<Marker>,
-    /// Who switched the graphics card off, in the words of the device line.
-    off: Option<String>,
+    /// Who switched the graphics card off.
+    off: Option<OffBy>,
     daemon: Daemon,
     /// What this build does with the add-on.
     can: BuildUse,
+    /// The most video memory of a card, as [`Machine::largest_card_mb`] says.
+    largest_card_mb: Option<u64>,
 }
 
 /// Everything the commands do to the machine.
@@ -289,7 +314,11 @@ trait Machine {
     fn largest_card_mb(&self) -> Option<u64>;
     /// Asks the running daemon for its status, for a few seconds at most.
     async fn daemon(&self) -> Daemon;
-    async fn facts(&self) -> anyhow::Result<Facts>;
+    async fn facts(&self) -> anyhow::Result<Facts> {
+        self.facts_beside(self.daemon().await)
+    }
+    /// [`facts`](Self::facts) with what the daemon said already.
+    fn facts_beside(&self, daemon: Daemon) -> anyhow::Result<Facts>;
     /// Lists the graphics cards in a process of its own. Only `gpu status`
     /// may, because that process loads the add-on.
     async fn list_devices(&self) -> Devices;
@@ -350,6 +379,9 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
         ));
     }
     if addon_ready && !models.must_be_fetched() {
+        if let Some((model, why)) = models.unreadable().next() {
+            bail!("{model}: {why}. Nothing was changed");
+        }
         machine.say(&format!(
             "The GPU add-on {ADDON_VERSION} is installed and complete. Nothing to download."
         ));
@@ -400,7 +432,7 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
             && let Err(err) = machine.fetch_model_file(*model).await
         {
             missing.push(format!(
-                "the file of the model {} for the add-on is missing: {err:#}",
+                "the file of the model {} for the add-on is not ready: {err:#}",
                 model.id()
             ));
         }
@@ -420,8 +452,7 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
     machine.say(&render_checks(&facts));
     if !missing.is_empty() {
         bail!(
-            "{}. A model without its file runs on the CPU. Run crystalline gpu install again when \
-             the network works",
+            "{}. A model without its file runs on the CPU. Run crystalline gpu install again",
             missing.join(", and ")
         );
     }
@@ -555,7 +586,7 @@ fn render_checks(facts: &Facts) -> String {
         format!("  Visual C++ runtime: {}", vc_line(&facts.vc)),
         format!(
             "  Windows Developer Mode: {}",
-            developer_mode_line(facts.developer_mode, facts.can)
+            developer_mode_line(facts.developer_mode)
         ),
     ];
     lines.extend(model_lines(&facts.models).map(|line| format!("  {line}")));
@@ -571,12 +602,20 @@ fn next_start(facts: &Facts) -> String {
     if !card && !onnx_cpu {
         return NOT_USED_YET.to_string();
     }
-    if let Some(off) = &facts.off {
+    if let Some(off) = facts.off {
+        let off = CpuReason::Off(off);
         return format!("The graphics card is {off}, so the next start does not use the add-on.");
     }
     if facts.vc.problem().is_some() {
         return "The next start uses the add-on when the Visual C++ runtime is installed."
             .to_string();
+    }
+    // When another model has its file, the add-on is used all the same.
+    let usable = facts.models.each().filter(|file| file.note().is_none());
+    if usable.count() == facts.models.unreadable().count()
+        && let Some((_, why)) = facts.models.unreadable().next()
+    {
+        return format!("The next start of Crystalline does not use the add-on: {why}.");
     }
     match (card_closed(facts), onnx_cpu) {
         (None, _) => "The next start of Crystalline uses the add-on.".to_string(),
@@ -690,30 +729,31 @@ fn earlier_runs(mut marker: Option<Marker>, daemon: &Daemon) -> (u32, GpuAllowed
     (marker.bad_ends, allowed)
 }
 
+/// Every reason against the graphics card that is known without a DLL.
+fn problems(facts: &Facts) -> Vec<CpuReason> {
+    addon_facts::problems(&Known {
+        off: facts.off,
+        folder: &facts.folder,
+        addon: &facts.addon.state,
+        vc: &facts.vc,
+        telemetry_off: facts.telemetry_off,
+        bad_ends: earlier_runs(facts.marker.clone(), &facts.daemon).1 == GpuAllowed::No,
+        developer_mode: facts.developer_mode,
+    })
+}
+
 /// Why no graphics card is used, whatever cards there are; `None` when the
 /// cards decide.
 fn card_closed(facts: &Facts) -> Option<String> {
-    let why = if !facts.can.card {
-        NO_CARD_YET
-    } else if let Some(off) = &facts.off {
-        off
-    } else {
-        match facts.developer_mode {
-            DeveloperMode::On => "Windows Developer Mode is on",
-            DeveloperMode::Unknown => "could not read whether Windows Developer Mode is on",
-            DeveloperMode::Off
-                if earlier_runs(facts.marker.clone(), &facts.daemon).1 == GpuAllowed::No =>
-            {
-                "two runs on it ended badly, to try it again run crystalline gpu retry"
-            }
-            DeveloperMode::Off => return None,
-        }
-    };
-    Some(why.to_string())
+    if !facts.can.card {
+        return Some(NO_CARD_YET.to_string());
+    }
+    problems(facts).first().map(CpuReason::words)
 }
 
 /// Which card the rule takes for the model of this file, which needs so much
-/// video memory, or why none.
+/// video memory, or why none. The order is that of a load, which looks at the
+/// model's file last.
 fn choice(
     facts: &Facts,
     file: &ModelFile,
@@ -723,32 +763,21 @@ fn choice(
     match file {
         ModelFile::Remote => return Err("the embeddings come from a service".to_string()),
         ModelFile::None { .. } => return Err("this model has no file for the add-on".to_string()),
-        ModelFile::TooLargeForTheCards { have_mb, .. } => {
-            return Err(format!(
-                "the largest card has {have_mb} MB of video memory, {need_mb} MB are needed"
-            ));
-        }
-        ModelFile::File { check, .. } => match check.state {
-            OnnxFileState::Good => {}
-            OnnxFileState::Missing => {
-                return Err("its file is missing, run crystalline gpu install".to_string());
-            }
-            OnnxFileState::WrongContent => {
-                return Err(
-                    "its file has the wrong content, run crystalline gpu install".to_string(),
-                );
-            }
-            OnnxFileState::OlderModel => {
-                return Err("the index uses an older version of the model".to_string());
-            }
-        },
+        ModelFile::TooLargeForTheCards { .. } | ModelFile::File { .. } => {}
     }
     if let Some(why) = card_closed(facts) {
         return Err(why);
     }
-    match choose_card(listed, need_mb) {
-        CardChoice::Card(card) => Ok(card),
-        CardChoice::None(why) => Err(why.to_string()),
+    if let ModelFile::TooLargeForTheCards { why, .. } = file {
+        return Err(why.words());
+    }
+    let card = match choose_card(listed, need_mb) {
+        CardChoice::Card(card) => card,
+        CardChoice::None(why) => return Err(CpuReason::NoCard(why.to_string()).words()),
+    };
+    match file.problem() {
+        Some(why) => Err(why.words()),
+        None => Ok(card),
     }
 }
 
@@ -760,21 +789,17 @@ fn vc_line(vc: &VcRuntime) -> String {
     }
 }
 
-fn developer_mode_line(mode: DeveloperMode, can: BuildUse) -> String {
-    let start = match mode {
+fn developer_mode_line(mode: DeveloperMode) -> String {
+    let (start, why) = match mode {
         DeveloperMode::Off => return "off".to_string(),
-        DeveloperMode::On => {
-            "on. The graphics card is not used with it, because the plug-in would end Crystalline."
-        }
-        DeveloperMode::Unknown => {
-            "could not be read. That counts as on, and the graphics card is not used."
-        }
+        DeveloperMode::On => (
+            "on. The plug-in for the card would end Crystalline with it, so",
+            DeveloperModeWhy::On,
+        ),
+        DeveloperMode::Unknown => ("could not be read,", DeveloperModeWhy::Unknown),
     };
-    if can.onnx_cpu {
-        format!("{start} The add-on still runs the model on the CPU.")
-    } else {
-        format!("{start} The model runs on the CPU.")
-    }
+    let advice = CpuReason::DeveloperMode(why).advice().unwrap_or_default();
+    format!("{start} {advice}")
 }
 
 /// One line for each model that can need a file.
@@ -806,12 +831,15 @@ fn model_line(model: &ModelFile) -> String {
         OnnxFileState::Missing => {
             format!("missing, run crystalline gpu install to download it: {path}")
         }
-        OnnxFileState::WrongContent if *user_folder => format!(
-            "wrong content. The folder is your own, so delete the file yourself, then run \
-             crystalline gpu install: {path}"
+        OnnxFileState::WrongContent => format!(
+            "wrong content, {}: {path}",
+            addon_facts::wrong_content_advice(*user_folder)
         ),
-        OnnxFileState::WrongContent => {
-            format!("wrong content, run crystalline gpu install to replace it: {path}")
+        OnnxFileState::Unreadable => {
+            format!(
+                "cannot be read now, maybe another program uses it, restart Crystalline to try \
+                 again: {path}"
+            )
         }
         // `note` has said it.
         OnnxFileState::OlderModel => String::new(),
@@ -825,6 +853,12 @@ fn addon_line(state: &AddonState) -> String {
         AddonState::OtherVersion { found } => format!(
             "not installed for this version of Crystalline (found {}). To install it, {install}",
             found.join(", ")
+        ),
+        AddonState::Damaged {
+            file,
+            problem: problem @ FileProblem::Unreadable(_),
+        } => format!(
+            "{file} {problem}. Maybe another program uses it, restart Crystalline to try again"
         ),
         AddonState::Damaged { file, problem } => {
             format!("damaged, {file} {problem}. To repair it, {install}")
@@ -877,7 +911,7 @@ fn render_facts(facts: &Facts) -> String {
     }
     lines.push(format!(
         "Windows Developer Mode: {}",
-        developer_mode_line(facts.developer_mode, facts.can)
+        developer_mode_line(facts.developer_mode)
     ));
     lines.push(format!(
         "Telemetry of ONNX Runtime: {}",
@@ -933,17 +967,46 @@ fn render_devices(facts: &Facts, devices: &Devices) -> String {
         }
         Daemon::Answers(models) => {
             lines.push("Running Crystalline:".to_string());
-            lines.extend(models.iter().map(|model| {
-                format!(
+            for model in models {
+                lines.push(format!(
                     "  {} model {}: {}",
                     model.kind,
                     model.model,
                     model.device.as_deref().unwrap_or("not loaded")
-                )
-            }));
+                ));
+                lines.extend(model.measured.as_ref().map(measured_line));
+            }
         }
     }
     lines.join("\n")
+}
+
+/// What the check of a model on the card measured, in one line.
+fn measured_line(measured: &Measured) -> String {
+    let memory = match measured.rise_mb() {
+        Some(mb) => format!(
+            "The card's memory use changed by {mb:+} MB when the first model was loaded on it"
+        ),
+        None => "How the card's memory use changed is not known".to_string(),
+    };
+    let proven = if measured.proven {
+        ""
+    } else {
+        ", which does not prove that it is this card"
+    };
+    format!(
+        "    Its results on the card differ from the expected ones by {} at most. {memory}{proven}.",
+        plain_number(measured.largest_difference)
+    )
+}
+
+/// A small number without an exponent, with two digits that count.
+fn plain_number(number: f32) -> String {
+    if number == 0.0 || !number.is_finite() {
+        return number.to_string();
+    }
+    let zeros = (-number.abs().log10().floor()).max(0.0) as usize;
+    format!("{number:.*}", zeros + 1)
 }
 
 fn card_line(card: &ListedDevice) -> String {
@@ -1064,7 +1127,7 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
             DeveloperMode::Unknown => "unreadable",
         },
         "telemetry_off": facts.telemetry_off,
-        "switched_off": facts.off,
+        "switched_off": facts.off.map(|by| CpuReason::Off(by).to_string()),
         "earlier_runs": {
             "bad_ends": bad_ends,
             "open": facts.marker.as_ref().is_some_and(|marker| marker.open),
@@ -1082,6 +1145,7 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
                 "kind": model.kind,
                 "model": model.model,
                 "device": model.device,
+                "card_check": model.measured,
             })).collect::<Vec<_>>(),
         },
     })
@@ -1100,6 +1164,7 @@ fn model_file_json(file: &ModelFile) -> Value {
                 OnnxFileState::Good => "ok",
                 OnnxFileState::Missing => "missing",
                 OnnxFileState::WrongContent => "wrong_content",
+                OnnxFileState::Unreadable => "unreadable",
                 OnnxFileState::OlderModel => "older_model",
             },
             Some(display_path(&check.path)),
@@ -1131,6 +1196,8 @@ fn daemon_models(status: &Value) -> Vec<DaemonModel> {
             kind,
             model: part[key].as_str()?.to_string(),
             device: part["device"].as_str().map(str::to_string),
+            // An older daemon has none, a newer one may say it another way.
+            measured: Measured::deserialize(&part["card_check"]).ok(),
         })
     })
     .collect()
@@ -1149,11 +1216,25 @@ struct Here {
     embeddings: EmbeddingsConfig,
     /// The model of the contradiction check, `None` while it is off.
     contradiction: Option<&'static NliModel>,
+    /// See [`Here::lock_files`].
+    files_lock: OnceLock<OnnxFilesLock>,
 }
 
 impl Here {
+    /// With the settings of the config file and the environment. Enough for a
+    /// command that no setting changes.
     fn new(config: Option<&Path>) -> anyhow::Result<Self> {
-        let cfg = crate::cmd::load(config)?.effective;
+        Self::with(config, &crate::cmd::load(config)?.effective)
+    }
+
+    /// With the settings the running Crystalline has: on Postgres they are in
+    /// the database, and doctor reads them the same way.
+    async fn with_all_settings(config: Option<&Path>) -> anyhow::Result<Self> {
+        let loaded = crystalline_service::config_for_report(config).await?;
+        Self::with(config, &loaded.effective)
+    }
+
+    fn with(config: Option<&Path>, cfg: &config::GlobalConfig) -> anyhow::Result<Self> {
         crystalline_index::device::set_acceleration_setting(cfg.acceleration_off());
         Ok(Self {
             config: config.map(Path::to_path_buf),
@@ -1161,8 +1242,9 @@ impl Here {
             cache_dir: config::cache_dir()?,
             models_dir: config::models_dir()?,
             user_folder: config::models_dir_is_user_provided(),
-            embeddings: crate::cmd::embeddings_config(&cfg),
+            embeddings: crate::cmd::embeddings_config(cfg),
             contradiction: NliProfile::from_setting(cfg.evolve_contradictions()).map(nli_model),
+            files_lock: OnceLock::new(),
         })
     }
 
@@ -1177,6 +1259,20 @@ impl Here {
             }
         }
         Ok(())
+    }
+
+    /// The lock on the model files, taken once and kept until this command
+    /// ends, so it holds over both models. `None` in a folder the user
+    /// provides, where nothing is replaced.
+    fn lock_files(&self) -> anyhow::Result<Option<&OnnxFilesLock>> {
+        if self.user_folder {
+            return Ok(None);
+        }
+        if let Some(lock) = self.files_lock.get() {
+            return Ok(Some(lock));
+        }
+        let lock = crystalline_index::lock_onnx_files(&self.models_dir)?;
+        Ok(Some(self.files_lock.get_or_init(|| lock)))
     }
 
     fn checked(&self, model: AddOnModel<'static>, base_missing: bool) -> anyhow::Result<ModelFile> {
@@ -1287,7 +1383,12 @@ impl Machine for Here {
     }
 
     async fn fetch_model_file(&self, model: AddOnModel<'static>) -> anyhow::Result<()> {
+        // Before the first download.
+        let lock = self.lock_files()?;
         self.fetch_base(model).await?;
+        if let Some(lock) = lock {
+            crystalline_index::settle_new_files(lock, &self.models_dir, model)?;
+        }
         let check = || crystalline_index::check_onnx_file(&self.models_dir, model);
         // Looked at only now: with the model's own files there, the index may
         // turn out to use an older version, which has no such file.
@@ -1296,8 +1397,15 @@ impl Machine for Here {
             FileStep::Refuse => {
                 bail!("the model file in your own model folder has the wrong content, delete it")
             }
+            FileStep::Wait => bail!(
+                "it cannot be read now, maybe another program uses it, so it was not replaced"
+            ),
+            // The bad one goes after the new one was checked.
             FileStep::Replace => {
-                crystalline_index::remove_onnx_file(&self.models_dir, model)?;
+                if let Some(lock) = &lock {
+                    crystalline_index::replace_onnx_file(lock, &self.models_dir, model).await?;
+                }
+                return Ok(());
             }
             FileStep::Download => {}
         }
@@ -1305,6 +1413,7 @@ impl Machine for Here {
         match check().map(|found| found.state) {
             Some(OnnxFileState::Good | OnnxFileState::OlderModel) | None => Ok(()),
             Some(OnnxFileState::Missing) => bail!("the download did not arrive in the model cache"),
+            Some(OnnxFileState::Unreadable) => bail!("the downloaded file cannot be read now"),
             Some(OnnxFileState::WrongContent) => {
                 if !self.user_folder {
                     let _ = crystalline_index::remove_onnx_file(&self.models_dir, model);
@@ -1390,7 +1499,7 @@ impl Machine for Here {
         .await
     }
 
-    async fn facts(&self) -> anyhow::Result<Facts> {
+    fn facts_beside(&self, daemon: Daemon) -> anyhow::Result<Facts> {
         Ok(Facts {
             folder: addon::addon_dir(&self.state_dir),
             addon: self.examine(),
@@ -1399,10 +1508,10 @@ impl Machine for Here {
             developer_mode: addon_facts::developer_mode(),
             telemetry_off: addon_facts::telemetry_is_off(),
             marker: self.marker(),
-            off: crystalline_index::device::acceleration_off()
-                .map(|by| crystalline_index::CpuReason::Off(by).to_string()),
-            daemon: self.daemon().await,
+            off: crystalline_index::device::acceleration_off(),
+            daemon,
             can: self.build_use(),
+            largest_card_mb: self.largest_card_mb(),
         })
     }
 
@@ -1437,8 +1546,10 @@ async fn daemon_answer(
 enum FileStep {
     Nothing,
     Download,
-    /// Remove the bad one, then download.
+    /// Download a new one, then remove the bad one.
     Replace,
+    /// It cannot be read now, and it may be a good one.
+    Wait,
     /// A bad one in a folder the user provides.
     Refuse,
 }
@@ -1447,6 +1558,7 @@ fn file_step(state: Option<OnnxFileState>, user_folder: bool) -> FileStep {
     match state {
         None | Some(OnnxFileState::Good | OnnxFileState::OlderModel) => FileStep::Nothing,
         Some(OnnxFileState::Missing) => FileStep::Download,
+        Some(OnnxFileState::Unreadable) => FileStep::Wait,
         Some(OnnxFileState::WrongContent) if user_folder => FileStep::Refuse,
         Some(OnnxFileState::WrongContent) => FileStep::Replace,
     }
@@ -1517,11 +1629,7 @@ fn crashed(code: Option<i32>) -> bool {
 fn list_here() -> Devices {
     match addon_facts::list_devices() {
         Ok(listed) => Devices::Listed(listed),
-        Err(crystalline_index::CpuReason::NoAddon) => {
-            Devices::Unknown("the add-on is not installed".to_string())
-        }
-        Err(crystalline_index::CpuReason::Fallback(why)) => Devices::Unknown(why),
-        Err(why) => Devices::Unknown(why.to_string()),
+        Err(why) => Devices::Unknown(why.words()),
     }
 }
 
@@ -1538,13 +1646,14 @@ pub(crate) async fn run(command: crate::GpuCommand, json: bool) -> anyhow::Resul
     }
     match command {
         Install { from, yes, config } => {
-            install(&Here::new(config.as_deref())?, from.as_deref(), yes).await
+            let here = Here::with_all_settings(config.as_deref()).await?;
+            install(&here, from.as_deref(), yes).await
         }
         Remove { config } => remove(&Here::new(config.as_deref())?).await,
-        Status { config } => status(&Here::new(config.as_deref())?, json).await,
+        Status { config } => status(&Here::with_all_settings(config.as_deref()).await?, json).await,
         ListCards { config } => {
             // For the settings that switch the card off.
-            Here::new(config.as_deref())?;
+            Here::with_all_settings(config.as_deref()).await?;
             println!("{}", serde_json::to_string(&list_here())?);
             Ok(())
         }

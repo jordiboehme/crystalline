@@ -14,7 +14,7 @@ Visual C++ runtime: ok (14.44.35211.0)
   MSVCP140_ATOMIC_WAIT.dll: 14.44
   VCRUNTIME140.dll: 14.44
   VCRUNTIME140_1.dll: 14.44
-Windows Developer Mode: could not be read. That counts as on, and the graphics card is not used. The add-on still runs the model on the CPU.
+Windows Developer Mode: could not be read, that counts as on, so the graphics card is not used
 Telemetry of ONNX Runtime: off for this process
 Earlier runs on the graphics card: none ended badly
 Graphics cards:

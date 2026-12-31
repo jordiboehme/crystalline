@@ -39,7 +39,8 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The environment variable that forces the CPU when set to `off`.
+/// The environment variable that forces the CPU when set to `off`: on an
+/// Apple Silicon Mac, and on Windows x64 with the GPU add-on.
 pub const ACCELERATION_ENV: &str = "CRYSTALLINE_ACCELERATION";
 
 /// The setting that forces the CPU when it is `off`.
@@ -122,6 +123,9 @@ pub enum CpuReason {
     BadEnds,
     /// The GPU, or ONNX Runtime, was tried and refused: the reason, one line.
     Fallback(String),
+    /// The add-on's library is usable and its graphics plug-in is not: the
+    /// reason, one line.
+    PlugIn(String),
     /// The model loaded on the GPU or in ONNX Runtime on the CPU, then an
     /// inference call failed there and the model moved to candle on the CPU,
     /// for the rest of the process or until its one new load: the whole
@@ -152,8 +156,55 @@ impl fmt::Display for CpuReason {
                 "Crystalline ended twice while it used the graphics card, \
                      to try again run crystalline gpu retry",
             ),
-            CpuReason::Fallback(why) => write!(f, "fallback: {why}"),
+            CpuReason::Fallback(why) | CpuReason::PlugIn(why) => write!(f, "fallback: {why}"),
             CpuReason::NotProven(phrase) | CpuReason::Runtime(phrase) => f.write_str(phrase),
+        }
+    }
+}
+
+impl CpuReason {
+    /// The reason for a line that needs no `fallback: ` before it.
+    pub fn words(&self) -> String {
+        match self {
+            CpuReason::NoAddon => "the add-on is not installed".to_string(),
+            CpuReason::Fallback(why) | CpuReason::PlugIn(why) => why.clone(),
+            reason => reason.to_string(),
+        }
+    }
+
+    /// Whether this keeps a model off the graphics card and leaves ONNX
+    /// Runtime on the CPU usable, for a reason that is known before a load.
+    pub fn closes_only_the_card(&self) -> bool {
+        matches!(
+            self,
+            CpuReason::BadEnds
+                | CpuReason::DeveloperMode(_)
+                | CpuReason::NoCard(_)
+                | CpuReason::PlugIn(_)
+        )
+    }
+
+    /// What to do, or what follows, where [`words`](Self::words) do not say
+    /// it already.
+    pub fn advice(&self) -> Option<&'static str> {
+        match self {
+            CpuReason::DeveloperMode(DeveloperModeWhy::On) => Some(
+                "turn Developer Mode off in Windows settings to use the graphics card; the \
+                 models run on the CPU until then",
+            ),
+            CpuReason::DeveloperMode(DeveloperModeWhy::Unknown) => {
+                Some("that counts as on, so the graphics card is not used")
+            }
+            _ => None,
+        }
+    }
+
+    /// The words with the advice.
+    pub fn explained(&self) -> String {
+        let words = self.words();
+        match self.advice() {
+            Some(advice) => format!("{words}: {advice}"),
+            None => words,
         }
     }
 }
@@ -208,7 +259,7 @@ impl DeviceReport {
     /// The fallback reason, when the GPU was tried and refused at load.
     pub fn fallback(&self) -> Option<&str> {
         match &self.reason {
-            Some(CpuReason::Fallback(r)) => Some(r),
+            Some(CpuReason::Fallback(r) | CpuReason::PlugIn(r)) => Some(r),
             _ => None,
         }
     }
@@ -550,6 +601,7 @@ mod loader {
     fn is_warning(reason: &CpuReason) -> bool {
         match reason {
             CpuReason::Fallback(_)
+            | CpuReason::PlugIn(_)
             | CpuReason::DeveloperMode(_)
             | CpuReason::NotProven(_)
             | CpuReason::BadEnds => true,

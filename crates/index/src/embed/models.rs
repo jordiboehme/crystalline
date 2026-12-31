@@ -446,10 +446,18 @@ fn is_loaded_snapshot(snapshot_dir: &Path) -> bool {
         .contains(&dir)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many files this thread has read for [`sha256_file`].
+    pub(crate) static DIGESTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The SHA-256 of a file in lowercase hex, `None` when it cannot be read.
 pub(crate) fn sha256_file(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
+    #[cfg(test)]
+    DIGESTS_READ.with(|count| count.set(count.get() + 1));
     let mut file = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];

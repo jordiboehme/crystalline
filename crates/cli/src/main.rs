@@ -1703,10 +1703,10 @@ enum GpuCommand {
     /// state is ok, missing, wrong_size, wrong_content, foreign or
     /// unreadable).
     ///
-    /// model_file: model, state (ok, missing, wrong_content, older_model,
-    /// none_for_this_model, no_card_for_this_model, not_needed), path. This is
-    /// the embedding model. contradiction_model_file: the same for the
-    /// contradiction model, or null while evolve.contradictions is off.
+    /// model_file: model, state (ok, missing, wrong_content, unreadable,
+    /// older_model, none_for_this_model, no_card_for_this_model, not_needed),
+    /// path. This is the embedding model. contradiction_model_file: the same
+    /// for the contradiction model, or null while evolve.contradictions is off.
     ///
     /// vc_runtime: usable, version, needed, files (name, state, version;
     /// state is ok, missing, too_old or unreadable), problem, installer.
@@ -1731,8 +1731,16 @@ enum GpuCommand {
     /// beside that of the embedding model.
     ///
     /// daemon: running, answers (false when it runs and does not say its
-    /// status within a few seconds), models (kind, model, device; device is null while
-    /// the model is not loaded).
+    /// status within a few seconds), models (kind, model, device, card_check;
+    /// device is null while the model is not loaded).
+    ///
+    /// card_check: what the check of the model on the graphics card measured,
+    /// or null when it is not there. card, adapter, largest_difference (between the
+    /// results and the expected ones), took_ms, proven (whether the memory
+    /// use showed that it was this card), memory_rise (of every card: name,
+    /// adapter, software, local_mb in its own memory, non_local_mb in the
+    /// memory of the computer), measured when the first of the models that
+    /// are on the card now was loaded.
     ///
     /// Exit codes: 0 shown, whatever it says; 1 failed; 2 there is no add-on
     /// for this system.
@@ -2654,14 +2662,19 @@ impl std::fmt::Display for ExitWith {
 impl std::error::Error for ExitWith {}
 
 fn main() -> std::process::ExitCode {
-    // The optional GPU add-on's DLLs read this once, while they load, and
-    // are refused without it.
+    // The optional GPU add-on's DLLs read these while they load, and are
+    // refused without them. The first is the documented switch for the
+    // telemetry of ONNX Runtime. The second is an internal signal of its own
+    // tests: onnxruntime.dll writes three events to the tracing of Windows at
+    // each load, and the documented switch does not stop them. The CI job
+    // gpu-addon looks for both kinds of telemetry.
     // SAFETY: the first statement of the program, so no other thread exists
     // that could read or write the environment. `runtime` reads it back.
     #[cfg(all(windows, target_arch = "x86_64"))]
     unsafe {
-        let (name, value) = crystalline_index::onnx::guard::TELEMETRY_SWITCH;
-        std::env::set_var(name, value);
+        use crystalline_index::onnx::guard::{TELEMETRY_SWITCH, TRACING_SWITCH};
+        std::env::set_var(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1);
+        std::env::set_var(TRACING_SWITCH.0, TRACING_SWITCH.1);
     }
     // SAFETY: still the start of the process, before clap, the tracing
     // subscriber, any tokio runtime or any other thread starts, so nothing
@@ -8895,8 +8908,8 @@ mod tests {
         );
     }
 
-    /// ONNX Runtime and its graphics plug-in read the switch once, while they
-    /// load, so it must be there before anything can load them, and before a
+    /// ONNX Runtime and its graphics plug-in read the switches while they
+    /// load, so they must be there before anything can load them, and before a
     /// second thread exists that could read the environment.
     #[test]
     fn main_switches_the_add_on_telemetry_off_before_anything_else() {
@@ -8908,15 +8921,16 @@ mod tests {
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with("//"))
-            .take(5)
+            .take(6)
             .collect();
         assert_eq!(
             code,
             [
                 r#"#[cfg(all(windows, target_arch = "x86_64"))]"#,
                 "unsafe {",
-                "let (name, value) = crystalline_index::onnx::guard::TELEMETRY_SWITCH;",
-                "std::env::set_var(name, value);",
+                "use crystalline_index::onnx::guard::{TELEMETRY_SWITCH, TRACING_SWITCH};",
+                "std::env::set_var(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1);",
+                "std::env::set_var(TRACING_SWITCH.0, TRACING_SWITCH.1);",
                 "}",
             ]
         );
