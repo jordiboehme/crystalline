@@ -512,7 +512,7 @@ async fn install_brings_the_contradiction_file_only_while_the_check_is_on() {
 /// The file has 1.1 GB, so nobody downloads it for nothing.
 #[tokio::test]
 async fn the_contradiction_file_comes_only_for_a_card_that_can_use_it() {
-    const ONLY_A_CARD: &str = "The file of the contradiction model is used only by a graphics card \
+    const ONLY_A_CARD: &str = "The file of the contradiction model is used only by a dedicated graphics card \
                                with 8 GB or more.";
     const FETCH: &str = "fetch the contradiction model file";
     let card_only = BuildUse {
@@ -528,8 +528,8 @@ async fn the_contradiction_file_comes_only_for_a_card_that_can_use_it() {
             Some(5955),
             false,
             "stays on the CPU, and its file for the add-on is not downloaded: no dedicated card: \
-             the largest one has 5955 MB of video memory, 6144 MB are needed. A graphics card \
-             with 8 GB or more is large enough.",
+             the largest one has 5955 MB of video memory, 6144 MB are needed. A dedicated \
+             graphics card with 8 GB or more is large enough.",
         ),
         (
             card_only,

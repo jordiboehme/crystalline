@@ -11,7 +11,7 @@
 //! All sessions share the one device that the plug-in has open. When the
 //! driver resets, every session loses it, whichever model caused that, and
 //! each model leaves the card with its next call. The plug-in opens a new
-//! device only when no session is left, see [`Gate::is_empty`].
+//! device only after no session was left, see [`Gate::emptied`].
 //!
 //! A run that ended while a model was on the card is remembered on disk
 //! ([`CardUse`]), and after two of them the gate stays closed. One process
@@ -179,12 +179,26 @@ impl Gate {
         }
     }
 
-    /// Whether no session is on the card, also none that is just ending, so
-    /// the next one opens the card anew and is proven again. Never waits: it
-    /// says no while somebody else looks.
-    pub(crate) fn is_empty(&self) -> bool {
-        let state = self.sessions.state.try_lock();
-        state.is_ok_and(|state| state.count == 0 && !state.left)
+    /// How often the last session left the card in this process. After it the
+    /// next one opens the card anew and is proven again. Never waits: `None`
+    /// while somebody else looks, and for good when the process ends.
+    pub(crate) fn emptied(&self) -> Option<u64> {
+        let state = self.sessions.state.try_lock().ok()?;
+        (!state.left).then_some(state.emptied)
+    }
+
+    /// A model gives the card up while it runs. Call it before its session
+    /// goes. Until the card is empty it counts as not proven, so the earlier
+    /// bad ends stay in the note. Answers how often the card was empty before.
+    #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
+    pub(crate) fn lost(&self) -> u64 {
+        let mut state = lock(&self.sessions.state);
+        state.lost = true;
+        state.proven_since = None;
+        if let Some((note, _)) = &mut state.note {
+            note.on_card_lost();
+        }
+        state.emptied
     }
 
     /// The process ends in good order. See [`leave_card`](super::leave_card).
@@ -451,6 +465,11 @@ struct State {
     note: Option<(CardUse, GpuAllowed)>,
     /// When the card was proven that the living sessions are on.
     proven_since: Option<Instant>,
+    /// A model gave the card up while it ran. It holds until the last session
+    /// ends, because they all share the device.
+    lost: bool,
+    /// How often the last session ended.
+    emptied: u64,
     /// The process ends, and the note is closed for good.
     left: bool,
 }
@@ -506,6 +525,9 @@ impl Sessions {
     /// when it closes.
     fn proven(&self, now: Instant) {
         let mut state = lock(&self.state);
+        if state.lost {
+            return;
+        }
         state.proven_since.get_or_insert(now);
         if let Some((note, _)) = &mut state.note {
             note.on_card_proven();
@@ -647,6 +669,8 @@ impl Drop for Counted {
         if state.count == 0 {
             state.kept = Kept::default();
             state.proven_since = None;
+            state.lost = false;
+            state.emptied += 1;
             self.0.ended.notify_all();
         }
     }
@@ -1096,19 +1120,49 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_gate_is_empty_only_without_any_session() {
+    fn a_gate_counts_how_often_the_card_became_empty() {
         let (addon, gate) = (FakeAddOn::default(), Gate::new());
-        assert!(gate.is_empty());
+        assert_eq!(gate.emptied(), Some(0));
         let model = load("gate test empty", &gate, &addon, 0.0).unwrap();
-        assert!(!gate.is_empty());
+        let other = load("gate test empty too", &gate, &addon, 0.0).unwrap();
         drop(model);
-        assert!(gate.is_empty());
+        assert_eq!(gate.emptied(), Some(0), "one is still there");
+        drop(other);
+        assert_eq!(gate.emptied(), Some(1));
+        let model = load("gate test empty", &gate, &addon, 0.0).unwrap();
+        assert_eq!(gate.emptied(), Some(1));
+        drop(model);
+        assert_eq!(gate.emptied(), Some(2));
         // It asks before a search, which must not wait for a slow disk.
         let looks = lock(&gate.sessions.state);
-        assert!(!gate.is_empty());
+        assert_eq!(gate.emptied(), None);
         drop(looks);
         gate.leave();
-        assert!(!gate.is_empty());
+        assert_eq!(gate.emptied(), None);
+    }
+
+    /// The next session after a reset of the driver may end the process, and
+    /// the next start must then count one bad end more, not the first one.
+    #[test]
+    fn a_card_that_a_model_gave_up_keeps_the_bad_ends() {
+        for loads_again in [false, true] {
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            addon.a_run_ends_badly();
+            let model = load("gate test lost", &gate, &addon, 0.0).unwrap();
+            let other = load("gate test lost too", &gate, &addon, 0.0).unwrap();
+            assert_eq!(gate.lost(), 0);
+            drop(model);
+            // A load beside the lost device proves nothing.
+            let third = loads_again.then(|| load("gate test beside", &gate, &addon, 0.0).unwrap());
+            gate.healthy(Instant::now() + HEALTHY_AFTER * 2);
+            drop((other, third));
+            let note = addon.note().unwrap();
+            assert_eq!((note.bad_ends, note.open), (1, false));
+
+            // A new device is a new chance.
+            drop(load("gate test lost", &gate, &addon, 0.0).unwrap());
+            assert_eq!(addon.note().unwrap().bad_ends, 0);
+        }
     }
 
     #[test]

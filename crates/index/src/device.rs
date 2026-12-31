@@ -702,8 +702,7 @@ mod slot {
     /// The models that got their one [`Return`] in this process, by name.
     static RETURNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-    /// One new load on the GPU for a model that lost it together with another
-    /// one. It starts with a call, runs on a thread of its own, and no call
+    /// One new load on the GPU for a model that lost it. It starts with a call, runs on a thread of its own, and no call
     /// waits for it: they run on the CPU until the new model is there. Once
     /// for each model in a process, whatever comes of it.
     pub(crate) struct Return<T> {
@@ -765,6 +764,8 @@ mod slot {
         what: &'static str,
         place: Arc<Place<T>>,
         back: Mutex<Option<Return<T>>>,
+        /// See [`ModelSlot::losing`].
+        losing: Option<Box<dyn Fn() + Send + Sync>>,
         rebuild: Rebuild<T>,
         error: fn(String) -> IndexError,
         injected: AtomicUsize,
@@ -780,6 +781,9 @@ mod slot {
         /// `None` once the GPU model was given up and the CPU rebuild failed.
         model: Option<Arc<T>>,
         report: DeviceReport,
+        /// Counts the models that came with a [`Return`], so a late failure of
+        /// an earlier one does not throw this one out.
+        turn: u64,
     }
 
     impl<T: Send + Sync + 'static> ModelSlot<T> {
@@ -799,14 +803,27 @@ mod slot {
                     live: RwLock::new(Live {
                         model: Some(Arc::new(model)),
                         report,
+                        turn: 0,
                     }),
                     swap: Mutex::new(()),
                 }),
                 back: Mutex::new(None),
+                losing: None,
                 rebuild: Box::new(rebuild),
                 error,
                 injected: AtomicUsize::new(0),
             }
+        }
+
+        /// The same slot with a call for the moment when a graphics card of
+        /// the add-on is given up, before the model leaves it.
+        #[cfg_attr(
+            not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)),
+            allow(dead_code)
+        )]
+        pub(crate) fn losing(mut self, told: impl Fn() + Send + Sync + 'static) -> ModelSlot<T> {
+            self.losing = Some(Box::new(told));
+            self
         }
 
         /// The same slot with a way back to the GPU.
@@ -838,7 +855,9 @@ mod slot {
             }
             let place = self.place.clone();
             let load = move || {
-                tracing::info!("{what}: trying the gpu once more, another model took it away");
+                tracing::info!(
+                    "{what}: trying the gpu once more, no model uses the lost device any more"
+                );
                 let earlier = forget_runtime_failure(what);
                 let loaded = catch_unwind(AssertUnwindSafe(back.load)).unwrap_or(None);
                 let Some((model, report)) = loaded else {
@@ -853,9 +872,11 @@ mod slot {
                 };
                 let _swap = place.swap.lock().unwrap_or_else(|e| e.into_inner());
                 tracing::info!("{what}: running on {report} again");
-                *place.live.write().unwrap_or_else(|e| e.into_inner()) = Live {
+                let mut live = place.live.write().unwrap_or_else(|e| e.into_inner());
+                *live = Live {
                     model: Some(Arc::new(model)),
                     report,
+                    turn: live.turn + 1,
                 };
             };
             let thread = std::thread::Builder::new().name("model-return".to_string());
@@ -871,18 +892,30 @@ mod slot {
         }
 
         /// Run one inference call on the current model, moving the model to
-        /// the CPU and retrying once there when the call fails on the GPU.
+        /// the CPU and retrying once there when the call fails on the GPU. A
+        /// call that fails so late that the model is back on the GPU is
+        /// retried on that one.
         pub fn run<R>(&self, call: impl Fn(&T) -> Result<R>) -> Result<R> {
-            let (model, kind, given_up) = {
+            loop {
+                if let Some(done) = self.run_once(&call)? {
+                    return Ok(done);
+                }
+            }
+        }
+
+        /// One try of [`run`](Self::run), or nothing when another model came
+        /// to the GPU in that time, which happens once.
+        fn run_once<R>(&self, call: &impl Fn(&T) -> Result<R>) -> Result<Option<R>> {
+            let (model, kind, given_up, turn) = {
                 let live = self.read();
                 let given_up = matches!(live.report.reason, Some(CpuReason::Runtime(_)));
-                (live.model.clone(), live.report.kind, given_up)
+                (live.model.clone(), live.report.kind, given_up, live.turn)
             };
             if given_up {
                 self.try_return();
             }
             let cause = match model {
-                Some(model) if kind == DeviceKind::Cpu => return call(&model),
+                Some(model) if kind == DeviceKind::Cpu => return call(&model).map(Some),
                 Some(model) => {
                     let attempt = catch_unwind(AssertUnwindSafe(|| {
                         if self.take_injected() {
@@ -891,7 +924,7 @@ mod slot {
                         call(&model)
                     }));
                     match attempt {
-                        Ok(Ok(out)) => return Ok(out),
+                        Ok(Ok(out)) => return Ok(Some(out)),
                         Ok(Err(e)) => Some(format!(
                             "{} failed at runtime: {}",
                             kind.as_str(),
@@ -906,8 +939,10 @@ mod slot {
                 }
                 None => None,
             };
-            let cpu = self.move_to_cpu(cause)?;
-            call(&cpu)
+            match self.move_to_cpu(turn, cause)? {
+                Some(cpu) => call(&cpu).map(Some),
+                None => Ok(None),
+            }
         }
 
         /// Make the next `calls` inference calls on the GPU fail as if the GPU
@@ -926,15 +961,20 @@ mod slot {
 
         /// The CPU model, rebuilding it once when the slot still holds the GPU
         /// model (or none). `cause` is the failure that gave up the GPU; `None`
-        /// when an earlier call already gave it up.
-        fn move_to_cpu(&self, cause: Option<String>) -> Result<Arc<T>> {
+        /// when an earlier call already gave it up. `turn` is the model that
+        /// the call ran on, and nothing comes back when the slot has another
+        /// one on the GPU by now.
+        fn move_to_cpu(&self, turn: u64, cause: Option<String>) -> Result<Option<Arc<T>>> {
             let _swap = self.place.swap.lock().unwrap_or_else(|e| e.into_inner());
             {
                 let mut live = self.write();
                 if live.report.kind == DeviceKind::Cpu
                     && let Some(model) = &live.model
                 {
-                    return Ok(model.clone());
+                    return Ok(Some(model.clone()));
+                }
+                if live.report.kind != DeviceKind::Cpu && live.turn != turn {
+                    return Ok(None);
                 }
                 if live.report.kind != DeviceKind::Cpu {
                     let reason = cause.unwrap_or_else(|| {
@@ -942,6 +982,11 @@ mod slot {
                     });
                     tracing::warn!("{}: {reason}; moving it to the cpu", self.what);
                     remember_runtime_failure(self.what, &reason);
+                    if live.report.kind == DeviceKind::WebGpu
+                        && let Some(told) = &self.losing
+                    {
+                        told();
+                    }
                     live.model = None;
                     live.report = DeviceReport {
                         reason: Some(CpuReason::Runtime(reason)),
@@ -961,7 +1006,7 @@ mod slot {
                     let model = Arc::new(model);
                     self.write().model = Some(model.clone());
                     tracing::info!("{}: running on the cpu", self.what);
-                    Ok(model)
+                    Ok(Some(model))
                 }
                 Err(e) => Err((self.error)(format!(
                     "the {} left the gpu after a runtime failure and could not be loaded on \
@@ -1757,6 +1802,63 @@ mod tests {
             // The load went away without a run.
             assert!(loaded.recv().is_err());
             assert!(failed_at_runtime(WHAT).is_some());
+        }
+
+        /// Two calls run on the lost model. The second one fails when the new
+        /// one is already there.
+        #[test]
+        fn a_late_failure_of_the_lost_model_leaves_the_returned_one_alone() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::{Arc, mpsc};
+
+            use super::super::Return;
+
+            let told = Arc::new(AtomicUsize::new(0));
+            let count = told.clone();
+            let slot = ModelSlot::new(
+                "a model that fails late",
+                "card",
+                DeviceReport::webgpu("Card"),
+                IndexError::Embedding,
+                || Ok("candle"),
+            )
+            .returning(Return {
+                may: Box::new(|| true),
+                load: Box::new(|| Some(("card again", DeviceReport::webgpu("Card")))),
+            })
+            .losing(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+            let fails = |model: &&'static str| match *model {
+                "card" => error("device lost"),
+                other => Ok(other),
+            };
+            let (started, runs) = mpsc::channel();
+            let (go, wait) = mpsc::channel::<()>();
+            std::thread::scope(|scope| {
+                let slot = &slot;
+                let late = scope.spawn(move || {
+                    slot.run(|model| {
+                        if *model == "card" {
+                            started.send(()).unwrap();
+                            wait.recv().unwrap();
+                        }
+                        fails(model)
+                    })
+                });
+                runs.recv().unwrap();
+                assert_eq!(slot.run(fails).unwrap(), "candle");
+                assert_eq!(slot.run(fails).unwrap(), "candle");
+                let since = std::time::Instant::now();
+                while slot.report() != DeviceReport::webgpu("Card") {
+                    assert!(since.elapsed().as_secs() < 30, "no return");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                go.send(()).unwrap();
+                assert_eq!(late.join().unwrap().unwrap(), "card again");
+            });
+            assert_eq!(slot.report(), DeviceReport::webgpu("Card"));
+            assert_eq!(told.load(Ordering::SeqCst), 1);
         }
 
         #[test]

@@ -209,7 +209,7 @@ impl ModelFile {
             }
             ModelFile::TooLargeForTheCards { model, why } => Some(format!(
                 "The model {} stays on the CPU, and its file for the add-on is not downloaded: \
-                 {}. A graphics card with 8 GB or more is large enough.",
+                 {}. A dedicated graphics card with 8 GB or more is large enough.",
                 model.id(),
                 why.words()
             )),
@@ -568,7 +568,7 @@ fn introduction(
             .is_some_and(ModelFile::must_be_fetched)
     {
         lines.push(
-            "The file of the contradiction model is used only by a graphics card with 8 GB or \
+            "The file of the contradiction model is used only by a dedicated graphics card with 8 GB or \
              more."
                 .to_string(),
         );

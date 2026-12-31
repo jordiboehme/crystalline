@@ -153,7 +153,7 @@ To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason
 | `fallback: Windows cannot open the graphics card with Direct3D 12: <why>` | Update the graphics driver |
 | `fallback: webgpu vectors differ by <value>`, `fallback: webgpu logits differ by <value>` | The card calculated wrong results, so it is not used. Update the graphics driver, and report it when that does not help |
 | `fallback: webgpu failed: <error>`, `fallback: onnxruntime did not load: <error>` | Update the graphics driver and restart Crystalline. Report it when it stays |
-| `webgpu failed at runtime: <error>` | The card failed after the model had loaded. The model now runs on the CPU. If the card failed for both models, the embedding model gets one new try on the card without a restart. In all other cases restart Crystalline |
+| `webgpu failed at runtime: <error>` | The card failed after the model had loaded. The model now runs on the CPU. The embedding model gets one new try on the card without a restart, as soon as no other model uses the card. In all other cases restart Crystalline |
 
 `crystalline doctor` shows the same reasons for both models, and a warning where you can do something about it. The warnings do not count as problems. When you report a problem with the card, include the output of `crystalline gpu status` and of `crystalline status`. Read both before you send them, because they contain paths on your computer.
 

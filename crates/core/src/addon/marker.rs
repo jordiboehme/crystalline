@@ -158,6 +158,12 @@ impl CardUse {
         self.proven = true;
     }
 
+    /// A model gave the card up while it ran, so the proof says nothing any
+    /// more. The earlier bad ends stay until the card is proven again.
+    pub fn on_card_lost(&mut self) {
+        self.proven = false;
+    }
+
     /// Call this when a proven card has run for so long that the earlier bad
     /// ends say nothing about it any more. It forgets them, and the note stays
     /// open. So two power cuts months apart do not close the card. Without a

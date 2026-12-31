@@ -409,6 +409,10 @@ async fn build_on_blocking(
             model,
             heal,
         );
+        #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
+        let slot = slot.losing(|| {
+            crate::onnx::gpu::CARD_GATE.lost();
+        });
         Ok(LocalNli { model, slot })
     })
     .await
