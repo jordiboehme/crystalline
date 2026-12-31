@@ -143,6 +143,23 @@ fn is_plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
+/// Whether a folder has the name of an add-on version, as [`ADDON_VERSION`]
+/// has: the versions of ONNX Runtime and of its plug-in. Any other folder is
+/// not ours, so it counts as no add-on and is never removed for being old.
+/// Windows folders ignore case.
+fn is_version_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let is_version = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_digit())
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    };
+    name.strip_prefix("ort")
+        .and_then(|rest| rest.split_once("-webgpu"))
+        .is_some_and(|(runtime, plugin)| is_version(runtime) && is_version(plugin))
+}
+
 /// The one file of the zip that is not in the table. Only its version is
 /// read; its digests are never trusted.
 const MANIFEST: &str = "manifest.json";
@@ -478,10 +495,15 @@ pub fn remove(state_dir: &Path) -> io::Result<bool> {
 }
 
 /// Removes the folders of other add-on versions and what a run that died
-/// left behind. Best effort: a folder in use stays for the next time, and
+/// left behind. A folder with any other name stays, and so does the one of
+/// this version. Best effort: a folder in use stays for the next time, and
 /// nothing happens while another process installs or removes the add-on.
 /// Returns the names of the other versions that are still there, sorted, or
 /// the error when the add-on's folder cannot be listed.
+///
+/// It never waits for the lock, but it deletes files, so it does not belong on
+/// an async thread. A daemon calls it once, after it loaded the add-on of this
+/// version: until then an older Crystalline may still need the old folder.
 pub fn remove_other_versions(state_dir: &Path) -> io::Result<Vec<String>> {
     remove_others(state_dir, &Host::real()).map_err(AddonError::into_io)
 }
@@ -638,7 +660,7 @@ fn remove_others(state_dir: &Path, host: &Host<'_>) -> Result<Vec<String>, Addon
     let others = || {
         let mut others = entries(&root).map_err(|err| AddonError::at(&root, err))?;
         others.retain(|(name, path)| {
-            !name.starts_with('.')
+            is_version_name(name)
                 && !name.eq_ignore_ascii_case(ADDON_VERSION)
                 && !matches!(Kind::of(path), Ok(Kind::File))
         });
@@ -701,7 +723,7 @@ fn other_versions(root: &Path) -> AddonState {
     };
     let found: Vec<String> = entries
         .into_iter()
-        .filter(|(name, path)| !name.starts_with('.') && matches!(Kind::of(path), Ok(Kind::Folder)))
+        .filter(|(name, path)| is_version_name(name) && matches!(Kind::of(path), Ok(Kind::Folder)))
         .map(|(name, _)| name)
         .collect();
     if found.is_empty() {
@@ -1257,7 +1279,7 @@ mod tests {
         std::fs::write(&dll, "damaged").unwrap();
         // The other process is in the middle of its install.
         std::fs::create_dir(root.join(".staging-theirs")).unwrap();
-        std::fs::create_dir(root.join("older")).unwrap();
+        std::fs::create_dir(root.join("ort1.0.0-webgpu0.1.0")).unwrap();
         let before = names(&root);
         let lock = take_lock(&root, Duration::ZERO).unwrap();
 
@@ -1265,7 +1287,10 @@ mod tests {
         assert!(matches!(err, AddonError::Busy), "{err}");
         let err = remove_all(state.path(), &hasty()).unwrap_err().into_io();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(remove_other_versions(state.path()).unwrap(), ["older"]);
+        assert_eq!(
+            remove_other_versions(state.path()).unwrap(),
+            ["ort1.0.0-webgpu0.1.0"]
+        );
         assert_eq!(names(&root), before);
         assert_eq!(std::fs::read(&dll).unwrap(), b"damaged");
 
@@ -1280,7 +1305,7 @@ mod tests {
         let root = addon_root(state.path());
         let dll = addon_dir(state.path()).join("onnxruntime.dll");
         std::fs::write(&dll, "damaged").unwrap();
-        std::fs::create_dir(root.join("older")).unwrap();
+        std::fs::create_dir(root.join("ort1.0.0-webgpu0.1.0")).unwrap();
         let before = names(&root);
         let loaded = Host {
             in_use: &|_| Some(dll.clone()),
@@ -1295,7 +1320,10 @@ mod tests {
         let err = remove_all(state.path(), &loaded).unwrap_err().into_io();
         assert_eq!(err.kind(), io::ErrorKind::ResourceBusy);
         assert!(err.to_string().contains("onnxruntime.dll"), "{err}");
-        assert_eq!(remove_others(state.path(), &loaded).unwrap(), ["older"]);
+        assert_eq!(
+            remove_others(state.path(), &loaded).unwrap(),
+            ["ort1.0.0-webgpu0.1.0"]
+        );
 
         assert_eq!(names(&root), before);
         assert_eq!(std::fs::read(&dll).unwrap(), b"damaged");
@@ -1477,6 +1505,31 @@ mod tests {
     }
 
     #[test]
+    fn a_version_folder_is_known_by_its_name() {
+        for ours in [
+            ADDON_VERSION,
+            "ort1.0.0-webgpu0.1.0",
+            "ORT1.33.0-WebGPU0.7.0-rc.1",
+        ] {
+            assert!(is_version_name(ours), "{ours}");
+        }
+        for other in [
+            "",
+            "ort",
+            "older",
+            "ort1.0.0",
+            "ort1.0.0-webgpu",
+            "ort-webgpu0.1.0",
+            "orthography-webgpu-notes",
+            ".old-ort1.0.0-webgpu0.1.0",
+            "my ort1.0.0-webgpu0.1.0",
+            "ort1.0.0-webgpu0.1.0 copy",
+        ] {
+            assert!(!is_version_name(other), "{other}");
+        }
+    }
+
+    #[test]
     fn a_library_is_known_by_its_name_as_windows_reads_it() {
         for name in ["a.dll", "A.DLL", "a.dll.", "a.dll . "] {
             assert!(is_library(name), "{name}");
@@ -1602,7 +1655,7 @@ mod tests {
                 problem: FileProblem::Foreign,
             }
         );
-        junction(&addon_root(state.path()).join("older"));
+        junction(&addon_root(state.path()).join("ort1.0.0-webgpu0.1.0"));
         remove_other_versions(state.path()).unwrap();
         assert_eq!(names(&addon_root(state.path())), [ADDON_VERSION]);
         assert!(remove(state.path()).unwrap());

@@ -6,10 +6,11 @@ use std::path::Path;
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use crystalline_core::update::LatestRelease;
+use crystalline_core::addon::{ADDON_VERSION, addon_dir, addon_root};
+use crystalline_core::update::{LatestRelease, Sha256Digest};
 use crystalline_core::version::release_version;
 use crystalline_service::update::{
-    ReleaseSource, UpdateError, Verified, download_dir, fetch_addon, take_lock,
+    InstalledAddon, ReleaseSource, UpdateError, Verified, download_dir, fetch_addon, take_lock,
 };
 
 use super::now::{files_in, fixture, sha256_hex, sign};
@@ -172,4 +173,56 @@ async fn the_add_on_waits_for_no_running_update() {
         .await
         .expect_err("held");
     assert!(matches!(err, UpdateError::Locked), "{err:?}");
+}
+
+#[test]
+fn an_add_on_is_the_one_of_a_release_only_by_its_bytes() {
+    let installed = InstalledAddon {
+        ready: true,
+        from: Some(Sha256Digest::of(ZIP)),
+    };
+    assert!(installed.is_of(&release(true, &[ASSET])));
+    // The API did not answer, or lists none.
+    assert!(!installed.is_of(&release(false, &[])));
+    for other in [
+        InstalledAddon {
+            ready: false,
+            ..installed.clone()
+        },
+        InstalledAddon {
+            from: Some(Sha256Digest::of(b"other files, same version")),
+            ..installed.clone()
+        },
+        InstalledAddon {
+            from: None,
+            ..installed.clone()
+        },
+    ] {
+        assert!(!other.is_of(&release(true, &[ASSET])), "{other:?}");
+    }
+}
+
+#[test]
+fn an_older_or_a_damaged_add_on_is_there_and_not_ready() {
+    let state = tempfile::tempdir().unwrap();
+    assert_eq!(InstalledAddon::read(state.path()), None);
+    let older = addon_root(state.path()).join("ort1.0.0-webgpu0.1.0");
+    std::fs::create_dir_all(older).unwrap();
+    let not_ready = InstalledAddon {
+        ready: false,
+        from: None,
+    };
+    assert_eq!(InstalledAddon::read(state.path()), Some(not_ready));
+
+    // The folder has the name of this version, but not its files.
+    let dir = addon_dir(state.path());
+    assert!(dir.ends_with(ADDON_VERSION));
+    std::fs::create_dir(&dir).unwrap();
+    let from = Sha256Digest::of(ZIP);
+    std::fs::write(dir.join("installed-from"), format!("{}\n", from.hex())).unwrap();
+    let damaged = InstalledAddon {
+        ready: false,
+        from: Some(from),
+    };
+    assert_eq!(InstalledAddon::read(state.path()), Some(damaged));
 }

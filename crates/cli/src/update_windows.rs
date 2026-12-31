@@ -139,10 +139,24 @@ fn application_folder(root: &Path) -> String {
 /// open through its bridge.
 const CLOSE_SESSIONS: &str = "Close every agent session that uses Crystalline (Claude Code, Claude Desktop, Codex, Cursor and others): each one holds crystalline.exe open.";
 
+/// The step that installs the GPU add-on from its verified zip `addon` in the
+/// download folder, with the new exe. It is its own step, so that a refusal
+/// there takes nothing from the update.
+fn addon_step(number: u8, exe: &str, download: &Path, addon: &str) -> String {
+    format!(
+        "{number}. Install the GPU add-on that belongs to the new version. The command says what it does and asks first. It stops a running Crystalline itself.\n   & {exe} gpu install --from {}\n   If this fails, go on with step {}: without this add-on the models run on the CPU.\n",
+        ps_quoted(&format!(r"{}\{addon}", folder_text(download))),
+        number + 1
+    )
+}
+
 /// The MSI steps (S22): close the sessions and stop the daemon, run
 /// msiexec with the install root as `APPLICATIONFOLDER` (S3) and wait for
 /// its exit code (U4), what the code means, then start the daemon again as
-/// it was started and run `status`. `default_folder` adds the double click
+/// it was started and run `status`. With `addon`, the name of the add-on's
+/// zip in the download folder, it is installed before the daemon starts
+/// again, because Windows changes no file a program has loaded.
+/// `default_folder` adds the double click
 /// as the other way, which only an install in the default folder may use.
 pub(crate) fn msi_steps(
     download: &Path,
@@ -150,6 +164,7 @@ pub(crate) fn msi_steps(
     install_root: &Path,
     daemon: Option<&DaemonStart>,
     default_folder: bool,
+    addon: Option<&str>,
 ) -> String {
     let exe = ps_quoted(&format!(
         r"{}\bin\crystalline.exe",
@@ -176,14 +191,19 @@ pub(crate) fn msi_steps(
         );
     }
     out.push_str("3. 0 means installed. 3010 means installed and active after a reboot: reboot first, then go on with step 4.\n   1602 means cancelled, for example a no at the administrator prompt: nothing changed.\n   1618 means another installation is running: wait for it and run step 2 again.\n   Any other number means it did not install.\n");
+    let mut number = 4;
+    if let Some(addon) = addon {
+        out.push_str(&addon_step(number, &exe, download, addon));
+        number += 1;
+    }
     out.push_str(&format!(
-        "4. {}\n   & {exe} status\n",
+        "{number}. {}\n   & {exe} status\n",
         start_again(daemon, &exe)
     ));
     out
 }
 
-/// How step 4 of the MSI steps starts the daemon again.
+/// How the last of the MSI steps starts the daemon again.
 fn start_again(daemon: Option<&DaemonStart>, exe: &str) -> String {
     let Some(daemon) = daemon else {
         return "No daemon was running. Check the install:".to_string();
@@ -196,8 +216,17 @@ fn start_again(daemon: Option<&DaemonStart>, exe: &str) -> String {
             ps_quoted(MACHINE_TASK_NAME)
         );
     }
-    if daemon.serve_args.is_empty() {
-        return "The next agent session starts the daemon again. Check the install:".to_string();
+    match serve_command(daemon, exe) {
+        Some((how, command)) => format!("{how}. Then check in another window:\n   {command}"),
+        None => "The next agent session starts the daemon again. Check the install:".to_string(),
+    }
+}
+
+/// How to start a daemon again that a person started by hand: the sentence
+/// and the command. `None` for one that a client or the task started.
+fn serve_command(daemon: &DaemonStart, exe: &str) -> Option<(String, String)> {
+    if daemon.by_task || daemon.serve_args.is_empty() {
+        return None;
     }
     let args: Vec<String> = daemon.serve_args.iter().map(|arg| ps_word(arg)).collect();
     let mut text = String::from("Start the daemon again the way it was started");
@@ -207,11 +236,7 @@ fn start_again(daemon: Option<&DaemonStart>, exe: &str) -> String {
             daemon.env.join(", ")
         ));
     }
-    text.push_str(&format!(
-        ". Then check in another window:\n   & {exe} {}",
-        args.join(" ")
-    ));
-    text
+    Some((text, format!("& {exe} {}", args.join(" "))))
 }
 
 /// The zip steps (S22): close the sessions, copy the new exe in beside the
@@ -222,7 +247,17 @@ fn start_again(daemon: Option<&DaemonStart>, exe: &str) -> String {
 /// needs administrator rights, stops the steps before anything in use
 /// changed, so following saved steps never leaves the install without its
 /// exe.
-pub(crate) fn zip_steps(download: &Path, canonical_exe: &Path, new_version: &Precedence) -> String {
+///
+/// With `addon`, the name of the add-on's zip in the download folder, it is
+/// installed before `status`. That stops the running `daemon`, so nothing can
+/// hand its start options over, and the last step says how to start it.
+pub(crate) fn zip_steps(
+    download: &Path,
+    canonical_exe: &Path,
+    new_version: &Precedence,
+    daemon: Option<&DaemonStart>,
+    addon: Option<&str>,
+) -> String {
     let exe_text = display_path(canonical_exe);
     let (folder, name) = exe_text
         .rsplit_once('\\')
@@ -250,8 +285,19 @@ pub(crate) fn zip_steps(download: &Path, canonical_exe: &Path, new_version: &Pre
         "5. & {exe} --version\n   It must print crystalline {}.\n",
         new_version.render()
     ));
+    let Some(addon) = addon else {
+        out.push_str(&format!(
+            "6. & {exe} status\n   It hands the daemon over to the new version, started as before.\n"
+        ));
+        return out;
+    };
+    out.push_str(&addon_step(6, &exe, download, addon));
     out.push_str(&format!(
-        "6. & {exe} status\n   It hands the daemon over to the new version, started as before.\n"
+        "7. & {exe} status\n   If a daemon still runs, this hands it over to the new version, started as before.\n   If none runs: {}\n",
+        match daemon.and_then(|daemon| serve_command(daemon, &exe)) {
+            Some((how, command)) => format!("{how}.\n   {command}"),
+            None => "The next agent session starts it.".to_string(),
+        }
     ));
     out
 }
@@ -319,6 +365,7 @@ mod tests {
             Path::new(root),
             daemon,
             default_folder,
+            None,
         )
     }
 
@@ -401,6 +448,7 @@ mod tests {
             Path::new(r"C:\Program Files\Crystalline"),
             None,
             true,
+            None,
         );
         assert!(text.contains(&format!(r#"'"C:\cache\{MSI}"'"#)), "{text}");
     }
@@ -424,6 +472,8 @@ mod tests {
             Path::new(r"C:\Users\O'Brien\cache\v0.34.0"),
             exe,
             &Precedence::parse("0.34.0").unwrap(),
+            None,
+            None,
         );
         assert!(
             zip.contains(
@@ -503,6 +553,8 @@ mod tests {
             Path::new(DOWNLOAD),
             Path::new(r"\\?\C:\Users\a\tools\crystalline\crystalline.exe"),
             &Precedence::parse("0.34.0").unwrap(),
+            None,
+            None,
         );
         assert_eq!(
             text,
@@ -520,6 +572,75 @@ mod tests {
         );
     }
 
+    const ADDON: &str = "crystalline-gpu-v0.34.0-windows-amd64.zip";
+
+    /// The add-on comes after the install and before the daemon starts again.
+    #[test]
+    fn msi_steps_with_an_add_on() {
+        let serve = by_hand(&["serve", "--http", "0.0.0.0:7411"]);
+        let with = msi_steps(
+            Path::new(DOWNLOAD),
+            MSI,
+            Path::new(r"C:\Program Files\Crystalline"),
+            Some(&serve),
+            true,
+            Some(ADDON),
+        );
+        let without = msi(r"C:\Program Files\Crystalline", Some(&serve), true);
+        let (before, after) = without.split_once("4. Start the daemon again").unwrap();
+        assert_eq!(
+            with,
+            format!(
+                "{before}{}5. Start the daemon again{after}",
+                r"4. Install the GPU add-on that belongs to the new version. The command says what it does and asks first. It stops a running Crystalline itself.
+   & 'C:\Program Files\Crystalline\bin\crystalline.exe' gpu install --from 'C:\Users\a\AppData\Local\crystalline\cache\updates\v0.34.0\crystalline-gpu-v0.34.0-windows-amd64.zip'
+   If this fails, go on with step 5: without this add-on the models run on the CPU.
+"
+            )
+        );
+    }
+
+    #[test]
+    fn zip_steps_with_an_add_on() {
+        let steps = |daemon: Option<&DaemonStart>, addon| {
+            zip_steps(
+                Path::new("C:\\Users\\Jörg O'Neil\\100%TEMP% x"),
+                Path::new(r"C:\t\crystalline.exe"),
+                &Precedence::parse("0.34.0").unwrap(),
+                daemon,
+                addon,
+            )
+        };
+        let mut serve = by_hand(&["serve", "--read-only"]);
+        serve.env = vec!["CRYSTALLINE_DATABASE_URL".to_string()];
+        let without = steps(Some(&serve), None);
+        let (before, _) = without.split_once("6. ").unwrap();
+        // The path is one word in single quotes, whatever is in it.
+        let step = "6. Install the GPU add-on that belongs to the new version. The command says what it does and asks first. It stops a running Crystalline itself.
+   & 'C:\\t\\crystalline.exe' gpu install --from 'C:\\Users\\Jörg O''Neil\\100%TEMP% x\\crystalline-gpu-v0.34.0-windows-amd64.zip'
+   If this fails, go on with step 7: without this add-on the models run on the CPU.
+7. & 'C:\\t\\crystalline.exe' status
+   If a daemon still runs, this hands it over to the new version, started as before.
+";
+        assert_eq!(
+            steps(Some(&serve), Some(ADDON)),
+            format!(
+                "{before}{step}   If none runs: Start the daemon again the way it was started, with these variables set as they were then: CRYSTALLINE_DATABASE_URL.\n   & 'C:\\t\\crystalline.exe' serve --read-only\n"
+            )
+        );
+        let task = DaemonStart {
+            by_task: true,
+            serve_args: Vec::new(),
+            env: Vec::new(),
+        };
+        for daemon in [None, Some(&by_hand(&[])), Some(&task)] {
+            assert_eq!(
+                steps(daemon, Some(ADDON)),
+                format!("{before}{step}   If none runs: The next agent session starts it.\n")
+            );
+        }
+    }
+
     /// The copy from the download folder comes before any rename of the
     /// running exe: a missing source stops the steps with the install
     /// intact.
@@ -529,6 +650,8 @@ mod tests {
             Path::new(DOWNLOAD),
             Path::new(r"C:\t\crystalline.exe"),
             &Precedence::parse("0.34.0").unwrap(),
+            None,
+            None,
         );
         let copy = text.find("Copy-Item").unwrap();
         let first_rename = text.find("Rename-Item").unwrap();

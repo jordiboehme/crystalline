@@ -103,3 +103,43 @@ fn unsafe_code_of_the_add_on_is_in_two_files() {
         ]
     );
 }
+
+/// After an update the add-on on the disk can be the one for the version
+/// before. The daemon then runs its models on the CPU and says why, in the
+/// words `crystalline status` prints.
+#[test]
+fn a_daemon_with_another_add_on_version_says_so() {
+    use crystalline_core::addon;
+    use crystalline_index::device::DeviceReport;
+    use crystalline_index::onnx::guard::{NotHeld, Reads, folder_to_load};
+
+    let state = tempfile::tempdir().unwrap();
+    let older = addon::addon_root(state.path()).join("ort1.0.0-webgpu0.1.0");
+    std::fs::create_dir_all(&older).unwrap();
+    std::fs::write(older.join("onnxruntime.dll"), "older").unwrap();
+    let state_dir = state.path().to_path_buf();
+    let reads = Reads {
+        folder: addon::addon_dir(&state_dir),
+        hold: Box::new(|_| {
+            Err(NotHeld {
+                file: "onnxruntime.dll",
+                in_use: false,
+            })
+        }),
+        pause: Box::new(|| {}),
+        addon: Box::new(move || addon::inspect(&state_dir)),
+        vc_file: Box::new(|_| unreachable!("the add-on is refused first")),
+        env: Box::new(|_| unreachable!("the add-on is refused first")),
+        fits_code_page: Box::new(|_| unreachable!("the add-on is refused first")),
+        short_path: Box::new(|_| unreachable!("the add-on is refused first")),
+        only_system_dlls: Box::new(|| unreachable!("the add-on is refused first")),
+    };
+    let report = DeviceReport {
+        reason: Some(folder_to_load(&reads).unwrap_err()),
+        ..DeviceReport::cpu()
+    };
+    assert_eq!(
+        report.to_string(),
+        "cpu (fallback: gpu add-on is for another version, run crystalline gpu install)"
+    );
+}
