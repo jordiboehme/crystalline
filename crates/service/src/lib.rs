@@ -9,6 +9,10 @@
 //! the index) or in-process (a brief standalone open). The MCP tools, the ctl
 //! commands and the CLI data commands all funnel through that one engine.
 
+// A failed print is a panic, and these crates run in the daemon: use
+// `crystalline_core::say_err!` or a log line.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub(crate) mod agent_gate;
 pub(crate) mod automation_ctl;
 pub use automation_ctl::SKIP_RESTORE_COMMAND;

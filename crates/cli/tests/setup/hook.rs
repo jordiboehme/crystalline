@@ -804,6 +804,30 @@ fn every_recorded_subagent_start_gets_its_block_and_writes_nothing() {
     }
 }
 
+/// A harness that closed the hook's streams gets a quiet exit 0, not a panic.
+#[test]
+fn a_hook_whose_output_refuses_still_succeeds() {
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config.yaml");
+    write_domain_config(&config);
+    let payload = crate::common::hook_fixture("fg-subagent-SubagentStart.json").to_string();
+    let mut cmd = crate::common::crystalline_std();
+    for (name, value) in crate::common::isolation_env(&work.path().join("home")) {
+        cmd.env(name, value);
+    }
+    let mut child = cmd
+        .env("CRYSTALLINE_CONFIG", &config)
+        .env("RUST_LOG", "debug")
+        .args(["hook", "stop"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(crate::common::refusing_stream())
+        .stderr(crate::common::refusing_stream())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.as_bytes()).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
 /// A payload Cursor sends carries `cursor_version`: the SubagentStart answer
 /// stays silent and writes nothing, whatever type the value has, and a
 /// value of an unexpected type never breaks the parse the Stop path shares.

@@ -16,6 +16,10 @@
 //! `crystalline-service` orchestrates the files this crate produces into the
 //! existing sync engine.
 
+// A failed print is a panic, and these crates run in the daemon: use
+// `crystalline_core::say_err!` or a log line.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub mod archive;
 pub mod backup_message;
 pub mod changes;

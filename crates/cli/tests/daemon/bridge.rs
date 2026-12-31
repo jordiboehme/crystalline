@@ -340,6 +340,54 @@ fn a_task_started_daemon_works_in_its_state_folder_and_logs_there() {
     assert!(!log.is_empty(), "it logs to daemon.log");
 }
 
+/// A daemon whose stderr refuses every write still starts, serves and stops
+/// cleanly: its console lines and its log lines are lost, nothing else
+/// (issue #268, where a print that failed was a panic).
+#[test]
+fn a_daemon_whose_stderr_refuses_still_serves() {
+    let home = short_home();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(assert_cmd::cargo::cargo_bin("crystalline"));
+        for (name, value) in crate::common::isolation_env(home.path()) {
+            cmd.env(name, value);
+        }
+        cmd.env("CRYSTALLINE_SERVICE_HTTP", "false").args(args);
+        cmd
+    };
+    // Without a log line the console lines are the first to fail; with one
+    // the subscriber is.
+    for log in ["off", "debug"] {
+        let mut daemon = run(&["serve"])
+            .env("RUST_LOG", log)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(crate::common::refusing_stream())
+            .spawn()
+            .unwrap();
+        let mut answered = false;
+        for _ in 0..200 {
+            if daemon.try_wait().unwrap().is_some() {
+                break;
+            }
+            let out = run(&["ctl", "status", "--json"]).output().unwrap();
+            if out.status.success() {
+                let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+                answered = status["pid"] == json!(daemon.id());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if answered {
+            let _ = run(&["ctl", "shutdown"]).output();
+        } else {
+            let _ = daemon.kill();
+        }
+        let exit = daemon.wait().unwrap();
+        assert!(answered, "RUST_LOG={log}: the daemon answers ({exit:?})");
+        assert!(exit.success(), "RUST_LOG={log}: a clean stop ({exit:?})");
+    }
+}
+
 /// The config file a child isolated by `isolation_env` reads.
 fn isolated_config_path(home: &Path) -> PathBuf {
     let dir = if cfg!(windows) {

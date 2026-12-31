@@ -3,6 +3,10 @@
 //! the MCP tools and this API stay one source of truth, and every failure is
 //! an [`ApiError`] rendered as RFC 9457 problem detail.
 
+// A failed print is a panic, and these crates run in the daemon: use
+// `crystalline_core::say_err!` or a log line.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 // The lower crates' modules under the names the moved files already use, so
 // every `crate::engine::`, `crate::scope::` (and so on) path in this crate
 // resolves exactly as it did in crystalline-service.

@@ -444,7 +444,9 @@ impl Drop for ScratchSchema {
             {
                 Ok(runtime) => runtime,
                 Err(e) => {
-                    eprintln!("could not drop the scratch schema {schema}: no runtime: {e}");
+                    crystalline_core::say_err!(
+                        "could not drop the scratch schema {schema}: no runtime: {e}"
+                    );
                     return;
                 }
             };
@@ -461,8 +463,12 @@ impl Drop for ScratchSchema {
             });
             match dropped {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => eprintln!("could not drop the scratch schema {schema}: {e}"),
-                Err(_) => eprintln!("gave up dropping the scratch schema {schema}: timed out"),
+                Ok(Err(e)) => {
+                    crystalline_core::say_err!("could not drop the scratch schema {schema}: {e}")
+                }
+                Err(_) => crystalline_core::say_err!(
+                    "gave up dropping the scratch schema {schema}: timed out"
+                ),
             }
         });
         let _ = cleanup.join();

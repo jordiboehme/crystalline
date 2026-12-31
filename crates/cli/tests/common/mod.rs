@@ -602,3 +602,14 @@ impl Drop for GuardedHome {
         Leftovers(self.0.path().to_path_buf()).stop_now();
     }
 }
+
+/// A standard stream every write to fails on: the write end of a pipe whose
+/// read end is already closed. It stands for any stream that refuses, such as
+/// the "access denied" a Windows daemon got (issue #268). `/dev/null` opened
+/// for reading would not do, because std ignores a bad descriptor by itself.
+#[allow(dead_code)]
+pub fn refusing_stream() -> std::process::Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer.into()
+}
