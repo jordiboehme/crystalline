@@ -30,8 +30,20 @@ impl GpuDoctor {
     }
 }
 
-/// The device that a load of the embedding model would take, and what there
-/// is to say about the add-on. `None` where no add-on can run the model.
+/// What [`look`] found. A device is `None` where the add-on cannot run the
+/// model, or the model is not used.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    /// The device that a load of the embedding model would take.
+    pub embedding: Option<String>,
+    /// The device that a load of the contradiction model would take.
+    pub contradiction: Option<String>,
+    /// What there is to say about the add-on.
+    pub said: GpuDoctor,
+}
+
+/// Looks at both models and the add-on. `None` where no add-on can run one of
+/// them.
 ///
 /// `cfg` is the configuration doctor reports on. `status` is the answer of
 /// the running daemon, and `runs` whether there is one: it is not asked again.
@@ -40,7 +52,7 @@ pub fn look(
     cfg: &config::GlobalConfig,
     status: Option<&Value>,
     runs: bool,
-) -> anyhow::Result<Option<(String, GpuDoctor)>> {
+) -> anyhow::Result<Option<Look>> {
     if !ADDON_EXISTS_HERE {
         return Ok(None);
     }
@@ -51,7 +63,7 @@ pub(super) fn look_at(
     machine: &impl Machine,
     status: Option<&Value>,
     runs: bool,
-) -> anyhow::Result<Option<(String, GpuDoctor)>> {
+) -> anyhow::Result<Option<Look>> {
     let daemon = match status {
         Some(status) => Daemon::Answers(daemon_models(status)),
         None if runs => Daemon::Silent,
@@ -60,77 +72,126 @@ pub(super) fn look_at(
     Ok(judge(&machine.facts_beside(daemon)?))
 }
 
-/// Where the running daemon has the embedding model.
-fn live_device(daemon: &Daemon) -> Option<&str> {
-    let Daemon::Answers(models) = daemon else {
-        return None;
+/// Where the running daemon has the model of this kind, or any model.
+fn live_devices<'a>(daemon: &'a Daemon, kind: Option<&str>) -> impl Iterator<Item = &'a str> {
+    let models = match daemon {
+        Daemon::Answers(models) => &models[..],
+        Daemon::None | Daemon::Silent => &[],
     };
-    let embedding = models.iter().find(|model| model.kind == "embedding")?;
-    embedding.device.as_deref()
+    models
+        .iter()
+        .filter(move |model| kind.is_none_or(|kind| kind == model.kind))
+        .filter_map(|model| model.device.as_deref())
 }
 
-pub(super) fn judge(facts: &Facts) -> Option<(String, GpuDoctor)> {
-    let ModelFile::File {
-        check, user_folder, ..
-    } = &facts.model
-    else {
-        return None;
-    };
+pub(super) fn judge(facts: &Facts) -> Option<Look> {
     if !facts.can.card && !facts.can.onnx_cpu {
         return None;
     }
-    let live = live_device(&facts.daemon);
-    // Somebody switched the card off for the daemon alone.
-    if let Some(device) = live
-        && [OffBy::Environment, OffBy::Setting]
-            .iter()
-            .any(|by| device.contains(&CpuReason::Off(*by).to_string()))
-    {
-        return Some((device.to_string(), GpuDoctor::default()));
+    let models: Vec<_> = facts
+        .models
+        .with_needs()
+        .filter(|(_, file, _)| {
+            matches!(
+                file,
+                ModelFile::File { .. } | ModelFile::TooLargeForTheCards { .. }
+            )
+        })
+        .collect();
+    if models.is_empty() {
+        return None;
     }
-    let mut reasons = problems(facts);
-    let absent = reasons.first() == Some(&CpuReason::NoAddon);
-    if !absent && facts.off.is_none() {
-        reasons.extend(addon_facts::model_file_problem(check.state, *user_folder));
-    }
-    let device = match reasons.first() {
-        Some(reason) => {
-            // These close the card and leave the add-on itself usable.
-            let only_the_card = |reason: &CpuReason| {
-                matches!(reason, CpuReason::BadEnds | CpuReason::DeveloperMode(_))
-            };
-            let onnx = facts.can.onnx_cpu && reasons.iter().all(only_the_card);
-            let report = DeviceReport {
-                engine: if onnx {
-                    Engine::OnnxRuntime
-                } else {
-                    Engine::Candle
-                },
-                reason: Some(reason.clone()),
-                ..DeviceReport::cpu()
-            };
-            report.to_string()
-        }
-        None if facts.can.card => OPEN.to_string(),
-        None => DeviceReport::onnx_cpu().to_string(),
+    // Somebody can have switched the card off for the daemon alone.
+    let off_there = [OffBy::Environment, OffBy::Setting].into_iter().find(|by| {
+        let words = CpuReason::Off(*by).to_string();
+        live_devices(&facts.daemon, None).any(|device| device.contains(&words))
+    });
+    let shared = match off_there {
+        Some(by) => vec![CpuReason::Off(by)],
+        None => problems(facts),
     };
-    let mut said = GpuDoctor::default();
-    if absent {
-        said.hint = Some(hint(facts));
-    } else if facts.off.is_none() {
-        let on_card = live.is_some_and(|device| device.starts_with(DeviceKind::WebGpu.as_str()));
-        let when = if on_card {
-            "the model is on the graphics card now, this holds from the next start of Crystalline \
-             on: "
-        } else {
-            ""
-        };
-        said.warnings = reasons
+    let off = matches!(shared.first(), Some(CpuReason::Off(_)));
+    let absent = shared.first() == Some(&CpuReason::NoAddon);
+    let mut look = Look::default();
+    // Nobody is told about a card that no model fits on.
+    let mut can_help = false;
+    if !off && !absent {
+        let when = when(live_devices(&facts.daemon, None));
+        let warnings = shared
             .iter()
-            .map(|reason| format!("{when}{}", reason.explained()))
-            .collect();
+            .map(|why| format!("{when}{}", why.explained()));
+        look.said.warnings.extend(warnings);
     }
-    Some((device, said))
+    for (kind, file, need_mb) in models {
+        // As in a load: first the card, then the file.
+        let too_small = facts
+            .largest_card_mb
+            .and_then(|have_mb| addon_facts::card_too_small(need_mb, have_mb));
+        let uses_the_file = too_small.is_none() || facts.can.onnx_cpu;
+        can_help |= uses_the_file;
+        let mut reasons = shared.clone();
+        if !off && !absent {
+            reasons.extend(too_small);
+            if uses_the_file && let Some(why) = file.problem() {
+                let model = match kind {
+                    "embedding" => String::new(),
+                    kind => format!("{kind} model: "),
+                };
+                let when = when(live_devices(&facts.daemon, Some(kind)));
+                look.said
+                    .warnings
+                    .push(format!("{model}{when}{}", why.explained()));
+                reasons.push(why);
+            }
+        }
+        let device = Some(device(facts.can, &reasons));
+        match kind {
+            "embedding" => look.embedding = device,
+            _ => look.contradiction = device,
+        }
+    }
+    if absent && can_help {
+        look.said.hint = Some(hint(facts));
+    }
+    Some(look)
+}
+
+/// The start of a warning that does not hold for a model on the card.
+fn when<'a>(mut live: impl Iterator<Item = &'a str>) -> &'static str {
+    if live.any(|device| device.starts_with(DeviceKind::WebGpu.as_str())) {
+        "the model is on the graphics card now, this holds from the next start of Crystalline on: "
+    } else {
+        ""
+    }
+}
+
+/// The device of a load with these reasons against the card, the first one
+/// first.
+fn device(can: BuildUse, reasons: &[CpuReason]) -> String {
+    let Some(reason) = reasons.first() else {
+        return match can.card {
+            true => OPEN.to_string(),
+            false => DeviceReport::onnx_cpu().to_string(),
+        };
+    };
+    // These close the card and leave the add-on itself usable.
+    let only_the_card = |reason: &CpuReason| {
+        matches!(
+            reason,
+            CpuReason::BadEnds | CpuReason::DeveloperMode(_) | CpuReason::NoCard(_)
+        )
+    };
+    let engine = if can.onnx_cpu && reasons.iter().all(only_the_card) {
+        Engine::OnnxRuntime
+    } else {
+        Engine::Candle
+    };
+    DeviceReport {
+        engine,
+        reason: Some(reason.clone()),
+        ..DeviceReport::cpu()
+    }
+    .to_string()
 }
 
 fn hint(facts: &Facts) -> String {

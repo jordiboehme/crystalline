@@ -7,6 +7,7 @@ GPU add-on ort1.32.0-webgpu0.6.0: installed
   onnxruntime.dll: ok
   LICENSE.txt: ok
 Model file: ok, <models>/onnx/model.onnx
+Contradiction model file: not needed, evolve.contradictions is off
 Visual C++ runtime: the Visual C++ runtime is missing (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe (until then the add-on is not used)
   MSVCP140.dll: 14.44
   MSVCP140_1.dll: missing
@@ -45,6 +46,8 @@ Running Crystalline: none
     "needed_memory_mb": 2048,
     "reason": null
   },
+  "contradiction_choice": null,
+  "contradiction_model_file": null,
   "daemon": {
     "answers": false,
     "models": [],

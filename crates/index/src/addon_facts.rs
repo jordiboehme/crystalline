@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use crate::device::{CpuReason, DeveloperModeWhy, DeviceKind, DeviceReport, OffBy};
 use crate::embed::OnnxFileState;
-pub use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
-use crate::onnx::card::ListedDevice;
+pub use crate::onnx::card::{CONTRADICTION_CARD_MEMORY_MB, EMBEDDING_CARD_MEMORY_MB};
+use crate::onnx::card::{ListedDevice, NoCard};
 use crate::onnx::guard::{self, DeveloperMode, VcFile};
 use crate::onnx::proof::{CARD_CAN_BE_PROVEN, CardCheck, Rise};
 
@@ -89,6 +89,20 @@ pub fn developer_mode() -> DeveloperMode {
     #[cfg(not(windows))]
     {
         DeveloperMode::Unknown
+    }
+}
+
+/// The most memory of its own that a graphics card of this machine has, in
+/// megabytes, and 0 without a card. Windows says it, so the add-on is not
+/// loaded. `None` when nobody knows.
+pub fn largest_card_memory_mb() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        crate::onnx::win::largest_card_memory_mb().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -179,6 +193,19 @@ fn problems_with(
         .chain(known.bad_ends.then_some(CpuReason::BadEnds))
         .chain(developer_mode.map(CpuReason::DeveloperMode))
         .collect()
+}
+
+/// Why no graphics card of this machine can run a model that needs `need_mb`
+/// of video memory, when its largest one has `have_mb`; `None` when one can.
+/// For everybody who knows the memory from Windows and not the cards.
+pub fn card_too_small(need_mb: u64, have_mb: u64) -> Option<CpuReason> {
+    if have_mb >= need_mb {
+        return None;
+    }
+    Some(CpuReason::NoCard(match have_mb {
+        0 => NoCard::NoDevice.to_string(),
+        _ => format!("the largest one has {have_mb} MB of video memory, {need_mb} MB are needed"),
+    }))
 }
 
 /// Why the model's file for the add-on cannot be used; `None` when it can.
@@ -515,6 +542,11 @@ mod tests {
             rises: vec![rise(8, 900), rise(7, 400)],
             proven: true,
         }];
+        let other = CardCheck {
+            what: "contradiction model".to_string(),
+            luid: 8,
+            ..checks[0].clone()
+        };
         let part = |model, device: Option<DeviceReport>| {
             let mut part = json!({});
             note_device(&mut part, model, device.as_ref(), &checks);
@@ -543,6 +575,11 @@ mod tests {
             part(OnCard::Contradiction, Some(DeviceReport::webgpu("A"))),
             json!({ "device": "webgpu (A)" })
         );
+        let mut both = json!({});
+        let on_a = DeviceReport::webgpu("A");
+        let checks = [checks[0].clone(), other];
+        note_device(&mut both, OnCard::Contradiction, Some(&on_a), &checks);
+        assert_eq!(both["card_check"]["adapter"], "8", "the numbers of its own");
         assert_eq!(
             part(OnCard::Embedding, Some(DeviceReport::cpu())),
             json!({ "device": "cpu" })

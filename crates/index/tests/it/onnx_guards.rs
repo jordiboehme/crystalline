@@ -159,6 +159,28 @@ fn every_stop_leaves_the_graphics_card_first() {
     assert_order(standby, "async fn leave(", &[LEAVE, ".await"]);
 }
 
+/// Two gates would each let a model on the card, and each would count only
+/// its own sessions.
+#[test]
+fn both_models_pass_the_same_gate() {
+    for load in [
+        "crates/index/src/embed/local.rs",
+        "crates/index/src/nli/local.rs",
+    ] {
+        assert_order(
+            load,
+            "async fn build_on_blocking(",
+            &["= onnx::load(", "gpu::CARD_GATE,", "= loaded?;"],
+        );
+        let (_, code) = sources()
+            .into_iter()
+            .find(|(path, _)| path == load)
+            .unwrap();
+        let code = code.split("mod tests {").next().unwrap();
+        assert_eq!(count(code, "Gate::new"), 0, "{load}");
+    }
+}
+
 /// The old add-on goes when a model runs on the card, and never when
 /// somebody only looks at the add-on, as `gpu status` does.
 #[test]
@@ -171,13 +193,19 @@ fn older_add_ons_go_after_a_model_is_on_the_card() {
             callers.push(path.clone());
         }
     }
-    let load = "crates/index/src/embed/local.rs";
-    assert_eq!(callers, [load]);
-    assert_order(
-        load,
-        "async fn build_on_blocking(",
-        &["= loaded?;", "== DeviceKind::WebGpu", &word],
-    );
+    callers.sort();
+    let loads = [
+        "crates/index/src/embed/local.rs",
+        "crates/index/src/nli/local.rs",
+    ];
+    assert_eq!(callers, loads);
+    for load in loads {
+        assert_order(
+            load,
+            "async fn build_on_blocking(",
+            &["= loaded?;", "== DeviceKind::WebGpu", &word],
+        );
+    }
 }
 
 /// After an update the add-on on the disk can be the one for the version

@@ -473,7 +473,7 @@ The NLI model of the contradiction check (`evolve.contradictions`) makes the sam
 
 `crystalline status` shows the device the loaded model runs on now, for example `device: metal`, `device: cpu (fallback: <reason>)`, `device: cpu (metal failed at runtime: <error>)` or `device: cpu (off by CRYSTALLINE_ACCELERATION)`. The contradictions line shows the same for the NLI model while it is loaded; the daemon drops that model after ten idle minutes, and then the line shows no device. `crystalline doctor` shows the same device as `status` under the embeddings block and under the contradictions row when a running daemon answers and has the model loaded. Without that, it shows the device a model load would pick on this machine; it does not load a model for this, so a failure that shows only when a model runs is not part of that answer.
 
-The GPU can also fail later, after the model has loaded and passed its test. Then that model switches to the CPU on its own: Crystalline logs one warning with the model and the error, loads the model again on the CPU and runs the failed request again there. A search whose query was being embedded still answers, and an NLI batch is still scored, so no pairs are parked. The model stays on the CPU until the process ends, also when the daemon loads it again (the NLI model after ten idle minutes, for example), and `crystalline status` shows `device: cpu (metal failed at runtime: <error>)`. Only the model that failed moves; the other one keeps its device unless it fails too. Nothing needs to be set and nothing needs a restart. A restart tries the GPU again; set `CRYSTALLINE_ACCELERATION=off` if it keeps failing on your machine.
+The GPU can also fail later, after the model has loaded and passed its test. Then that model switches to the CPU on its own: Crystalline logs one warning with the model and the error, loads the model again on the CPU and runs the failed request again there. A search whose query was being embedded still answers, and an NLI batch is still scored, so no pairs are parked. The model stays on the CPU until the process ends, also when the daemon loads it again (the NLI model after ten idle minutes, for example), and `crystalline status` shows `device: cpu (metal failed at runtime: <error>)`. Only the model that failed moves; the other one keeps its device unless it fails too. Nothing needs to be set and nothing needs a restart. There is one exception, on Windows with the GPU add-on: when the card failed for both models and neither uses it any more, Crystalline loads the embedding model on the card once more and checks it like the first time. Until then, and when this fails too, it runs on the CPU. A restart tries the GPU again; set `CRYSTALLINE_ACCELERATION=off` if it keeps failing on your machine.
 
 ```mermaid
 flowchart LR
@@ -514,7 +514,7 @@ flowchart LR
 | Video memory that Windows reports | 2048 MB or more | 6144 MB or more, because both models can be on the card at the same time |
 | A card with 4 or 6 GB | runs on the card | stays on the CPU |
 | A card with 8 GB | runs on the card | runs on the card |
-| Extra model file, from Hugging Face | about 390 MB | about 1.1 GB, downloaded only while the check is on |
+| Extra model file, from Hugging Face | about 390 MB | about 1.1 GB, downloaded only while the check is on and not when every card is too small for it |
 
 - **A dedicated card.** An integrated one is never used. With several cards Crystalline takes the one that Windows ranks first for high performance, and only when that is a dedicated card.
 - **The Visual C++ runtime, version 14.44 or newer.** Many computers have it already. If not, install it from Microsoft: <https://aka.ms/vs/17/release/vc_redist.x64.exe>.
@@ -522,11 +522,11 @@ flowchart LR
 - **Disk space.** The add-on is a download of about 21 MB. The model files need twice their size on the disk, because the model cache keeps two copies of each file on Windows: about 780 MB for the embedding model and about 2.2 GB more for the contradiction model.
 - **The default embedding model.** `bge-small-en-v1.5` has no file for the add-on and stays on the CPU. With `embeddings.provider: openai-compatible` or `bedrock` no embedding model runs on this computer at all.
 
-When you turn the contradiction check on later, run `crystalline gpu install` again. It then downloads only the file that is missing.
+When you turn the contradiction check on later, run `crystalline gpu install` again. It then downloads only the file that is missing. If Windows reports less than 6144 MB of video memory for the largest card, the command does not download the large file and says why. A model that is not on the computer yet is downloaded together with its file.
 
 **When the card is used.** Only the running daemon uses it. A command that computes vectors on its own stays on the CPU. At each load Crystalline runs a few texts whose results it knows and compares them. It also looks at the video memory of each card to see which one did the work. Only when the results are right and it was the dedicated card does the model stay there. In all other cases the model runs on the CPU as before, and `crystalline status` and `crystalline doctor` name the reason. [The GPU add-on on Windows](operations.md#the-gpu-add-on-on-windows) lists every reason and what to do.
 
-When the card fails later, the model moves to the CPU, as described in [Embedding model hardware](#embedding-model-hardware). When Crystalline ends badly twice while it uses the card, it leaves the card alone until you run `crystalline gpu retry`.
+When the card fails later, the model moves to the CPU, as described in [Embedding model hardware](#embedding-model-hardware). If the card failed for both models, for example after a reset of the graphics driver, the embedding model gets one new try on the card without a restart. The contradiction model stays on the CPU until the next start. When Crystalline ends badly twice while it uses the card, it leaves the card alone until you run `crystalline gpu retry`.
 
 **Your index stays as it is.** The model is the same and its results are the same up to tiny rounding differences. So nothing is embedded again when you install or remove the add-on, or when a model moves between the card and the CPU.
 

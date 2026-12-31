@@ -49,6 +49,7 @@ pub(crate) fn models_cache_dir() -> Result<PathBuf> {
 }
 
 /// The fetched file paths for one repository, by file name, in fetch order.
+#[derive(Clone)]
 pub(crate) struct HubFiles {
     paths: IndexMap<String, PathBuf>,
 }

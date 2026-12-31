@@ -8,6 +8,11 @@
 //! without a break: as long as at least one session lives. And as long as a
 //! model may be the first one, no other passes the gate.
 //!
+//! All sessions share the one device that the plug-in has open. When the
+//! driver resets, every session loses it, whichever model caused that, and
+//! each model leaves the card with its next call. The plug-in opens a new
+//! device only when no session is left, see [`Gate::is_empty`].
+//!
 //! A run that ended while a model was on the card is remembered on disk
 //! ([`CardUse`]), and after two of them the gate stays closed. One process
 //! alone can keep that note, so only the daemon passes the gate.
@@ -68,6 +73,30 @@ pub(crate) trait TokenModel: Send + Sync {
         rows: usize,
         len: usize,
     ) -> Result<Output, String>;
+}
+
+/// The list for each input that the model names, in the model's order. A list
+/// it does not name is left out, and an input without a list is an error.
+#[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
+pub(crate) fn lists_for<'a, 'l>(
+    inputs: &'a [String],
+    ids: &'l [i64],
+    mask: &'l [i64],
+    token_types: Option<&'l [i64]>,
+) -> Result<Vec<(&'a str, &'l [i64])>, String> {
+    inputs
+        .iter()
+        .map(|name| {
+            let list = match name.as_str() {
+                "input_ids" => Some(ids),
+                "attention_mask" => Some(mask),
+                "token_type_ids" => token_types,
+                _ => None,
+            };
+            list.map(|list| (name.as_str(), list))
+                .ok_or_else(|| format!("nothing to give to the model's input {name}"))
+        })
+        .collect()
 }
 
 /// What a load needs from the add-on. The loaded runtime is the real one, and
@@ -148,6 +177,14 @@ impl Gate {
             }),
             Err(why) => CardGate::Closed(CpuReason::NoCard(why.to_string())),
         }
+    }
+
+    /// Whether no session is on the card, also none that is just ending, so
+    /// the next one opens the card anew and is proven again. Never waits: it
+    /// says no while somebody else looks.
+    pub(crate) fn is_empty(&self) -> bool {
+        let state = self.sessions.state.try_lock();
+        state.is_ok_and(|state| state.count == 0 && !state.left)
     }
 
     /// The process ends in good order. See [`leave_card`](super::leave_card).
@@ -254,7 +291,8 @@ impl OpenGate<'_> {
     ///
     /// A card that is not proven closes the gate for the process: the plug-in
     /// would pick the same one again. Every other failure, a panic included,
-    /// keeps this one model off the card until the process ends.
+    /// keeps this one model off the card until the process ends; only
+    /// [`Return`](crate::device::Return) lifts that, once.
     pub(crate) fn load<T>(
         self,
         addon: &dyn AddOn,
@@ -645,8 +683,15 @@ pub(crate) mod tests {
     #[derive(Clone, Default)]
     pub(crate) struct Recorder {
         pub(crate) runs: Arc<Mutex<Vec<Run>>>,
+        /// The token types of every run.
+        pub(crate) types: Arc<Mutex<Vec<Option<Vec<i64>>>>>,
+        /// Answers as a classifier with three labels: two zeros and the id of
+        /// the row's first token.
+        pub(crate) classifies: bool,
         /// The output is no number any more.
         pub(crate) broken: Arc<AtomicBool>,
+        /// The output is this number everywhere, as from a dead card.
+        pub(crate) stuck_at: Arc<Mutex<Option<f32>>>,
         /// A gate to look at in every run, and whether it was free.
         pub(crate) gate: Option<&'static LazyLock<Gate>>,
         pub(crate) gate_was_free: Arc<Mutex<Vec<bool>>>,
@@ -657,14 +702,30 @@ pub(crate) mod tests {
             &self,
             ids: &[i64],
             mask: &[i64],
-            _token_types: Option<&[i64]>,
+            token_types: Option<&[i64]>,
             rows: usize,
             len: usize,
         ) -> Result<Output, String> {
             let run = (ids.to_vec(), mask.to_vec(), rows, len);
             self.runs.lock().unwrap().push(run);
+            let types = token_types.map(<[i64]>::to_vec);
+            self.types.lock().unwrap().push(types);
             let free = self.gate.map(|gate| is_free(gate));
             self.gate_was_free.lock().unwrap().extend(free);
+            if let Some(number) = *self.stuck_at.lock().unwrap() {
+                let shape = match self.classifies {
+                    true => vec![rows, 3],
+                    false => vec![rows, len, 2],
+                };
+                let count = shape.iter().product();
+                return Ok((shape, vec![number; count]));
+            }
+            if self.classifies {
+                let broken = self.broken.load(Ordering::Relaxed);
+                let score = |row: &[i64]| if broken { f32::NAN } else { row[0] as f32 };
+                let numbers = ids.chunks(len).flat_map(|row| [0.0, 0.0, score(row)]);
+                return Ok((vec![rows, 3], numbers.collect()));
+            }
             if self.broken.load(Ordering::Relaxed) {
                 return Ok((vec![rows, len, 2], vec![f32::NAN; rows * len * 2]));
             }
@@ -1000,9 +1061,108 @@ pub(crate) mod tests {
         assert!(is_free(&gate));
     }
 
-    /// Loads a model through the gate the way `embed/local.rs` does, and runs
+    /// The file has 1.1 GB, and the other model loads in that time.
+    #[test]
+    fn the_gate_is_free_while_the_file_is_read() {
+        use super::super::candidate::{Wanted, candidate};
+        let (addon, gate) = (FakeAddOn::default(), Gate::new());
+        let seen = Cell::new(None);
+        let wanted = Wanted {
+            what: "gate test reads",
+            need_mb: 0,
+            file: || {
+                seen.set(Some((is_free(&gate), asked(&addon))));
+                Ok(PathBuf::from("model.onnx"))
+            },
+        };
+        let ready = || Ok(&addon as &dyn AddOn);
+        let check = |model| {
+            Ok(Checked {
+                model,
+                difference: 0.0,
+                wrong: None,
+            })
+        };
+        let found = candidate(wanted, ready, &gate, check).unwrap();
+        assert!(!is_free(&gate), "held for the load");
+        assert!(found.is_ok());
+        let (free, before) = seen.take().unwrap();
+        assert!(free);
+        assert_eq!(before, ["state folder", "developer mode", "devices"]);
+        // What can change is asked after it.
+        let after = asked(&addon);
+        assert!(after.contains(&"developer mode"), "{after:?}");
+        assert_eq!(after.last(), Some(&"opens"));
+    }
+
+    #[test]
+    fn a_gate_is_empty_only_without_any_session() {
+        let (addon, gate) = (FakeAddOn::default(), Gate::new());
+        assert!(gate.is_empty());
+        let model = load("gate test empty", &gate, &addon, 0.0).unwrap();
+        assert!(!gate.is_empty());
+        drop(model);
+        assert!(gate.is_empty());
+        // It asks before a search, which must not wait for a slow disk.
+        let looks = lock(&gate.sessions.state);
+        assert!(!gate.is_empty());
+        drop(looks);
+        gate.leave();
+        assert!(!gate.is_empty());
+    }
+
+    #[test]
+    fn a_model_without_token_type_input_gets_none() {
+        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let (ids, mask, types) = ([3, 4], [1, 1], [0, 1]);
+        let two = names(&["attention_mask", "input_ids"]);
+        assert_eq!(
+            lists_for(&two, &ids, &mask, Some(&types)).unwrap(),
+            [("attention_mask", &mask[..]), ("input_ids", &ids[..])]
+        );
+        let three = names(&["input_ids", "token_type_ids", "attention_mask"]);
+        assert_eq!(
+            lists_for(&three, &ids, &mask, Some(&types)).unwrap()[1],
+            ("token_type_ids", &types[..])
+        );
+        // An input that nobody fills is an error and no guess.
+        for (inputs, name) in [(three, "token_type_ids"), (names(&["pixels"]), "pixels")] {
+            assert_eq!(
+                lists_for(&inputs, &ids, &mask, None).unwrap_err(),
+                format!("nothing to give to the model's input {name}")
+            );
+        }
+    }
+
+    /// Cards say a little less than their size. A card for both models takes
+    /// both, and a smaller one keeps its memory for the embedding model.
+    #[test]
+    fn a_small_card_is_kept_for_the_embedding_model() {
+        use crate::onnx::card::{CONTRADICTION_CARD_MEMORY_MB, EMBEDDING_CARD_MEMORY_MB};
+        for (memory_mb, embedding, contradiction) in [
+            (1_990, false, false),
+            (3_980, true, false),
+            (5_955, true, false),
+            (7_956, true, true),
+        ] {
+            let gate = Gate::new();
+            let addon = FakeAddOn {
+                devices: vec![dedicated("A Card", 7, memory_mb)],
+                ..FakeAddOn::default()
+            };
+            // The order makes no difference.
+            for _ in 0..2 {
+                let nli = answer(&gate, &addon, CONTRADICTION_CARD_MEMORY_MB);
+                assert_eq!(nli.is_ok(), contradiction, "{memory_mb}: {nli:?}");
+                let embeds = answer(&gate, &addon, EMBEDDING_CARD_MEMORY_MB);
+                assert_eq!(embeds.is_ok(), embedding, "{memory_mb}: {embeds:?}");
+            }
+        }
+    }
+
+    /// Loads a model through the gate the way `candidate.rs` does, and runs
     /// it once. The numbers are off by `difference`, and more than 1 is wrong.
-    fn load(
+    pub(crate) fn load(
         what: &str,
         gate: &Gate,
         addon: &FakeAddOn,

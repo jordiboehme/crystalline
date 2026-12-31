@@ -2,7 +2,7 @@
 source: crates/cli/src/gpu/tests.rs
 expression: fake.said()
 ---
-The GPU add-on lets the embedding model run on a dedicated graphics card. Without a fitting card it runs the model on the CPU.
+The GPU add-on lets the embedding model and the contradiction model run on a dedicated graphics card. Without a fitting card it runs the embedding model on the CPU.
 It holds ONNX Runtime and its WebGPU plug-in from Microsoft. It is optional, needs no account and sends nothing.
 It downloads:
   the add-on ort1.32.0-webgpu0.6.0, about 21 MB, from the release of this version on GitHub
@@ -16,4 +16,5 @@ Checks:
   Visual C++ runtime: ok (14.44.35211.0)
   Windows Developer Mode: off
   Model file: ok, <models>/onnx/model.onnx
+  Contradiction model file: not needed, evolve.contradictions is off
 The next start of Crystalline uses the add-on.

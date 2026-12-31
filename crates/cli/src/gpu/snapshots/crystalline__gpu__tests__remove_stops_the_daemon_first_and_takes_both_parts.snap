@@ -4,6 +4,6 @@ expression: fake.said()
 ---
 Stopped the running Crystalline, because Windows does not change files that are in use.
 Removed the GPU add-on.
-Removed the model file for the add-on.
+Removed the model files for the add-on.
 The models run on the CPU.
 Crystalline starts again with the next session of your AI tool. If you started it yourself, start it again the same way.

@@ -127,14 +127,14 @@ This section is about the optional add-on that lets the local models run on a gr
 
 `install`, `remove` and `retry` stop a running daemon when they have to change something. It finishes a running share first. The next agent session starts it again. If you started it yourself, start it again the same way.
 
-To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason until then, also after you fixed the cause.
+To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason until then, also after you fixed the cause. The last row of the table has the one exception.
 
 `crystalline status` shows the device of each model. When a model is not on the card, the reason stands in brackets after `cpu`. Search still works in all these cases, because the model then runs on the CPU. Plain `device: cpu` means that the add-on is not installed.
 
 | Reason in `crystalline status` | What to do |
 |---|---|
 | `off by CRYSTALLINE_ACCELERATION`, `off by embeddings.acceleration` | Somebody switched it off. Remove the variable, or run `crystalline config unset embeddings.acceleration`, and restart Crystalline |
-| `no dedicated card: <why>` | Nothing. The computer has no card that fits: it is integrated, it has too little video memory, or Windows does not rank it first for high performance. `crystalline gpu status` lists all cards |
+| `no dedicated card: <why>` | Nothing. The computer has no card that fits: it is integrated, it has too little video memory, or Windows does not rank it first for high performance. `crystalline gpu status` lists all cards. The contradiction model needs 6144 MB, so it can stay on the CPU while the embedding model is on the card. `crystalline gpu install` then does not download its large file |
 | `only the running Crystalline uses the graphics card` | Nothing. A command that runs a model on its own always uses the CPU |
 | `Windows Developer Mode is on, the graphics card cannot be used with it` | Turn Developer Mode off in the Windows settings and restart Crystalline |
 | `could not read whether Windows Developer Mode is on` | This counts as on. Check that the user of the daemon may read the setting (`AllowDevelopmentWithoutDevLicense` in the registry) |
@@ -153,9 +153,9 @@ To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason
 | `fallback: Windows cannot open the graphics card with Direct3D 12: <why>` | Update the graphics driver |
 | `fallback: webgpu vectors differ by <value>`, `fallback: webgpu logits differ by <value>` | The card calculated wrong results, so it is not used. Update the graphics driver, and report it when that does not help |
 | `fallback: webgpu failed: <error>`, `fallback: onnxruntime did not load: <error>` | Update the graphics driver and restart Crystalline. Report it when it stays |
-| `webgpu failed at runtime: <error>` | The card failed after the model had loaded. The model stays on the CPU until the next start. Restart Crystalline |
+| `webgpu failed at runtime: <error>` | The card failed after the model had loaded. The model now runs on the CPU. If the card failed for both models, the embedding model gets one new try on the card without a restart. In all other cases restart Crystalline |
 
-`crystalline doctor` shows the same reasons as warnings. They do not count as problems. When you report a problem with the card, include the output of `crystalline gpu status` and of `crystalline status`. Read both before you send them, because they contain paths on your computer.
+`crystalline doctor` shows the same reasons for both models, and a warning where you can do something about it. The warnings do not count as problems. When you report a problem with the card, include the output of `crystalline gpu status` and of `crystalline status`. Read both before you send them, because they contain paths on your computer.
 
 ## Report a problem
 

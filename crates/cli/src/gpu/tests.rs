@@ -111,10 +111,24 @@ fn vc(version: VcVersion) -> VcRuntime {
 }
 
 fn granite(state: OnnxFileState) -> ModelFile {
+    let model = crystalline_index::local_model("granite-embedding-97m-multilingual-r2").unwrap();
+    file_of(model.into(), "<models>/onnx/model.onnx", state)
+}
+
+/// The file of the contradiction model.
+fn deberta(state: OnnxFileState) -> ModelFile {
+    file_of(
+        nli_model(NliProfile::Full).into(),
+        "<models>/contradiction/onnx/model.onnx",
+        state,
+    )
+}
+
+fn file_of(model: AddOnModel<'static>, path: &str, state: OnnxFileState) -> ModelFile {
     ModelFile::File {
-        model: crystalline_index::local_model("granite-embedding-97m-multilingual-r2").unwrap(),
+        model,
         check: OnnxFileCheck {
-            path: PathBuf::from("<models>/onnx/model.onnx"),
+            path: PathBuf::from(path),
             state,
         },
         base_missing: false,
@@ -159,6 +173,8 @@ struct Fake {
     answer: Option<bool>,
     download: Result<Vec<u8>, &'static str>,
     model: RefCell<ModelFile>,
+    /// `None` while the contradiction check is off.
+    contradiction: RefCell<Option<ModelFile>>,
     model_download: Result<(), &'static str>,
     daemon: Cell<Runs>,
     /// How often the daemon was asked.
@@ -170,6 +186,7 @@ struct Fake {
     developer_mode: DeveloperMode,
     off: Option<OffBy>,
     devices: Devices,
+    largest_card_mb: Option<u64>,
     said: RefCell<Vec<String>>,
     /// The steps that change something, in their order.
     done: RefCell<Vec<&'static str>>,
@@ -182,6 +199,7 @@ fn machine() -> Fake {
         answer: None,
         download: Ok(good_zip()),
         model: RefCell::new(granite(OnnxFileState::Missing)),
+        contradiction: RefCell::default(),
         model_download: Ok(()),
         daemon: Cell::new(Runs::No),
         asked: Cell::new(0),
@@ -197,6 +215,7 @@ fn machine() -> Fake {
         developer_mode: DeveloperMode::Off,
         off: None,
         devices: Devices::Listed(laptop()),
+        largest_card_mb: Some(7956),
         said: RefCell::default(),
         done: RefCell::default(),
     }
@@ -270,10 +289,20 @@ impl Machine for Fake {
     fn remove_other_versions(&self) -> std::io::Result<Vec<String>> {
         addon::remove_other_versions(self.state.path())
     }
-    async fn fetch_model_file(&self) -> anyhow::Result<()> {
-        self.did("fetch the model file");
+    async fn fetch_model_file(&self, model: AddOnModel<'static>) -> anyhow::Result<()> {
+        let embeds = matches!(model, AddOnModel::Embedding(_));
+        self.did(if embeds {
+            "fetch the model file"
+        } else {
+            "fetch the contradiction model file"
+        });
         self.model_download.map_err(anyhow::Error::msg)?;
-        self.model.replace(granite(OnnxFileState::Good));
+        if embeds {
+            self.model.replace(granite(OnnxFileState::Good));
+        } else {
+            self.contradiction
+                .replace(Some(deberta(OnnxFileState::Good)));
+        }
         Ok(())
     }
     fn has_model_files(&self) -> anyhow::Result<bool> {
@@ -324,8 +353,14 @@ impl Machine for Fake {
     fn examine(&self) -> Examination {
         addon::examine_with(&table(), self.state.path())
     }
-    fn model_file(&self) -> anyhow::Result<ModelFile> {
-        Ok(self.model.borrow().clone())
+    fn model_files(&self) -> anyhow::Result<ModelFiles> {
+        Ok(ModelFiles {
+            embedding: self.model.borrow().clone(),
+            contradiction: self.contradiction.borrow().clone(),
+        })
+    }
+    fn largest_card_mb(&self) -> Option<u64> {
+        self.largest_card_mb
     }
     async fn daemon(&self) -> Daemon {
         self.asked.set(self.asked.get() + 1);
@@ -339,7 +374,8 @@ impl Machine for Fake {
         Ok(Facts {
             folder: addon::addon_dir(self.state.path()),
             addon: self.examine(),
-            model: self.model_file()?,
+            models: needed_files(self)?,
+            largest_card_mb: self.largest_card_mb,
             vc: self.vc.clone(),
             developer_mode: self.developer_mode,
             telemetry_off: true,
@@ -416,6 +452,226 @@ async fn install_brings_back_only_the_model_file_when_only_that_is_gone() {
     assert!(said.contains("Crystalline starts again"), "{said}");
 }
 
+/// `gpu remove` goes over this list, whatever the settings say now.
+#[test]
+fn every_model_that_has_a_file_for_the_add_on_is_in_the_list() {
+    let ids: Vec<&str> = every_model()
+        .filter(|model| model.onnx().is_some())
+        .map(AddOnModel::id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "granite-embedding-97m-multilingual-r2",
+            "mdeberta-v3-base-xnli-2mil7"
+        ]
+    );
+}
+
+/// Its file is large, so it comes only for somebody who uses the check, after
+/// its size was named.
+#[tokio::test]
+async fn install_brings_the_contradiction_file_only_while_the_check_is_on() {
+    let fake = machine();
+    install(&fake, None, true).await.unwrap();
+    let said = fake.said();
+    assert!(!said.contains("mdeberta"), "{said}");
+    assert!(
+        !fake
+            .done
+            .borrow()
+            .contains(&"fetch the contradiction model file")
+    );
+    assert!(
+        said.contains("Contradiction model file: not needed, evolve.contradictions is off"),
+        "{said}"
+    );
+
+    // The check was switched on later, and so the command runs again.
+    fake.contradiction
+        .replace(Some(deberta(OnnxFileState::Missing)));
+    fake.done.borrow_mut().clear();
+    fake.said.borrow_mut().clear();
+    let err = install(&fake, None, false).await.unwrap_err();
+    assert_eq!(exit_code(&err), Some(1));
+    assert!(fake.done.borrow().is_empty(), "nobody said yes");
+    let said = fake.said();
+    for words in [
+        "the file of the model mdeberta-v3-base-xnli-2mil7 for the add-on, about 1116 MB",
+        "The model files take about 2232 MB on the disk",
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+    install(&fake, None, true).await.unwrap();
+    assert_eq!(
+        *fake.done.borrow(),
+        ["fetch the contradiction model file", "stop"]
+    );
+}
+
+/// The file has 1.1 GB, so nobody downloads it for nothing.
+#[tokio::test]
+async fn the_contradiction_file_comes_only_for_a_card_that_can_use_it() {
+    const ONLY_A_CARD: &str = "The file of the contradiction model is used only by a graphics card \
+                               with 8 GB or more.";
+    const FETCH: &str = "fetch the contradiction model file";
+    let card_only = BuildUse {
+        card: true,
+        onnx_cpu: false,
+    };
+    for (can, largest_card_mb, comes, says) in [
+        (card_only, Some(7956), true, ONLY_A_CARD),
+        // Nobody knows the cards, so the user decides.
+        (card_only, None, true, ONLY_A_CARD),
+        (
+            card_only,
+            Some(5955),
+            false,
+            "stays on the CPU, and its file for the add-on is not downloaded: no dedicated card: \
+             the largest one has 5955 MB of video memory, 6144 MB are needed. A graphics card \
+             with 8 GB or more is large enough.",
+        ),
+        (
+            card_only,
+            Some(0),
+            false,
+            "no dedicated card: no graphics card was found.",
+        ),
+        // There the CPU uses the file too.
+        (FULL, Some(0), true, "Installed the GPU add-on"),
+    ] {
+        let fake = Fake {
+            can,
+            largest_card_mb,
+            contradiction: RefCell::new(Some(deberta(OnnxFileState::Missing))),
+            ..machine()
+        };
+        install(&fake, None, true).await.unwrap();
+        let said = fake.said();
+        let case = format!("{can:?} {largest_card_mb:?}: {said}");
+        assert_eq!(fake.done.borrow().contains(&FETCH), comes, "{case}");
+        assert!(said.contains(says), "{case}");
+        assert_eq!(said.contains("about 1116 MB"), comes, "{case}");
+        assert_eq!(said.contains(ONLY_A_CARD), says == ONLY_A_CARD, "{case}");
+        // Nothing sends the user back to the command that leaves it out.
+        fake.said.borrow_mut().clear();
+        install(&fake, None, true).await.unwrap();
+        let said = fake.said();
+        assert!(said.contains("Nothing to download."), "{said}");
+        assert!(!said.contains("missing, run"), "{said}");
+    }
+
+    // A file that is there already stays in use.
+    let fake = Fake {
+        can: card_only,
+        largest_card_mb: Some(0),
+        contradiction: RefCell::new(Some(deberta(OnnxFileState::Good))),
+        ..installed()
+    };
+    let models = needed_files(&fake).unwrap();
+    assert!(models.contradiction.unwrap().note().is_none());
+}
+
+#[tokio::test]
+async fn install_names_every_download_of_both_models() {
+    let mut contradiction = deberta(OnnxFileState::Missing);
+    if let ModelFile::File { base_missing, .. } = &mut contradiction {
+        *base_missing = true;
+    }
+    let fake = Fake {
+        contradiction: RefCell::new(Some(contradiction)),
+        model_download: Err("no network"),
+        ..machine()
+    };
+    let said = format!("{:#}", install(&fake, None, true).await.unwrap_err());
+    // One that fails keeps nobody from the other.
+    for model in [
+        "granite-embedding-97m-multilingual-r2",
+        "mdeberta-v3-base-xnli-2mil7",
+    ] {
+        let words =
+            format!("the file of the model {model} for the add-on is not ready: no network");
+        assert!(said.contains(&words), "{said}");
+    }
+    let said = fake.said();
+    for words in [
+        "the model mdeberta-v3-base-xnli-2mil7, about 558 MB",
+        "about 390 MB",
+        // 390 + 558 + 1116, twice.
+        "take about 4128 MB on the disk",
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+}
+
+/// With the embeddings of a service the contradiction model can still run
+/// here.
+#[tokio::test]
+async fn one_model_is_enough_to_use_the_add_on() {
+    let fake = Fake {
+        model: RefCell::new(ModelFile::Remote),
+        contradiction: RefCell::new(Some(deberta(OnnxFileState::Missing))),
+        ..machine()
+    };
+    install(&fake, None, true).await.unwrap();
+    let said = fake.said();
+    assert!(
+        said.contains("The next start of Crystalline uses the add-on."),
+        "{said}"
+    );
+}
+
+/// The card must have room for both models, and the embedding model comes
+/// first.
+#[tokio::test]
+async fn status_says_which_card_each_model_gets() {
+    let mut small = laptop();
+    small[1]
+        .facts
+        .insert("DxgiVideoMemory".to_string(), "5955 MB".to_string());
+    for (devices, line, card) in [
+        (
+            laptop(),
+            "Card for the contradiction model: The dedicated card.",
+            json!("The dedicated card"),
+        ),
+        (
+            small,
+            "Card for the contradiction model: none, no dedicated card: The dedicated card has \
+             5955 MB of video memory, 6144 MB are needed",
+            Value::Null,
+        ),
+    ] {
+        let fake = Fake {
+            contradiction: RefCell::new(Some(deberta(OnnxFileState::Good))),
+            devices: Devices::Listed(devices),
+            ..installed()
+        };
+        status(&fake, false).await.unwrap();
+        let said = fake.said();
+        assert!(said.contains(line), "{said}");
+        assert!(
+            said.contains("Card for the embedding model: The dedicated card."),
+            "{said}"
+        );
+        assert!(said.contains("Contradiction model file: ok, "), "{said}");
+        fake.said.borrow_mut().clear();
+        status(&fake, true).await.unwrap();
+        let answer: Value = serde_json::from_str(&fake.said()).unwrap();
+        let choice = &answer["contradiction_choice"];
+        assert_eq!(choice["card"], card);
+        assert_eq!(choice["needed_memory_mb"], 6144);
+        assert_eq!(answer["choice"]["card"], "The dedicated card");
+        assert_eq!(answer["contradiction_model_file"]["state"], "ok");
+    }
+    let fake = installed();
+    status(&fake, true).await.unwrap();
+    let answer: Value = serde_json::from_str(&fake.said()).unwrap();
+    for name in ["contradiction_choice", "contradiction_model_file"] {
+        assert_eq!(answer.get(name), Some(&Value::Null), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn install_asks_and_a_no_changes_nothing() {
     for (answer, words) in [
@@ -486,7 +742,8 @@ async fn install_from_a_zip_needs_no_network() {
     let said = format!("{err:#}");
     assert_eq!(
         said,
-        "the model file for the add-on is not ready: no network. Run crystalline gpu install again"
+        "the file of the model granite-embedding-97m-multilingual-r2 for the add-on is not ready: \
+         no network. A model without its file runs on the CPU. Run crystalline gpu install again"
     );
     assert!(fake.dll().is_file());
     assert!(!fake.done.borrow().contains(&"fetch the add-on"));
@@ -930,42 +1187,198 @@ fn machines_with_a_reason() -> Vec<(Fake, CpuReason)> {
 
 /// `crystalline status` prints the device of the loaded model, which is the
 /// reason itself. The other two commands work it out from the machine and
-/// must come to the same words.
+/// must come to the same words, for both models.
 #[tokio::test]
 async fn status_gpu_status_and_doctor_say_the_same_about_every_reason() {
     let mut golden = Vec::new();
-    for (fake, reason) in machines_with_a_reason() {
-        let facts = fake.facts().await.unwrap();
-        let Devices::Listed(cards) = &fake.devices else {
-            unreachable!()
+    for (mut fake, reason) in machines_with_a_reason() {
+        // The contradiction model alone has the file of this case.
+        let state = match &*fake.model.borrow() {
+            ModelFile::File { check, .. } => check.state,
+            _ => unreachable!(),
         };
-        assert_eq!(choice(&facts, cards), Err(reason.words()));
-
-        let (device, said) = doctor::judge(&facts).unwrap();
-        let onnx = matches!(reason, CpuReason::BadEnds | CpuReason::DeveloperMode(_));
-        let start = if onnx { "cpu (onnx runtime; " } else { "cpu (" };
-        assert_eq!(device, format!("{start}{reason})"));
-        let warnings = match reason {
-            // Somebody chose it.
-            CpuReason::Off(_) => Vec::new(),
-            _ => vec![reason.explained()],
-        };
-        assert_eq!(said.warnings, warnings, "{reason}");
-        assert_eq!(said.hint, None);
-        golden.push(format!("device: {device}"));
-        golden.extend(said.lines());
+        let own = matches!(
+            &*fake.model.borrow(),
+            ModelFile::File {
+                user_folder: true,
+                ..
+            }
+        );
+        let mut other = deberta(state);
+        if let ModelFile::File { user_folder, .. } = &mut other {
+            *user_folder = own;
+        }
+        let of_the_file = state != OnnxFileState::Good;
+        for contradiction in [false, true] {
+            if contradiction {
+                fake.contradiction = RefCell::new(Some(other.clone()));
+                if of_the_file {
+                    fake.model.replace(granite(OnnxFileState::Good));
+                }
+            }
+            let facts = fake.facts().await.unwrap();
+            let Devices::Listed(cards) = &fake.devices else {
+                unreachable!()
+            };
+            let look = doctor::judge(&facts).unwrap();
+            let onnx = matches!(reason, CpuReason::BadEnds | CpuReason::DeveloperMode(_));
+            let start = if onnx { "cpu (onnx runtime; " } else { "cpu (" };
+            for (kind, file, need_mb) in facts.models.with_needs() {
+                let chosen = choice(&facts, file, need_mb, cards);
+                let (embeds, device) = match kind {
+                    "embedding" => (true, look.embedding.as_ref()),
+                    _ => (false, look.contradiction.as_ref()),
+                };
+                let device = device.unwrap();
+                if contradiction && of_the_file && embeds {
+                    assert!(chosen.is_ok(), "{chosen:?}");
+                    assert!(device.starts_with("webgpu or cpu ("), "{device}");
+                    continue;
+                }
+                assert_eq!(chosen, Err(reason.words()), "{kind}");
+                assert_eq!(*device, format!("{start}{reason})"), "{kind}");
+            }
+            assert_eq!(look.contradiction.is_some(), contradiction);
+            let warnings = match reason {
+                // Somebody chose it.
+                CpuReason::Off(_) => Vec::new(),
+                _ if contradiction && of_the_file => {
+                    vec![format!("contradiction model: {}", reason.explained())]
+                }
+                // Once, although it holds for both models.
+                _ => vec![reason.explained()],
+            };
+            assert_eq!(look.said.warnings, warnings, "{reason}");
+            assert_eq!(look.said.hint, None);
+            if !contradiction {
+                golden.push(format!("device: {}", look.embedding.unwrap()));
+                golden.extend(look.said.lines());
+            }
+        }
     }
     insta::assert_snapshot!(golden.join("\n"));
+}
+
+/// `gpu install` leaves the large file out there, so nobody is sent back to
+/// it, and the words are those of `gpu status`.
+#[tokio::test]
+async fn doctor_and_gpu_status_say_that_the_card_is_too_small_for_the_contradiction_model() {
+    let card_only = BuildUse {
+        card: true,
+        onnx_cpu: false,
+    };
+    let why = "no dedicated card: the largest one has 5955 MB of video memory, 6144 MB are needed";
+    for state in [OnnxFileState::Missing, OnnxFileState::Good] {
+        let fake = Fake {
+            can: card_only,
+            largest_card_mb: Some(5955),
+            contradiction: RefCell::new(Some(deberta(state))),
+            ..installed()
+        };
+        let facts = fake.facts().await.unwrap();
+        let look = doctor::judge(&facts).unwrap();
+        assert!(look.embedding.unwrap().starts_with("webgpu or cpu ("));
+        assert_eq!(look.contradiction.unwrap(), format!("cpu ({why})"));
+        assert_eq!(look.said, doctor::GpuDoctor::default());
+        if state == OnnxFileState::Missing {
+            let file = facts.models.contradiction.as_ref().unwrap();
+            assert!(file.note().unwrap().contains(why));
+            let chosen = choice(&facts, file, CONTRADICTION_CARD_MEMORY_MB, &laptop());
+            assert_eq!(chosen, Err(why.to_string()));
+            fake.said.borrow_mut().clear();
+            status(&fake, true).await.unwrap();
+            let answer: Value = serde_json::from_str(&fake.said()).unwrap();
+            let file = &answer["contradiction_model_file"];
+            assert_eq!(file["state"], "no_card_for_this_model");
+        }
+    }
+}
+
+/// With the embeddings of a service doctor still answers for the other model,
+/// and about a check that is off it says nothing.
+#[tokio::test]
+async fn doctor_answers_for_each_model_that_runs_here() {
+    let fake = installed();
+    fake.model.replace(ModelFile::Remote);
+    assert_eq!(doctor::judge(&fake.facts().await.unwrap()), None);
+    fake.contradiction
+        .replace(Some(deberta(OnnxFileState::Missing)));
+    let look = doctor::judge(&fake.facts().await.unwrap()).unwrap();
+    assert_eq!(look.embedding, None);
+    let device = look.contradiction.unwrap();
+    assert!(device.contains("the model file for the add-on is missing"));
+    assert_eq!(look.said.warnings.len(), 1);
+
+    // No card here helps, so nobody is told to install something.
+    let fake = Fake {
+        can: BuildUse {
+            card: true,
+            onnx_cpu: false,
+        },
+        largest_card_mb: Some(0),
+        ..machine()
+    };
+    assert_eq!(
+        doctor::judge(&fake.facts().await.unwrap()).unwrap().said,
+        doctor::GpuDoctor::default()
+    );
+}
+
+/// The file of one model keeps the other from nothing.
+#[tokio::test]
+async fn a_contradiction_file_that_cannot_be_read_is_left_alone() {
+    let unreadable = || RefCell::new(Some(deberta(OnnxFileState::Unreadable)));
+    let fake = Fake {
+        contradiction: unreadable(),
+        ..installed()
+    };
+    let err = install(&fake, None, true).await.unwrap_err().to_string();
+    assert!(
+        err.starts_with(
+            "mdeberta-v3-base-xnli-2mil7: the model file for the add-on cannot be read"
+        ),
+        "{err}"
+    );
+    assert!(fake.done.borrow().is_empty(), "{:?}", fake.done);
+    status(&fake, true).await.unwrap();
+    let answer: Value = serde_json::from_str(&fake.said()).unwrap();
+    assert_eq!(answer["contradiction_model_file"]["state"], "unreadable");
+
+    let fake = Fake {
+        contradiction: unreadable(),
+        ..installed()
+    };
+    fake.model.replace(granite(OnnxFileState::Missing));
+    install(&fake, None, true).await.unwrap();
+    assert_eq!(*fake.done.borrow(), ["fetch the model file", "stop"]);
+    let said = fake.said();
+    assert!(
+        said.contains("Contradiction model file: cannot be read now"),
+        "{said}"
+    );
+    assert!(
+        said.contains("The next start of Crystalline uses the add-on."),
+        "{said}"
+    );
 }
 
 #[tokio::test]
 async fn only_the_cards_can_say_that_there_is_no_dedicated_one() {
     let fake = installed();
     let facts = fake.facts().await.unwrap();
-    let why = choice(&facts, &laptop()[..1]).unwrap_err();
+    let why = choice(
+        &facts,
+        &facts.models.embedding,
+        EMBEDDING_CARD_MEMORY_MB,
+        &laptop()[..1],
+    )
+    .unwrap_err();
     assert!(why.starts_with("no dedicated card: "), "{why}");
     // So doctor leaves it open.
-    let (device, said) = doctor::judge(&facts).unwrap();
+    let doctor::Look {
+        embedding, said, ..
+    } = doctor::judge(&facts).unwrap();
+    let device = embedding.unwrap();
     assert!(device.starts_with("webgpu or cpu ("), "{device}");
     assert_eq!(said, doctor::GpuDoctor::default());
 }
@@ -979,7 +1392,10 @@ fn doctor_names_everything_that_is_wrong_loads_nothing_and_asks_nobody() {
     fake.developer_mode = DeveloperMode::On;
     fake.vc.files.clear();
     fake.daemon.set(Runs::DoesNotAnswer);
-    let (device, said) = doctor::look_at(&fake, None, false).unwrap().unwrap();
+    let doctor::Look {
+        embedding, said, ..
+    } = doctor::look_at(&fake, None, false).unwrap().unwrap();
+    let device = embedding.unwrap();
     assert!(device.contains("damaged"), "{device}");
     assert_eq!(said.warnings.len(), 4, "{:?}", said.warnings);
     assert!(fake.done.borrow().is_empty(), "nothing is loaded");
@@ -992,7 +1408,7 @@ fn doctor_counts_no_bad_end_while_a_daemon_runs() {
     let fake = installed();
     bad_run(fake.state.path());
     bad_run(fake.state.path());
-    let said = |runs| doctor::look_at(&fake, None, runs).unwrap().unwrap().1;
+    let said = |runs| doctor::look_at(&fake, None, runs).unwrap().unwrap().said;
     assert_eq!(said(true).warnings, Vec::<String>::new());
     assert_eq!(said(false).warnings, [CpuReason::BadEnds.explained()]);
 }
@@ -1002,9 +1418,10 @@ fn doctor_says_when_a_warning_holds_while_the_model_is_on_the_card() {
     let mut fake = on_the_card();
     fake.developer_mode = DeveloperMode::On;
     let status = fake.answer_of_daemon.clone();
-    let (_, said) = doctor::look_at(&fake, Some(&status), true)
+    let said = doctor::look_at(&fake, Some(&status), true)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .said;
     assert_eq!(said.warnings.len(), 1);
     assert!(
         said.warnings[0].starts_with(
@@ -1027,7 +1444,11 @@ fn doctor_says_nothing_about_an_add_on_the_daemon_has_switched_off() {
             let device = format!("cpu ({})", CpuReason::Off(by));
             let status = json!({ "embeddings": { "active_model": "x", "device": device } });
             let found = doctor::look_at(&fake, Some(&status), true).unwrap();
-            assert_eq!(found, Some((device, doctor::GpuDoctor::default())));
+            let look = doctor::Look {
+                embedding: Some(device),
+                ..doctor::Look::default()
+            };
+            assert_eq!(found, Some(look));
         }
     }
 }
@@ -1088,8 +1509,10 @@ async fn doctor_hints_at_the_add_on_only_where_it_helps() {
             assert_eq!(found, None);
             continue;
         }
-        let (device, said) = found.unwrap();
-        assert_eq!(device, "cpu");
+        let doctor::Look {
+            embedding, said, ..
+        } = found.unwrap();
+        assert_eq!(embedding.unwrap(), "cpu");
         assert_eq!(said.warnings, Vec::<String>::new());
         let hint = said.hint.unwrap();
         assert!(hint.contains("run crystalline gpu install"), "{hint}");
@@ -1102,7 +1525,7 @@ async fn doctor_hints_at_the_add_on_only_where_it_helps() {
     }
     let hint = |fake: Fake| async move {
         let found = doctor::judge(&fake.facts().await.unwrap());
-        found.and_then(|(_, said)| said.hint)
+        found.and_then(|look| look.said.hint)
     };
     let fake = Fake {
         developer_mode: DeveloperMode::On,

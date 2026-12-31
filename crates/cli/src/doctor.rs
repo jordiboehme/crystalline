@@ -1982,7 +1982,7 @@ pub struct DoctorReport {
     /// provider and on a build without the local model stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_device: Option<String>,
-    /// The GPU add-on for the embedding model, on Windows x64: what keeps an
+    /// The GPU add-on for the local models, on Windows x64: what keeps an
     /// installed one from being used, or that there is one. Never a problem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_addon: Option<crate::gpu::doctor::GpuDoctor>,
@@ -2832,9 +2832,9 @@ pub async fn run(
             state.compare_with(&registered);
         }
     }
-    // On Windows the add-on decides too, for the embedding model alone. The
-    // daemon had its chance to answer above, so nothing asks it again.
-    let addon = if embedding_local {
+    // On Windows the add-on decides too, for both models. The daemon
+    // had its chance to answer above, so nothing asks it again.
+    let addon = if embedding_local || contradictions_on {
         let runs = matches!(index, IndexAccess::Daemon)
             || service.holder_unknown.is_some()
             || instance::read_lock_info().is_some_and(|i| instance::process_alive(i.pid));
@@ -2848,7 +2848,11 @@ pub async fn run(
     } else {
         None
     };
-    let (addon_device, gpu_addon) = addon.unzip();
+    let crate::gpu::doctor::Look {
+        embedding: addon_device,
+        contradiction: addon_contradiction_device,
+        said: gpu_addon,
+    } = addon.unwrap_or_default();
 
     // The daemon's loaded model wins over the probe: only it knows about a
     // warm-up or runtime failure on the GPU.
@@ -2860,7 +2864,9 @@ pub async fn run(
     let contradictions = Some(contradiction_summary(
         cfg,
         daemon_status.as_ref(),
-        probed_device.filter(|_| contradictions_on),
+        addon_contradiction_device
+            .or(probed_device)
+            .filter(|_| contradictions_on),
     ));
 
     let model_locks = check_model_locks(fix, cfg.read_only());
@@ -2949,7 +2955,7 @@ pub async fn run(
         contradictions,
         model_locks,
         embedding_device,
-        gpu_addon: gpu_addon.filter(|said| said.lines().next().is_some()),
+        gpu_addon: Some(gpu_addon).filter(|said| said.lines().next().is_some()),
         harnesses,
         skills,
         claude_desktop,

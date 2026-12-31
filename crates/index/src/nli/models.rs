@@ -13,8 +13,8 @@
 
 use std::path::Path;
 
-use crate::embed::hub_dir_name;
 use crate::embed::models::PinnedRepo;
+use crate::embed::{OnnxFile, hub_dir_name};
 
 /// One value of `evolve.contradictions` other than `off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,6 +124,10 @@ pub struct NliModel {
     pub files: &'static [&'static str],
     /// The approximate first-use download, in megabytes.
     pub download_mb: u64,
+    /// The same model for ONNX Runtime, which only the GPU add-on reads. It
+    /// is in the same repository at the same commit, and it is not in
+    /// [`NliModel::files`]: a start without the add-on needs none of it.
+    pub onnx: Option<OnnxFile>,
     /// The `V302` finding line for this model's aggregated score.
     pub threshold: f32,
 }
@@ -148,6 +152,11 @@ pub const NLI_MODELS: [NliModel; 1] = [NliModel {
     languages: "multilingual",
     files: NLI_FILES,
     download_mb: 558,
+    onnx: Some(OnnxFile {
+        path: "onnx/model.onnx",
+        sha256: "e9238a33e07411eae1d1cef1d5f22e5f556717ce586c827581bb59598a45fe37",
+        download_mb: 1116,
+    }),
     // Measured on the probes corpus and on real domains
     // (research/2026-10-01-v302-line-filter-measurement.md): with the Min
     // aggregation, 0.95 keeps 151 of 200 planted flips and no planted
@@ -279,6 +288,17 @@ mod tests {
                 m.threshold > 0.5,
                 "the finding line sits above the store floor"
             );
+        }
+    }
+
+    /// `gpu install` fetches it at the pinned commit, and nothing else does.
+    #[test]
+    fn the_file_for_the_add_on_is_pinned_and_no_part_of_the_normal_download() {
+        for m in NLI_MODELS {
+            let onnx = m.onnx.unwrap();
+            assert_eq!((onnx.path, onnx.sha256.len()), ("onnx/model.onnx", 64));
+            assert!(onnx.download_mb > m.download_mb, "it is not cut to F16");
+            assert!(!m.files.contains(&onnx.path));
         }
     }
 
