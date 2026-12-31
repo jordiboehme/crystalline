@@ -254,7 +254,8 @@ fn held_add_on(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
 
 fn unreadable(file: &str) -> CpuReason {
     CpuReason::Fallback(format!(
-        "gpu add-on cannot be read now: {file}, maybe another program uses it, try again"
+        "gpu add-on cannot be read now: {file}, maybe another program uses it, restart \
+         Crystalline to try again"
     ))
 }
 
@@ -686,7 +687,7 @@ mod tests {
                 folder(&reads),
                 fallback(
                     "gpu add-on cannot be read now: dxcompiler.dll, maybe another program uses \
-                     it, try again"
+                     it, restart Crystalline to try again"
                 )
             );
             assert_eq!(*asked.borrow(), ["pause"]);

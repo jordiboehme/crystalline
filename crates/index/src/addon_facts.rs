@@ -198,7 +198,7 @@ pub fn model_file_problem(state: OnnxFileState, own_folder: bool) -> Option<CpuR
         }
         OnnxFileState::Unreadable => {
             "the model file for the add-on cannot be read now, maybe another program uses it, \
-             try again"
+             restart Crystalline to try again"
         }
         OnnxFileState::OlderModel => {
             "the index uses an older version of the model, and the add-on has no file for it"
@@ -290,12 +290,16 @@ pub fn card_checks() -> Vec<CardCheck> {
         feature = "local-embeddings",
         any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
     ))]
-    return crate::onnx::card_checks();
+    {
+        crate::onnx::card_checks()
+    }
     #[cfg(not(all(
         feature = "local-embeddings",
         any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
     )))]
-    Vec::new()
+    {
+        Vec::new()
+    }
 }
 
 /// Writes where a model runs into its part of the daemon's status: `device`,

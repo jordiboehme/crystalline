@@ -484,11 +484,10 @@ async fn install_from_a_zip_needs_no_network() {
     // The add-on is in, and the missing model file is the error.
     let err = install(&fake, Some(&zip), true).await.unwrap_err();
     let said = format!("{err:#}");
-    assert!(
-        said.contains("the model file for the add-on is missing"),
-        "{said}"
+    assert_eq!(
+        said,
+        "the model file for the add-on is not ready: no network. Run crystalline gpu install again"
     );
-    assert!(said.contains("no network"), "{said}");
     assert!(fake.dll().is_file());
     assert!(!fake.done.borrow().contains(&"fetch the add-on"));
 
@@ -1054,6 +1053,19 @@ async fn a_model_file_that_cannot_be_read_is_left_alone() {
     );
 }
 
+/// On Postgres the settings are in the database. Only a real one shows the
+/// difference, and only Windows runs these commands, so this reads the code.
+#[test]
+fn the_commands_that_follow_settings_read_all_of_them() {
+    let source = include_str!("../gpu.rs").replace("\r\n", "\n");
+    let (_, run) = source.split_once("\npub(crate) async fn run(").unwrap();
+    for command in ["Install {", "Status {", "ListCards {"] {
+        let (_, arm) = run.split_once(&format!("\n        {command}")).unwrap();
+        let arm = arm.split("Here::").nth(1).unwrap();
+        assert!(arm.starts_with("with_all_settings("), "{command}");
+    }
+}
+
 #[test]
 fn an_add_on_that_cannot_be_read_is_not_called_damaged() {
     let state = AddonState::Damaged {
@@ -1062,7 +1074,8 @@ fn an_add_on_that_cannot_be_read_is_not_called_damaged() {
     };
     assert_eq!(
         addon_line(&state),
-        "a.dll cannot be read: busy. Maybe another program uses it, try again"
+        "a.dll cannot be read: busy. Maybe another program uses it, restart Crystalline to try \
+         again"
     );
 }
 

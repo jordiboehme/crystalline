@@ -356,8 +356,8 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
     machine.say(&render_checks(&facts));
     if let Some(err) = model_error {
         bail!(
-            "the model file for the add-on is missing: {err:#}. Without it the add-on runs no \
-             model. Run crystalline gpu install again when the network works"
+            "the model file for the add-on is not ready: {err:#}. Run crystalline gpu install \
+             again"
         );
     }
     machine.say(&next_start(&facts));
@@ -699,7 +699,10 @@ fn model_line(model: &ModelFile) -> String {
             addon_facts::wrong_content_advice(*user_folder)
         ),
         OnnxFileState::Unreadable => {
-            format!("cannot be read now, maybe another program uses it, try again: {path}")
+            format!(
+                "cannot be read now, maybe another program uses it, restart Crystalline to try \
+                 again: {path}"
+            )
         }
         // `note` has said it.
         OnnxFileState::OlderModel => String::new(),
@@ -717,7 +720,9 @@ fn addon_line(state: &AddonState) -> String {
         AddonState::Damaged {
             file,
             problem: problem @ FileProblem::Unreadable(_),
-        } => format!("{file} {problem}. Maybe another program uses it, try again"),
+        } => format!(
+            "{file} {problem}. Maybe another program uses it, restart Crystalline to try again"
+        ),
         AddonState::Damaged { file, problem } => {
             format!("damaged, {file} {problem}. To repair it, {install}")
         }
@@ -1057,8 +1062,17 @@ struct Here {
 }
 
 impl Here {
+    /// With the settings of the config file and the environment. Enough for a
+    /// command that no setting changes.
     fn new(config: Option<&Path>) -> anyhow::Result<Self> {
         Self::with(config, &crate::cmd::load(config)?.effective)
+    }
+
+    /// With the settings the running Crystalline has: on Postgres they are in
+    /// the database, and doctor reads them the same way.
+    async fn with_all_settings(config: Option<&Path>) -> anyhow::Result<Self> {
+        let loaded = crystalline_service::config_for_report(config).await?;
+        Self::with(config, &loaded.effective)
     }
 
     fn with(config: Option<&Path>, cfg: &config::GlobalConfig) -> anyhow::Result<Self> {
@@ -1165,7 +1179,15 @@ impl Machine for Here {
         let Ok(model) = self.local_model() else {
             return Ok(());
         };
+        // For the whole time, and before the first download.
+        let lock = match self.user_folder {
+            true => None,
+            false => Some(crystalline_index::lock_onnx_files(&self.models_dir)?),
+        };
         crystalline_index::download_local_model(&self.embeddings).await?;
+        if let Some(lock) = &lock {
+            crystalline_index::settle_new_files(lock, &self.models_dir, model)?;
+        }
         let check = || crystalline_index::check_onnx_file(&self.models_dir, model);
         // Looked at only now: with the model's own files there, the index may
         // turn out to use an older version, which has no such file.
@@ -1179,7 +1201,9 @@ impl Machine for Here {
             ),
             // The bad one goes after the new one was checked.
             FileStep::Replace => {
-                crystalline_index::replace_onnx_file(&self.models_dir, model).await?;
+                if let Some(lock) = &lock {
+                    crystalline_index::replace_onnx_file(lock, &self.models_dir, model).await?;
+                }
                 return Ok(());
             }
             FileStep::Download => {}
@@ -1416,13 +1440,14 @@ pub(crate) async fn run(command: crate::GpuCommand, json: bool) -> anyhow::Resul
     }
     match command {
         Install { from, yes, config } => {
-            install(&Here::new(config.as_deref())?, from.as_deref(), yes).await
+            let here = Here::with_all_settings(config.as_deref()).await?;
+            install(&here, from.as_deref(), yes).await
         }
         Remove { config } => remove(&Here::new(config.as_deref())?).await,
-        Status { config } => status(&Here::new(config.as_deref())?, json).await,
+        Status { config } => status(&Here::with_all_settings(config.as_deref()).await?, json).await,
         ListCards { config } => {
             // For the settings that switch the card off.
-            Here::new(config.as_deref())?;
+            Here::with_all_settings(config.as_deref()).await?;
             println!("{}", serde_json::to_string(&list_here())?);
             Ok(())
         }

@@ -44,8 +44,8 @@ pub use models::{
 };
 
 pub use onnx_file::{
-    OnnxFileCheck, OnnxFileState, check_onnx_file, download_onnx_file, onnx_files_in_cache,
-    remove_onnx_file, replace_onnx_file,
+    OnnxFileCheck, OnnxFileState, check_onnx_file, download_onnx_file, lock_onnx_files,
+    onnx_files_in_cache, remove_onnx_file, replace_onnx_file, settle_new_files,
 };
 
 /// How many chunks are embedded per provider call.

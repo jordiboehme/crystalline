@@ -24,8 +24,8 @@ device: cpu (fallback: the model file for the add-on is missing, run crystalline
 [warning] the model file for the add-on is missing, run crystalline gpu install
 device: cpu (fallback: the model file for the add-on has the wrong content, run crystalline gpu install to replace it)
 [warning] the model file for the add-on has the wrong content, run crystalline gpu install to replace it
-device: cpu (fallback: the model file for the add-on cannot be read now, maybe another program uses it, try again)
-[warning] the model file for the add-on cannot be read now, maybe another program uses it, try again
+device: cpu (fallback: the model file for the add-on cannot be read now, maybe another program uses it, restart Crystalline to try again)
+[warning] the model file for the add-on cannot be read now, maybe another program uses it, restart Crystalline to try again
 device: cpu (fallback: the index uses an older version of the model, and the add-on has no file for it)
 [warning] the index uses an older version of the model, and the add-on has no file for it
 device: cpu (fallback: the model file for the add-on has the wrong content, the folder is your own, so delete the file yourself, then run crystalline gpu install)

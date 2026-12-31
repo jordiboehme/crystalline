@@ -2531,7 +2531,7 @@ mod tests {
                 let cache = crate::hub::models_cache_dir().unwrap();
                 let files = HubFiles::from_snapshot(&cache, &hub_repo(granite), granite.revision);
                 let config_text = check_files(&files, granite).unwrap();
-                let file = onnx::model_file(&files, &granite.onnx.unwrap()).unwrap();
+                let file = onnx::model_file(&files, granite, &granite.onnx.unwrap()).unwrap();
                 let encoder = Encoder {
                     loaded: Loaded::Onnx(Box::new(OnnxModel::on_cpu(runtime, &file, 4).unwrap())),
                     tokenizer: load_tokenizer(&files, &config_text).unwrap(),
