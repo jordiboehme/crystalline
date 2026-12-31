@@ -903,6 +903,31 @@ async fn install_says_what_keeps_the_add_on_or_the_card_from_being_used() {
     );
 }
 
+/// Whatever keeps the library out keeps ONNX Runtime on the CPU away too, so
+/// no text promises it.
+#[tokio::test]
+async fn nothing_promises_onnx_runtime_when_the_library_is_not_loaded() {
+    let mut facts = installed().facts().await.unwrap();
+    facts.developer_mode = DeveloperMode::On;
+    let runs = "ONNX Runtime runs it on the CPU.";
+    let devices = Devices::Listed(laptop());
+    assert!(next_start(&facts).contains("uses the add-on on the CPU"));
+    assert!(render_devices(&facts, &devices).contains(runs));
+
+    facts.telemetry_off = false;
+    let next = next_start(&facts);
+    assert!(
+        next.contains("does not use the add-on: telemetry"),
+        "{next}"
+    );
+    assert!(!render_devices(&facts, &devices).contains(runs));
+
+    // Without its file no engine of the add-on runs the model.
+    facts.telemetry_off = true;
+    facts.models.embedding = granite(OnnxFileState::Missing);
+    assert!(!render_devices(&facts, &devices).contains(runs));
+}
+
 // --- remove and retry ------------------------------------------------------------
 
 #[tokio::test]

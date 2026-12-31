@@ -19,7 +19,7 @@ use crate::onnx::proof::{CARD_CAN_BE_PROVEN, CardCheck, Rise};
 pub const ADDON_EXISTS_HERE: bool = cfg!(all(windows, target_arch = "x86_64"));
 
 /// Whether this build runs a model through ONNX Runtime on the CPU.
-const ONNX_RUNTIME_ON_CPU: bool = false;
+const ONNX_RUNTIME_ON_CPU: bool = true;
 
 /// What this build does with a complete add-on. Every text about the use of
 /// the add-on comes from here, so none promises more than the loader does.
@@ -117,7 +117,9 @@ pub fn telemetry_is_off() -> bool {
 pub fn list_devices() -> Result<Vec<ListedDevice>, CpuReason> {
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
     {
-        crate::onnx::runtime::runtime().map(|runtime| runtime.devices().to_vec())
+        crate::onnx::runtime::runtime()?
+            .devices()
+            .map(<[ListedDevice]>::to_vec)
     }
     #[cfg(not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")))]
     {
@@ -190,11 +192,15 @@ fn problems_with(
         DeveloperMode::On => Some(DeveloperModeWhy::On),
         DeveloperMode::Unknown => Some(DeveloperModeWhy::Unknown),
     };
+    // The plug-in is loaded last, when nothing else is against the card.
+    let (plug_in, library): (Vec<_>, Vec<_>) =
+        guard::refusals(&reads, known.folder).partition(CpuReason::closes_only_the_card);
     addon
         .into_iter()
-        .chain(guard::refusals(&reads, known.folder))
+        .chain(library)
         .chain(known.bad_ends.then_some(CpuReason::BadEnds))
         .chain(developer_mode.map(CpuReason::DeveloperMode))
+        .chain(plug_in)
         .collect()
 }
 
@@ -437,10 +443,10 @@ mod tests {
         assert_eq!(problems(&off), [CpuReason::Off(OffBy::Setting)]);
     }
 
-    /// A folder that the plug-in cannot read is one problem, at its place in
-    /// the order of a load.
+    /// A folder that the plug-in cannot read is one problem. A load asks for
+    /// it when nothing else closed the card.
     #[test]
-    fn an_unreadable_path_is_named_once_and_after_the_visual_c_files() {
+    fn an_unreadable_path_is_named_once_and_last() {
         let folder = Path::new("addon");
         let ready = AddonState::Ready {
             dir: folder.to_path_buf(),
@@ -456,17 +462,21 @@ mod tests {
             bad_ends: true,
             developer_mode: DeveloperMode::Off,
         };
-        let words: Vec<String> = problems_with(&known, |_| false, |_| None)
+        let problems = problems_with(&known, |_| false, |_| None);
+        // ONNX Runtime on the CPU needs the Visual C++ files, and no plug-in.
+        let only_the_card: Vec<bool> = problems
             .iter()
-            .map(CpuReason::words)
+            .map(CpuReason::closes_only_the_card)
             .collect();
+        assert_eq!(only_the_card, [false, true, true]);
+        let words: Vec<String> = problems.iter().map(CpuReason::words).collect();
         assert_eq!(
             words,
             [
                 no_file.problem().unwrap(),
+                CpuReason::BadEnds.to_string(),
                 "the add-on folder addon has letters that the graphics plug-in cannot read"
                     .to_string(),
-                CpuReason::BadEnds.to_string(),
             ]
         );
     }

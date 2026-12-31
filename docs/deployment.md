@@ -465,7 +465,7 @@ flowchart LR
 
 ## Embedding model hardware
 
-On a Mac with Apple Silicon the local embedding model runs on the GPU through Metal. On Windows x64 it can run on a dedicated graphics card with an optional add-on, see [Windows with the GPU add-on](#windows-with-the-gpu-add-on). Everywhere else it runs on the CPU: Linux, containers, Intel Macs, and Windows without the add-on. Intel Macs are left out because the GPU kernels the model needs use matrix instructions only Apple Silicon GPUs have. Nothing needs to be set up for Metal. Crystalline (the daemon, or a CLI command that embeds on its own) opens the GPU, loads the model there and embeds one test text. If any of that fails, it logs one warning with the reason and runs on the CPU, so a Mac without a usable GPU (a virtual machine, for example) works as before. Set `CRYSTALLINE_ACCELERATION=off` to keep the model on the CPU, or save it with `crystalline config set embeddings.acceleration off`, which applies at the next start of the daemon.
+On a Mac with Apple Silicon the local embedding model runs on the GPU through Metal. On Windows x64 it can run on a dedicated graphics card with an optional add-on, and without such a card the add-on makes it faster on the CPU, see [Windows with the GPU add-on](#windows-with-the-gpu-add-on). Everywhere else it runs on the CPU: Linux, containers, Intel Macs, and Windows without the add-on. Intel Macs are left out because the GPU kernels the model needs use matrix instructions only Apple Silicon GPUs have. Nothing needs to be set up for Metal. Crystalline (the daemon, or a CLI command that embeds on its own) opens the GPU, loads the model there and embeds one test text. If any of that fails, it logs one warning with the reason and runs on the CPU, so a Mac without a usable GPU (a virtual machine, for example) works as before. Set `CRYSTALLINE_ACCELERATION=off` to keep the model on the CPU, or save it with `crystalline config set embeddings.acceleration off`, which applies at the next start of the daemon.
 
 The GPU takes the embedding work off the CPU, which matters for a daemon that shares the machine with other work. The results are the same to the last float digits on both devices (in a measurement on real engrams, the cosine between the CPU and the GPU vector of a chunk was never below 0.9999998), so an index embedded partly on the CPU and partly on the GPU needs no re-embedding. The GPU costs some more memory while the model is loaded. The very first start after an install compiles the GPU programs, which can take about 15 seconds once; macOS keeps them, so later starts are fast.
 
@@ -486,13 +486,13 @@ flowchart LR
 
 ## Windows with the GPU add-on
 
-On Windows the local models run on the CPU. If the computer has a dedicated graphics card, the card can do this work. For that there is an optional add-on. It exists only for Windows on x64 processors, and only since 0.43.0.
+On Windows the local models run on the CPU. An optional add-on makes them faster. If the computer has a dedicated graphics card that fits, the card does the work. If not, the models still run on the CPU, but with ONNX Runtime, a library in the add-on that is faster than the built-in engine. The add-on exists only for Windows on x64 processors, and only since 0.43.0.
 
 ```powershell
 crystalline gpu install
 ```
 
-The command says what it downloads and asks first. A running Crystalline is stopped for a moment. At the end the command says whether the next start uses the add-on. After that start, `crystalline status` shows where each model runs, for example `device: webgpu (<name of the card>)`.
+The command says what it downloads and asks first. A running Crystalline is stopped for a moment. At the end the command says whether the next start uses the add-on. After that start, `crystalline status` shows where each model runs, for example `device: webgpu (<name of the card>)` or `device: cpu (onnx runtime; no dedicated card: <why>)`.
 
 ```mermaid
 flowchart LR
@@ -502,7 +502,8 @@ flowchart LR
     M --> D
     D --> Q{Does a dedicated card pass every check?}
     Q -->|yes| G[Model on the graphics card]
-    Q -->|no, status says why| C[Model on the CPU]
+    Q -->|no, status says why| O[Model on the CPU with ONNX Runtime]
+    O -->|does not load, wrong results or an error later| C[Model on the CPU with the built-in engine]
     G -->|an error later| C
 ```
 
@@ -512,27 +513,28 @@ flowchart LR
 |---|---|---|
 | Used for | The search vectors | The contradiction check, only with `evolve.contradictions: full` |
 | Video memory that Windows reports | 2048 MB or more | 6144 MB or more, because both models can be on the card at the same time |
-| A card with 4 or 6 GB | runs on the card | stays on the CPU |
+| A card with 4 or 6 GB | runs on the card | runs on the CPU with ONNX Runtime |
+| No dedicated card | runs on the CPU with ONNX Runtime | runs on the CPU with ONNX Runtime |
 | A card with 8 GB | runs on the card | runs on the card |
-| Extra model file, from Hugging Face | about 390 MB | about 1.1 GB, downloaded only while the check is on and not when every card is too small for it |
+| Extra model file, from Hugging Face | about 390 MB | about 1.1 GB, downloaded only while the check is on |
 
-- **A dedicated card.** An integrated one is never used. With several cards Crystalline takes the one that Windows ranks first for high performance, and only when that is a dedicated card.
+- **A dedicated card, for the card part.** An integrated one is never used. With several cards Crystalline takes the one that Windows ranks first for high performance, and only when that is a dedicated card.
 - **The Visual C++ runtime, version 14.44 or newer.** Many computers have it already. If not, install it from Microsoft: <https://aka.ms/vs/17/release/vc_redist.x64.exe>.
-- **Windows Developer Mode is off.** With Developer Mode on, the graphics library would end the whole Crystalline process. So Crystalline does not use the card then, and also not when it cannot read the setting.
+- **Windows Developer Mode is off, for the card part.** With Developer Mode on, the graphics library would end the whole Crystalline process. So Crystalline does not use the card then, and also not when it cannot read the setting. The models run on the CPU with ONNX Runtime, which does not have this problem.
 - **Disk space.** The add-on is a download of about 21 MB. The model files need twice their size on the disk, because the model cache keeps two copies of each file on Windows: about 780 MB for the embedding model and about 2.2 GB more for the contradiction model.
-- **The default embedding model.** `bge-small-en-v1.5` has no file for the add-on and stays on the CPU. With `embeddings.provider: openai-compatible` or `bedrock` no embedding model runs on this computer at all.
+- **The default embedding model.** `bge-small-en-v1.5` has no file for the add-on and stays on the CPU with the built-in engine. With `embeddings.provider: openai-compatible` or `bedrock` no embedding model runs on this computer at all.
 
-When you turn the contradiction check on later, run `crystalline gpu install` again. It then downloads only the file that is missing. If Windows reports less than 6144 MB of video memory for the largest card, the command does not download the large file and says why. A model that is not on the computer yet is downloaded together with its file.
+When you turn the contradiction check on later, run `crystalline gpu install` again. It then downloads only the file that is missing. A model that is not on the computer yet is downloaded together with its file.
 
-**When the card is used.** Only the running daemon uses it. A command that computes vectors on its own stays on the CPU. At each load Crystalline runs a few texts whose results it knows and compares them. It also looks at the video memory of each card to see which one did the work. Only when the results are right and it was the dedicated card does the model stay there. In all other cases the model runs on the CPU as before, and `crystalline status` and `crystalline doctor` name the reason. [The GPU add-on on Windows](operations.md#the-gpu-add-on-on-windows) lists every reason and what to do.
+**When the card is used.** Only the running daemon uses it. A command that computes vectors on its own stays on the CPU with the built-in engine: for one short text the add-on takes longer to load than it saves. At each load Crystalline runs a few texts whose results it knows and compares them. It also looks at the video memory of each card to see which one did the work. Only when the results are right and it was the dedicated card does the model stay there. In all other cases the model runs on the CPU with ONNX Runtime, after the same comparison of the results. When ONNX Runtime does not load or gives wrong results, the built-in engine runs the model as before. `crystalline status` and `crystalline doctor` name the reason. [The GPU add-on on Windows](operations.md#the-gpu-add-on-on-windows) lists every reason and what to do.
 
-When the card fails later, the model moves to the CPU, as described in [Embedding model hardware](#embedding-model-hardware). If the card failed for both models, for example after a reset of the graphics driver, the embedding model gets one new try on the card without a restart. The contradiction model stays on the CPU until the next start. When Crystalline ends badly twice while it uses the card, it leaves the card alone until you run `crystalline gpu retry`.
+When the card or ONNX Runtime fails later, the model moves to the built-in engine on the CPU, as described in [Embedding model hardware](#embedding-model-hardware). If the card failed for both models, for example after a reset of the graphics driver, the embedding model gets one new try on the card without a restart. The contradiction model stays on the CPU until the next start. When Crystalline ends badly twice while it uses the card, it leaves the card alone until you run `crystalline gpu retry`.
 
-**Your index stays as it is.** The model is the same and its results are the same up to tiny rounding differences. So nothing is embedded again when you install or remove the add-on, or when a model moves between the card and the CPU.
+**Your index stays as it is.** The model is the same and its results are the same up to tiny rounding differences. So nothing is embedded again when you install or remove the add-on, or when a model moves between the card and the CPU or between ONNX Runtime and the built-in engine.
 
-**How fast is it?** There are numbers from one laptop with a dedicated card. They were measured with test scripts and the libraries of the add-on, not with Crystalline itself. The card computed the vectors of 119 texts per second (1,200 characters each), and the CPU of the same laptop 27 with ONNX Runtime. For the contradiction check it was 173 pairs per second on the card and 45 on the CPU. Other computers give other numbers. Cards of other makers were not tested.
+**How fast is it?** There are numbers from one laptop with a dedicated card. They were measured with test scripts and the libraries of the add-on, not with Crystalline itself. The card computed the vectors of 119 texts per second (1,200 characters each), and the CPU of the same laptop 27 with ONNX Runtime. For the contradiction check it was 173 pairs per second on the card and 45 on the CPU. On two Windows test machines without a card ONNX Runtime was about 2 to 3 times as fast as the built-in engine on the same CPU, with about the same memory. Other computers give other numbers. Cards of other makers were not tested.
 
-**Turn it off.** `crystalline config set embeddings.acceleration off` keeps both models on the CPU from the next start on, and the add-on is not loaded at all. `crystalline config unset embeddings.acceleration` takes that back. `CRYSTALLINE_ACCELERATION=off` does the same for one process and wins over the setting. `crystalline gpu remove` deletes the add-on and its model files. The models themselves stay. In a model folder of your own (`CRYSTALLINE_MODELS_DIR`) nothing is deleted.
+**Turn it off.** `crystalline config set embeddings.acceleration off` keeps both models on the CPU with the built-in engine from the next start on, and the add-on is not loaded at all. `crystalline config unset embeddings.acceleration` takes that back. `CRYSTALLINE_ACCELERATION=off` does the same for one process and wins over the setting. `crystalline gpu remove` deletes the add-on and its model files. The models themselves stay. In a model folder of your own (`CRYSTALLINE_MODELS_DIR`) nothing is deleted.
 
 **Without internet.** Download `crystalline-gpu-v<version>-windows-amd64.zip` from the release of your Crystalline version, copy it to the computer and run `crystalline gpu install --from <zip>`. The model files still come from Hugging Face or from the mirror in `HF_ENDPOINT`.
 

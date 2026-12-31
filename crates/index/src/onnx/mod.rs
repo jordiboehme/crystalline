@@ -7,10 +7,14 @@
 //! [`guard`] and [`card`] hold the decisions as plain functions, which are
 //! built and tested on every platform. `win` reads the facts, and `runtime`
 //! is the one place that loads the DLLs. `gpu` is the one gate in front of a
-//! graphics card, `candidate` the way of a model through it, and `session` the
-//! one place that makes a session. `turns` lets a search go before the
-//! contradiction check. A card keeps a model only after `parity` found the right numbers and [`proof`]
-//! the right card.
+//! graphics card, `candidate` holds the two ways of a model, through that gate
+//! and to the CPU, and `session` is the one place that makes a session.
+//! `turns` lets a search go before the contradiction check. ONNX Runtime keeps
+//! a model only after `parity` found the right numbers, and a card only after
+//! [`proof`] found the right one.
+//!
+//! The way to the CPU loads the library alone. What can end the process is
+//! the graphics plug-in, so nothing that closes the gate closes this way.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -112,8 +116,7 @@ pub fn check_card_health() {
     gpu::CARD_GATE.healthy(std::time::Instant::now());
 }
 
-/// Removes the add-ons of other versions, once this one runs a model on the
-/// card. Best effort: a folder that is in use stays for the next start.
+/// Removes the add-ons of other versions, once this one runs a model. Best effort: a folder that is in use stays for the next start.
 #[cfg(all(
     feature = "local-embeddings",
     any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")

@@ -481,16 +481,17 @@ fn purpose(can: BuildUse) -> &'static str {
     match (can.card, can.onnx_cpu) {
         (true, true) => {
             "The GPU add-on lets the embedding model and the contradiction model run on a \
-             dedicated graphics card. Without a fitting card it runs the embedding model on the \
-             CPU."
+             dedicated graphics card. Without a fitting card they run on the CPU with ONNX \
+             Runtime, which is faster than without the add-on."
         }
         (true, false) => {
             "The GPU add-on lets the embedding model and the contradiction model run on a \
              dedicated graphics card."
         }
         (false, true) => {
-            "The GPU add-on runs the embedding model on the CPU with ONNX Runtime. This version \
-             of Crystalline does not use the graphics card yet."
+            "The GPU add-on runs the embedding model and the contradiction model on the CPU with \
+             ONNX Runtime, which is faster than without the add-on. This version of Crystalline \
+             does not use the graphics card yet."
         }
         (false, false) => {
             "The GPU add-on is there to run the embedding model on a dedicated graphics card. \
@@ -617,7 +618,7 @@ fn next_start(facts: &Facts) -> String {
     {
         return format!("The next start of Crystalline does not use the add-on: {why}.");
     }
-    match (card_closed(facts), onnx_cpu) {
+    match (card_closed(facts), cpu_engine_open(facts)) {
         (None, _) => "The next start of Crystalline uses the add-on.".to_string(),
         (Some(why), true) => format!(
             "The next start of Crystalline uses the add-on on the CPU and not the graphics card: \
@@ -749,6 +750,12 @@ fn card_closed(facts: &Facts) -> Option<String> {
         return Some(NO_CARD_YET.to_string());
     }
     problems(facts).first().map(CpuReason::words)
+}
+
+/// Whether the add-on can run a model on the CPU when no card runs it, as far
+/// as it is known without a DLL.
+fn cpu_engine_open(facts: &Facts) -> bool {
+    facts.can.onnx_cpu && problems(facts).iter().all(CpuReason::closes_only_the_card)
 }
 
 /// Which card the rule takes for the model of this file, which needs so much
@@ -952,7 +959,17 @@ fn render_devices(facts: &Facts, devices: &Devices) -> String {
                          the right results.",
                         card.name
                     ),
-                    Err(why) => format!("Card for the {kind} model: none, {why}"),
+                    Err(why) => {
+                        let on_cpu = cpu_engine_open(facts)
+                            && matches!(file, ModelFile::File { .. })
+                            && file.problem().is_none();
+                        let then = if on_cpu {
+                            ". ONNX Runtime runs it on the CPU."
+                        } else {
+                            ""
+                        };
+                        format!("Card for the {kind} model: none, {why}{then}")
+                    }
                 });
             }
         }

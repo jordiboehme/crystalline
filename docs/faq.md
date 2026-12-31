@@ -20,7 +20,7 @@ From psychology. Crystallized intelligence is the knowledge and skill a person a
 
 ## Can Crystalline use my graphics card?
 
-On a Mac with Apple Silicon it uses the GPU on its own. On Windows x64 with a dedicated graphics card, install the optional add-on with `crystalline gpu install` (see [Windows with the GPU add-on](deployment.md#windows-with-the-gpu-add-on)). Everywhere else the local models run on the CPU. The search results are the same on both. `crystalline status` shows where the models run.
+On a Mac with Apple Silicon it uses the GPU on its own. On Windows x64 with a dedicated graphics card, install the optional add-on with `crystalline gpu install` (see [Windows with the GPU add-on](deployment.md#windows-with-the-gpu-add-on)). Without such a card the add-on makes the models faster on the CPU. Everywhere else the local models run on the CPU. The search results are the same on both. `crystalline status` shows where the models run.
 
 ## When does the daemon start?
 

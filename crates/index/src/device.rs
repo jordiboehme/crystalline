@@ -123,10 +123,14 @@ pub enum CpuReason {
     BadEnds,
     /// The GPU, or ONNX Runtime, was tried and refused: the reason, one line.
     Fallback(String),
-    /// The model loaded on the GPU, then an inference call failed there and
-    /// the model moved to the CPU, for the rest of the process or until its
-    /// one new load: the whole
-    /// phrase, one line (`metal failed at runtime: <error>`).
+    /// The add-on's library is usable and its graphics plug-in is not: the
+    /// reason, one line.
+    PlugIn(String),
+    /// The model loaded on the GPU or in ONNX Runtime on the CPU, then an
+    /// inference call failed there and the model moved to candle on the CPU,
+    /// for the rest of the process or until its one new load: the whole
+    /// phrase, one line (`metal failed at runtime: <error>`). A later load
+    /// says what an earlier one failed with in the same way.
     Runtime(String),
 }
 
@@ -152,7 +156,7 @@ impl fmt::Display for CpuReason {
                 "Crystalline ended twice while it used the graphics card, \
                      to try again run crystalline gpu retry",
             ),
-            CpuReason::Fallback(why) => write!(f, "fallback: {why}"),
+            CpuReason::Fallback(why) | CpuReason::PlugIn(why) => write!(f, "fallback: {why}"),
             CpuReason::NotProven(phrase) | CpuReason::Runtime(phrase) => f.write_str(phrase),
         }
     }
@@ -163,9 +167,21 @@ impl CpuReason {
     pub fn words(&self) -> String {
         match self {
             CpuReason::NoAddon => "the add-on is not installed".to_string(),
-            CpuReason::Fallback(why) => why.clone(),
+            CpuReason::Fallback(why) | CpuReason::PlugIn(why) => why.clone(),
             reason => reason.to_string(),
         }
+    }
+
+    /// Whether this keeps a model off the graphics card and leaves ONNX
+    /// Runtime on the CPU usable, for a reason that is known before a load.
+    pub fn closes_only_the_card(&self) -> bool {
+        matches!(
+            self,
+            CpuReason::BadEnds
+                | CpuReason::DeveloperMode(_)
+                | CpuReason::NoCard(_)
+                | CpuReason::PlugIn(_)
+        )
     }
 
     /// What to do, or what follows, where [`words`](Self::words) do not say
@@ -243,12 +259,12 @@ impl DeviceReport {
     /// The fallback reason, when the GPU was tried and refused at load.
     pub fn fallback(&self) -> Option<&str> {
         match &self.reason {
-            Some(CpuReason::Fallback(r)) => Some(r),
+            Some(CpuReason::Fallback(r) | CpuReason::PlugIn(r)) => Some(r),
             _ => None,
         }
     }
 
-    /// Why the model left the GPU after a good load, when it did.
+    /// Why the model left the GPU, or ONNX Runtime on the CPU, when it did.
     pub fn runtime_failure(&self) -> Option<&str> {
         match &self.reason {
             Some(CpuReason::Runtime(r)) => Some(r),
@@ -351,7 +367,10 @@ pub(crate) use loader::{Candidate, candle_candidate, load_on_best};
 ))]
 pub(crate) use {
     loader::{one_line, panic_text},
-    slot::{Return, failed_at_runtime, remember_runtime_failure},
+    slot::{
+        Return, failed_at_runtime, failed_on_onnx_cpu, remember_onnx_cpu_failure,
+        remember_runtime_failure,
+    },
 };
 
 #[cfg(feature = "local-embeddings")]
@@ -562,7 +581,7 @@ mod loader {
     }
 
     /// What a failed candidate is called in the reason.
-    fn tried(report: &DeviceReport) -> &'static str {
+    pub(super) fn tried(report: &DeviceReport) -> &'static str {
         match (report.kind, report.engine) {
             (DeviceKind::Cpu, Engine::OnnxRuntime) => "onnx runtime",
             (kind, _) => kind.as_str(),
@@ -582,6 +601,7 @@ mod loader {
     fn is_warning(reason: &CpuReason) -> bool {
         match reason {
             CpuReason::Fallback(_)
+            | CpuReason::PlugIn(_)
             | CpuReason::DeveloperMode(_)
             | CpuReason::NotProven(_)
             | CpuReason::BadEnds => true,
@@ -597,6 +617,8 @@ mod loader {
     /// that matters more.
     fn keep(what: &str, kept: &mut Option<CpuReason>, next: CpuReason) {
         match kept {
+            // Two ways through the add-on stop at the same thing.
+            Some(first) if *first == next => {}
             Some(first) if !is_normal(first) || is_normal(&next) => {
                 if is_warning(&next) {
                     tracing::warn!("{what}: {next}");
@@ -677,8 +699,8 @@ mod slot {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-    use super::loader::{one_line, panic_text};
-    use super::{CpuReason, DeviceKind, DeviceReport};
+    use super::loader::{one_line, panic_text, tried};
+    use super::{CpuReason, DeviceKind, DeviceReport, Engine};
     use crate::error::{IndexError, Result};
 
     /// Rebuilds a model on the CPU, with no warm-up and no self-heal.
@@ -697,6 +719,32 @@ mod slot {
             .unwrap_or_else(|e| e.into_inner())
             .get(what)
             .cloned()
+    }
+
+    /// The models that gave up ONNX Runtime on the CPU in this process, at a
+    /// load or later, with the reason. Apart from [`FAILED_AT_RUNTIME`]: this
+    /// says nothing about a card.
+    static FAILED_ON_ONNX_CPU: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+    /// The reason `what` gave up ONNX Runtime on the CPU, if it did.
+    #[cfg_attr(
+        not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)),
+        allow(dead_code)
+    )]
+    pub(crate) fn failed_on_onnx_cpu(what: &str) -> Option<String> {
+        FAILED_ON_ONNX_CPU
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(what)
+            .cloned()
+    }
+
+    /// Keeps `what` off ONNX Runtime on the CPU until the process ends.
+    pub(crate) fn remember_onnx_cpu_failure(what: &str, reason: &str) {
+        FAILED_ON_ONNX_CPU
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(what.to_string(), reason.to_string());
     }
 
     /// The models that got their one [`Return`] in this process, by name.
@@ -784,6 +832,11 @@ mod slot {
         /// Counts the models that came with a [`Return`], so a late failure of
         /// an earlier one does not throw this one out.
         turn: u64,
+    }
+
+    /// Whether this is candle on the CPU, behind which there is nothing.
+    fn is_last(report: &DeviceReport) -> bool {
+        report.kind == DeviceKind::Cpu && report.engine == Engine::Candle
     }
 
     impl<T: Send + Sync + 'static> ModelSlot<T> {
@@ -892,7 +945,8 @@ mod slot {
         }
 
         /// Run one inference call on the current model, moving the model to
-        /// the CPU and retrying once there when the call fails on the GPU. A
+        /// candle on the CPU and retrying once there when the call fails on
+        /// the GPU or in ONNX Runtime on the CPU. A
         /// call that fails so late that the model is back on the GPU is
         /// retried on that one.
         pub fn run<R>(&self, call: impl Fn(&T) -> Result<R>) -> Result<R> {
@@ -906,16 +960,16 @@ mod slot {
         /// One try of [`run`](Self::run), or nothing when another model came
         /// to the GPU in that time, which happens once.
         fn run_once<R>(&self, call: &impl Fn(&T) -> Result<R>) -> Result<Option<R>> {
-            let (model, kind, given_up, turn) = {
+            let (model, report, given_up, turn) = {
                 let live = self.read();
                 let given_up = matches!(live.report.reason, Some(CpuReason::Runtime(_)));
-                (live.model.clone(), live.report.kind, given_up, live.turn)
+                (live.model.clone(), live.report.clone(), given_up, live.turn)
             };
             if given_up {
                 self.try_return();
             }
             let cause = match model {
-                Some(model) if kind == DeviceKind::Cpu => return call(&model).map(Some),
+                Some(model) if is_last(&report) => return call(&model).map(Some),
                 Some(model) => {
                     let attempt = catch_unwind(AssertUnwindSafe(|| {
                         if self.take_injected() {
@@ -927,12 +981,12 @@ mod slot {
                         Ok(Ok(out)) => return Ok(Some(out)),
                         Ok(Err(e)) => Some(format!(
                             "{} failed at runtime: {}",
-                            kind.as_str(),
+                            tried(&report),
                             one_line(&e.to_string())
                         )),
                         Err(payload) => Some(format!(
                             "{} panicked at runtime: {}",
-                            kind.as_str(),
+                            tried(&report),
                             panic_text(payload.as_ref())
                         )),
                     }
@@ -947,7 +1001,7 @@ mod slot {
 
         /// Make the next `calls` inference calls on the GPU fail as if the GPU
         /// had, before they reach the model: the seam the runtime fallback is
-        /// tested through on any machine. A model on the CPU ignores it.
+        /// tested through on any machine. candle on the CPU ignores it.
         #[doc(hidden)]
         pub fn inject_runtime_failure(&self, calls: usize) {
             self.injected.store(calls, Ordering::SeqCst);
@@ -968,20 +1022,24 @@ mod slot {
             let _swap = self.place.swap.lock().unwrap_or_else(|e| e.into_inner());
             {
                 let mut live = self.write();
-                if live.report.kind == DeviceKind::Cpu
+                if is_last(&live.report)
                     && let Some(model) = &live.model
                 {
                     return Ok(Some(model.clone()));
                 }
-                if live.report.kind != DeviceKind::Cpu && live.turn != turn {
+                if !is_last(&live.report) && live.turn != turn {
                     return Ok(None);
                 }
-                if live.report.kind != DeviceKind::Cpu {
-                    let reason = cause.unwrap_or_else(|| {
-                        format!("{} failed at runtime", live.report.kind.as_str())
-                    });
-                    tracing::warn!("{}: {reason}; moving it to the cpu", self.what);
-                    remember_runtime_failure(self.what, &reason);
+                if !is_last(&live.report) {
+                    let reason = cause
+                        .unwrap_or_else(|| format!("{} failed at runtime", tried(&live.report)));
+                    if live.report.kind == DeviceKind::Cpu {
+                        tracing::warn!("{}: {reason}; moving it to candle", self.what);
+                        remember_onnx_cpu_failure(self.what, &reason);
+                    } else {
+                        tracing::warn!("{}: {reason}; moving it to the cpu", self.what);
+                        remember_runtime_failure(self.what, &reason);
+                    }
                     if live.report.kind == DeviceKind::WebGpu
                         && let Some(told) = &self.losing
                     {
@@ -1009,8 +1067,7 @@ mod slot {
                     Ok(Some(model))
                 }
                 Err(e) => Err((self.error)(format!(
-                    "the {} left the gpu after a runtime failure and could not be loaded on \
-                     the cpu: {e}",
+                    "the {} failed at runtime and could not be loaded on the cpu: {e}",
                     self.what
                 ))),
             }
@@ -1659,6 +1716,18 @@ mod tests {
             )
             .unwrap();
             assert_eq!(report.engine, Engine::OnnxRuntime);
+        }
+
+        /// The card and the CPU both need the library and the model's file.
+        #[test]
+        fn a_reason_that_stops_two_ways_is_one_line() {
+            let why = || Err(CpuReason::Fallback("no file".to_string()));
+            let log = logged(|| {
+                let ways = vec![why(), why()];
+                load_on_best("one reason", ways, || Ok("candle"), |_, _| Ok(())).unwrap();
+            });
+            let line = "WARN one reason: running on cpu (fallback: no file)";
+            assert_eq!(log, [line]);
         }
 
         #[test]

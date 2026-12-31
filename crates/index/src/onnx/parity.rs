@@ -1,4 +1,5 @@
-//! What a model must give before a graphics card may keep it.
+//! What a model must give before ONNX Runtime may keep it, on a graphics card
+//! or on the CPU.
 
 use std::sync::LazyLock;
 
@@ -6,6 +7,10 @@ use serde::Deserialize;
 
 /// How far a number of a vector from the card may be from the reference.
 pub(crate) const CARD_VECTOR_LIMIT: f32 = 1e-4;
+
+/// The same for ONNX Runtime on the CPU, which counts as candle does there.
+/// It was off by 1.2e-6.
+pub(crate) const CPU_VECTOR_LIMIT: f32 = 1e-5;
 
 /// A text and the vector it must give.
 #[derive(Debug, Deserialize)]
@@ -33,9 +38,9 @@ pub(crate) fn embedding_reference() -> &'static [Vec<Row>] {
     &*REFERENCE
 }
 
-/// How far a logit of the contradiction model from the card may be from the
-/// reference. A real card was off by 1.3e-5.
-pub(crate) const CARD_LOGIT_LIMIT: f32 = 1e-3;
+/// How far a logit of the contradiction model may be from the reference. A
+/// real card was off by 1.3e-5, the CPU by 1.8e-5.
+pub(crate) const LOGIT_LIMIT: f32 = 1e-3;
 
 /// A pair of lines and the logits it must give.
 #[derive(Debug, Clone, Deserialize)]
@@ -138,9 +143,9 @@ pub(crate) fn larger(a: f32, b: f32) -> f32 {
 }
 
 /// What to say about vectors of `engine` that differ this much, or `None`
-/// when they are good.
-pub(crate) fn wrong_vectors(engine: &str, difference: f32) -> Option<String> {
-    let good = difference <= CARD_VECTOR_LIMIT;
+/// when they are within `limit`.
+pub(crate) fn wrong_vectors(engine: &str, difference: f32, limit: f32) -> Option<String> {
+    let good = difference <= limit;
     (!good).then(|| format!("{engine} vectors differ by {difference:.1e}"))
 }
 
@@ -148,7 +153,7 @@ pub(crate) fn wrong_vectors(engine: &str, difference: f32) -> Option<String> {
 /// reference, or `None` when they are good. They are not when a pair is on
 /// the other side of `line` than its reference either: `score` makes its score
 /// of its logits. No pair of [`contradiction_reference`] is so near to the
-/// line that this happens within [`CARD_LOGIT_LIMIT`], so there it guards
+/// line that this happens within [`LOGIT_LIMIT`], so there it guards
 /// against a wider limit or another reference. Without a reference nothing is
 /// good.
 pub(crate) fn wrong_logits(
@@ -162,7 +167,7 @@ pub(crate) fn wrong_logits(
         return Some(format!("{engine} logits have no reference"));
     }
     let difference = largest_logit_difference(logits, reference);
-    let good = difference <= CARD_LOGIT_LIMIT;
+    let good = difference <= LOGIT_LIMIT;
     if !good {
         return Some(format!("{engine} logits differ by {difference:.1e}"));
     }
@@ -192,8 +197,8 @@ mod tests {
         let near = [vec![0.5, -0.50005], vec![0.25, 0.75]];
         let difference = largest_difference(&near, &reference);
         assert!((4e-5..6e-5).contains(&difference), "{difference}");
-        assert_eq!(wrong_vectors("webgpu", difference), None);
-        assert_eq!(wrong_vectors("webgpu", 0.0), None);
+        assert_eq!(wrong_vectors("webgpu", difference, CARD_VECTOR_LIMIT), None);
+        assert_eq!(wrong_vectors("webgpu", 0.0, CARD_VECTOR_LIMIT), None);
     }
 
     #[test]
@@ -202,10 +207,10 @@ mod tests {
         let far = [vec![0.5, -0.5], vec![0.2626, 0.75]];
         let difference = largest_difference(&far, &reference);
         assert_eq!(
-            wrong_vectors("webgpu", difference).as_deref(),
+            wrong_vectors("webgpu", difference, CARD_VECTOR_LIMIT).as_deref(),
             Some("webgpu vectors differ by 1.3e-2")
         );
-        assert!(wrong_vectors("webgpu", CARD_VECTOR_LIMIT * 1.01).is_some());
+        assert!(wrong_vectors("webgpu", CARD_VECTOR_LIMIT * 1.01, CARD_VECTOR_LIMIT).is_some());
     }
 
     #[test]
@@ -216,7 +221,7 @@ mod tests {
             vectors[place / 2][place % 2] = f32::NAN;
             let difference = largest_difference(&vectors, &reference);
             assert_eq!(
-                wrong_vectors("webgpu", difference).as_deref(),
+                wrong_vectors("webgpu", difference, CARD_VECTOR_LIMIT).as_deref(),
                 Some("webgpu vectors differ by NaN"),
                 "{place}"
             );
@@ -224,7 +229,7 @@ mod tests {
         let short = [vec![0.5, -0.5], vec![0.25]];
         assert_eq!(largest_difference(&short, &reference), f32::INFINITY);
         assert_eq!(largest_difference(&short[..1], &reference), f32::INFINITY);
-        assert!(wrong_vectors("webgpu", f32::INFINITY).is_some());
+        assert!(wrong_vectors("webgpu", f32::INFINITY, CARD_VECTOR_LIMIT).is_some());
     }
 
     #[test]

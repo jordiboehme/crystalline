@@ -131,8 +131,12 @@ fn linker_version(dll: &Path) -> VcVersion {
 fn the_runtime_loads_and_lists_a_cpu_device() {
     in_child("the_runtime_loads_and_lists_a_cpu_device", |state_dir| {
         let runtime = load_with(&Reads::system(state_dir)).unwrap();
-        assert!(win::is_loaded(RUNTIME_DLL) && win::is_loaded(PLUGIN_DLL));
-        let devices = runtime.devices();
+        assert!(win::is_loaded(RUNTIME_DLL));
+        // The CPU needs no plug-in, and neither it nor the compiler comes.
+        assert!(runtime.cpu_device().is_ok());
+        assert!(!win::is_loaded(PLUGIN_DLL) && !win::is_loaded(COMPILER_DLL));
+        let devices = runtime.devices().unwrap();
+        assert!(win::is_loaded(PLUGIN_DLL));
         assert!(
             devices
                 .iter()
@@ -165,7 +169,9 @@ fn two_threads_get_the_one_runtime_and_the_process_ends_well() {
             let start = std::sync::Barrier::new(2);
             let load = || {
                 start.wait();
-                std::ptr::from_ref(runtime().unwrap()) as usize
+                let runtime = runtime().unwrap();
+                runtime.devices().unwrap();
+                std::ptr::from_ref(runtime) as usize
             };
             let (a, b) = std::thread::scope(|threads| {
                 let (a, b) = (threads.spawn(load), threads.spawn(load));
@@ -367,7 +373,7 @@ fn nobody_can_change_a_dll_between_the_check_and_the_load() {
                 ..Reads::system(copy.path())
             };
             let _runtime = load_with(&reads).unwrap();
-            // The shader compiler is not loaded yet, and held all the same.
+            // The plug-in is not loaded yet, and held all the same.
             locked();
         },
     );
@@ -403,7 +409,12 @@ fn a_damaged_plugin_is_a_clean_error_with_dialogs_allowed() {
                 addon: Box::new(move || AddonState::Ready { dir: dir.clone() }),
                 ..Reads::system(copy.path())
             };
-            let why = refused(load_with(&reads));
+            // The library itself is fine, so the CPU can still be used.
+            let runtime = load_with(&reads).unwrap();
+            let Err(CpuReason::Fallback(why)) = runtime.devices() else {
+                panic!("{:?}", runtime.devices());
+            };
+            assert!(runtime.cpu_device().is_ok());
             assert!(
                 why.starts_with("the graphics plug-in did not load: "),
                 "{why}"

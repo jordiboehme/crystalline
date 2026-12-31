@@ -1,5 +1,7 @@
-//! Loads ONNX Runtime and its graphics plug-in from the installed add-on,
-//! once for the process, after every guard passed.
+//! Loads ONNX Runtime from the installed add-on, once for the process, after
+//! every guard passed. Its graphics plug-in comes later and only when
+//! somebody asks for the devices, so a process that may not use a card, as
+//! with Windows Developer Mode, never has it.
 //!
 //! This is the only place in Crystalline that loads either DLL, and it loads
 //! them by full path: Windows has an old `onnxruntime.dll` of its own.
@@ -8,8 +10,8 @@ use std::any::Any;
 use std::error::Error as _;
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use crystalline_core::{addon, config};
@@ -20,7 +22,9 @@ use ort::logging::LogLevel;
 use ort::memory::DeviceType;
 
 use super::card::ListedDevice;
-use super::guard::{DeveloperMode, NotHeld, PLUGIN_DLL, RUNTIME_DLL, Reads, folder_to_load};
+use super::guard::{
+    DeveloperMode, Folder, NotHeld, PLUGIN_DLL, RUNTIME_DLL, Reads, folder_to_load,
+};
 #[cfg(windows)]
 use super::win;
 use super::{meta, names_the_library_log};
@@ -31,10 +35,16 @@ const CPU_PROVIDER: &str = "CPUExecutionProvider";
 /// The log target of what ONNX Runtime itself says.
 const LOG_TARGET: &str = "ort";
 
-/// ONNX Runtime with the graphics plug-in, loaded and ready for sessions.
+/// ONNX Runtime, loaded and ready for sessions on the CPU.
 pub struct Runtime {
     environment: Environment,
-    devices: Vec<ListedDevice>,
+    /// Where the plug-in is, or why it cannot be loaded.
+    plug_in: Result<PathBuf, CpuReason>,
+    /// What the library lists with the plug-in, once it was loaded.
+    devices: OnceLock<Result<Vec<ListedDevice>, CpuReason>>,
+    /// The library's own list grows when the plug-in comes, so nobody reads
+    /// it in that moment.
+    list: Mutex<()>,
     /// See [`hold`]. The graphics plug-in loads the shader compiler only when
     /// the first session starts, so the files are held as long as this lives.
     _held: Vec<File>,
@@ -180,24 +190,20 @@ fn hold(folder: &Path) -> Result<Vec<File>, NotHeld> {
 }
 
 fn load(reads: &Reads) -> Result<Runtime, CpuReason> {
-    let (dir, held) = folder_to_load(reads)?;
+    let folder = folder_to_load(reads)?;
+    let dir = folder.path.clone();
     #[cfg(all(feature = "testing", feature = "local-embeddings"))]
     super::testing::before_the_load();
     // `ort` panics where the library breaks its own rules. That is one more
     // reason for the CPU, not for the end of the caller.
-    let runtime = with_no_error_dialogs(|| catch_unwind(AssertUnwindSafe(|| open(&dir, held))))
+    let runtime = with_no_error_dialogs(|| catch_unwind(AssertUnwindSafe(|| open(folder))))
         .unwrap_or_else(|panic| Err(not_loaded(panic_text(panic.as_ref()))))?;
-    tracing::debug!(
-        folder = %dir.display(),
-        developer_mode = ?runtime.developer_mode(),
-        devices = ?runtime.devices,
-        "loaded ONNX Runtime from the GPU add-on"
-    );
+    tracing::debug!(folder = %dir.display(), "loaded ONNX Runtime from the GPU add-on");
     Ok(runtime)
 }
 
-fn open(dir: &Path, held: Vec<File>) -> Result<Runtime, CpuReason> {
-    let environment = ort::init_from(dir.join(RUNTIME_DLL))
+fn open(folder: Folder) -> Result<Runtime, CpuReason> {
+    let environment = ort::init_from(folder.path.join(RUNTIME_DLL))
         .map_err(|e| not_loaded(&load_error(&e)))?
         .with_name("crystalline")
         .with_telemetry(false)
@@ -213,20 +219,23 @@ fn open(dir: &Path, held: Vec<File>) -> Result<Runtime, CpuReason> {
     } else {
         LogLevel::Warning
     });
-    environment
-        .register_ep_library("crystalline-webgpu", dir.join(PLUGIN_DLL))
-        .map_err(|e| {
-            CpuReason::Fallback(format!(
-                "the graphics plug-in did not load: {}",
-                one_line(e.message())
-            ))
-        })?;
-    let devices = environment.devices().map(|d| listed(&d)).collect();
     Ok(Runtime {
         environment,
-        devices,
-        _held: held,
+        plug_in: match folder.no_plug_in {
+            Some(why) => Err(why),
+            None => Ok(folder.path.join(PLUGIN_DLL)),
+        },
+        devices: OnceLock::new(),
+        list: Mutex::new(()),
+        _held: folder.held,
     })
+}
+
+fn no_plug_in(why: &str) -> CpuReason {
+    CpuReason::PlugIn(format!(
+        "the graphics plug-in did not load: {}",
+        one_line(why)
+    ))
 }
 
 fn not_loaded(why: &str) -> CpuReason {
@@ -300,14 +309,44 @@ fn one_line(text: &str) -> String {
 }
 
 impl Runtime {
+    /// Whether somebody asked for the devices, so the plug-in is loaded.
+    #[cfg(test)]
+    pub(crate) fn has_plug_in(&self) -> bool {
+        self.devices.get().is_some()
+    }
+
     /// The environment that sessions are built in.
     pub fn environment(&self) -> &Environment {
         &self.environment
     }
 
-    /// Every device the runtime and the plug-in list.
-    pub fn devices(&self) -> &[ListedDevice] {
-        &self.devices
+    /// Every device the runtime and the plug-in list. The first call loads
+    /// the plug-in, which opens no card, and every later one gets the same
+    /// answer.
+    pub fn devices(&self) -> Result<&[ListedDevice], CpuReason> {
+        self.devices
+            .get_or_init(|| {
+                let load = AssertUnwindSafe(|| self.load_plug_in());
+                with_no_error_dialogs(|| catch_unwind(load))
+                    .unwrap_or_else(|panic| Err(no_plug_in(panic_text(panic.as_ref()))))
+            })
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
+    fn load_plug_in(&self) -> Result<Vec<ListedDevice>, CpuReason> {
+        let file = self.plug_in.clone()?;
+        let _alone = self.list();
+        self.environment
+            .register_ep_library("crystalline-webgpu", file)
+            .map_err(|e| no_plug_in(e.message()))?;
+        let devices = self.environment.devices().map(|d| listed(&d)).collect();
+        tracing::debug!(?devices, "loaded the graphics plug-in");
+        Ok(devices)
+    }
+
+    fn list(&self) -> MutexGuard<'_, ()> {
+        self.list.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether Windows Developer Mode is on, read now. Unless this is
@@ -346,6 +385,7 @@ impl Runtime {
         what: &str,
         wanted: impl Fn(&ListedDevice) -> bool,
     ) -> Result<Device<'_>, String> {
+        let _alone = self.list();
         self.environment
             .devices()
             .find(|device| wanted(&listed(device)))
@@ -363,6 +403,12 @@ pub(crate) mod tests {
     /// Names a state folder with the add-on, as in tests/it/onnx_runtime.rs.
     #[cfg(feature = "local-embeddings")]
     const ADDON: &str = "CRYSTALLINE_TEST_GPU_ADDON";
+
+    /// Makes this process one that may use the card, as far as a load asks.
+    #[cfg(feature = "local-embeddings")]
+    pub(crate) fn as_the_daemon() {
+        super::super::CARD_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 
     /// Runs `body` with the real library in a child process that runs only
     /// the test `name`: a process loads the library once, and the telemetry

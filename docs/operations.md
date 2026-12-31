@@ -116,7 +116,7 @@ A foreground `serve` that cannot bind its HTTP address stops with exit status 1 
 
 ## The GPU add-on on Windows
 
-This section is about the optional add-on that lets the local models run on a graphics card, see [Windows with the GPU add-on](deployment.md#windows-with-the-gpu-add-on). It exists only for Windows x64. On any other system the four commands end with exit code 2.
+This section is about the optional add-on that lets the local models run on a graphics card, and faster on the CPU without one, see [Windows with the GPU add-on](deployment.md#windows-with-the-gpu-add-on). It exists only for Windows x64. On any other system the four commands end with exit code 2.
 
 | Command | What it does |
 |---|---|
@@ -129,12 +129,12 @@ This section is about the optional add-on that lets the local models run on a gr
 
 To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason until then, also after you fixed the cause. The last row of the table has the one exception.
 
-`crystalline status` shows the device of each model. When a model is not on the card, the reason stands in brackets after `cpu`. Search still works in all these cases, because the model then runs on the CPU. Plain `device: cpu` means that the add-on is not installed.
+`crystalline status` shows the device of each model. When a model is not on the card, the reason stands in brackets after `cpu`. Search still works in all these cases, because the model then runs on the CPU. `cpu (onnx runtime; <reason>)` means that the add-on runs the model on the CPU, and the reason says why it is not on the card. `cpu (<reason>)` without `onnx runtime` means that the built-in engine runs it and the add-on does not. Plain `device: cpu` means that the add-on is not installed.
 
 | Reason in `crystalline status` | What to do |
 |---|---|
 | `off by CRYSTALLINE_ACCELERATION`, `off by embeddings.acceleration` | Somebody switched it off. Remove the variable, or run `crystalline config unset embeddings.acceleration`, and restart Crystalline |
-| `no dedicated card: <why>` | Nothing. The computer has no card that fits: it is integrated, it has too little video memory, or Windows does not rank it first for high performance. `crystalline gpu status` lists all cards. The contradiction model needs 6144 MB, so it can stay on the CPU while the embedding model is on the card. `crystalline gpu install` then does not download its large file |
+| `no dedicated card: <why>` | Nothing. The computer has no card that fits: it is integrated, it has too little video memory, or Windows does not rank it first for high performance. `crystalline gpu status` lists all cards. The contradiction model needs 6144 MB, so it can stay on the CPU while the embedding model is on the card. ONNX Runtime runs it there |
 | `only the running Crystalline uses the graphics card` | Nothing. A command that runs a model on its own always uses the CPU |
 | `Windows Developer Mode is on, the graphics card cannot be used with it` | Turn Developer Mode off in the Windows settings and restart Crystalline |
 | `could not read whether Windows Developer Mode is on` | This counts as on. Check that the user of the daemon may read the setting (`AllowDevelopmentWithoutDevLicense` in the registry) |
@@ -148,11 +148,13 @@ To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason
 | `fallback: the model file for the add-on has the wrong content, ...` | Run `crystalline gpu install`. In a model folder of your own (`CRYSTALLINE_MODELS_DIR`) delete the file yourself first |
 | `fallback: the model file for the add-on cannot be read now, maybe another program uses it, restart Crystalline to try again` | Restart Crystalline |
 | `fallback: the index uses an older version of the model, and the add-on has no file for it` | Nothing. The model stays on the CPU. The current version of the model would need every engram embedded again, so Crystalline does not switch on its own |
-| `fallback: the add-on folder <folder> has letters that the graphics plug-in cannot read` | The path has letters that the language setting of Windows does not know. The models stay on the CPU |
+| `fallback: the add-on folder <folder> has letters that the graphics plug-in cannot read` | The path has letters that the language setting of Windows does not know. The card is not used, and ONNX Runtime runs the models on the CPU |
 | `fallback: telemetry could not be switched off (<variable> not set to 1), the add-on is not loaded` | This should not happen. Please report it |
 | `fallback: Windows cannot open the graphics card with Direct3D 12: <why>` | Update the graphics driver |
 | `fallback: webgpu vectors differ by <value>`, `fallback: webgpu logits differ by <value>` | The card calculated wrong results, so it is not used. Update the graphics driver, and report it when that does not help |
 | `fallback: webgpu failed: <error>`, `fallback: onnxruntime did not load: <error>` | Update the graphics driver and restart Crystalline. Report it when it stays |
+| `fallback: onnx runtime vectors differ by <value>`, `fallback: onnx runtime logits differ by <value>`, `fallback: onnx runtime failed: <error>` | ONNX Runtime gave wrong results on the CPU or could not run the model. The built-in engine runs the model until Crystalline restarts. Please report it |
+| `onnx runtime failed at runtime: <error>` | ONNX Runtime failed on the CPU after the model had loaded. The built-in engine runs the model until Crystalline restarts. Report it when it happens again |
 | `webgpu failed at runtime: <error>` | The card failed after the model had loaded. The model now runs on the CPU. The embedding model gets one new try on the card without a restart, as soon as no other model uses the card. In all other cases restart Crystalline |
 
 `crystalline doctor` shows the same reasons for both models, and a warning where you can do something about it. The warnings do not count as problems. When you report a problem with the card, include the output of `crystalline gpu status` and of `crystalline status`. Read both before you send them, because they contain paths on your computer.
