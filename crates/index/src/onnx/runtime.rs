@@ -358,7 +358,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::device::{OffBy, set_acceleration_setting};
     #[cfg(feature = "local-embeddings")]
-    use crate::onnx::guard::TELEMETRY_SWITCH;
+    use crate::onnx::guard::{TELEMETRY_SWITCH, TRACING_SWITCH};
 
     /// Names a state folder with the add-on, as in tests/it/onnx_runtime.rs.
     #[cfg(feature = "local-embeddings")]
@@ -366,7 +366,7 @@ pub(crate) mod tests {
 
     /// Runs `body` with the real library in a child process that runs only
     /// the test `name`: a process loads the library once, and the telemetry
-    /// switch must be there from its start. Says that it skips without the
+    /// switches must be there from its start. Says that it skips without the
     /// add-on.
     ///
     /// On another system than Windows the folder holds that system's two
@@ -390,7 +390,7 @@ pub(crate) mod tests {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([name, "--exact", "--nocapture", "--include-ignored"])
             .env(CHILD, "1")
-            .env(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1)
+            .envs([TELEMETRY_SWITCH, TRACING_SWITCH])
             .output()
             .unwrap();
         let said = [child.stdout, child.stderr].map(|s| String::from_utf8_lossy(&s).into_owned());

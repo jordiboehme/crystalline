@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use crystalline_core::addon::{self, AddonState};
 use crystalline_index::onnx::guard::{
     DEVELOPER_MODE_POLICY_KEY, DEVELOPER_MODE_SETTINGS_KEY, DEVELOPER_MODE_VALUE, TELEMETRY_SWITCH,
+    TRACING_SWITCH,
 };
 use crystalline_index::onnx::testing::ACCEPT_SOFTWARE_ENV;
 
@@ -23,6 +25,10 @@ const RUNNER: &str = "CRYSTALLINE_TEST_GPU_RUNNER";
 const ADDON: &str = "CRYSTALLINE_TEST_GPU_ADDON";
 /// Which part of a test a child process runs.
 const CASE: &str = "CRYSTALLINE_TEST_ONNX_CASE";
+/// What the parent wrote into [`TOKEN_FILE`] for this one child.
+const TOKEN: &str = "CRYSTALLINE_TEST_ONNX_TOKEN";
+/// In the home of the child, which the parent made for it.
+const TOKEN_FILE: &str = "parent.token";
 
 /// The variables that a Windows program needs to run at all. A child gets
 /// these and what its test adds, so nothing tells it that it runs in CI.
@@ -69,8 +75,20 @@ pub fn on_the_runner(name: &str) -> Option<PathBuf> {
 }
 
 /// The part this process runs, when it is a child of a test.
+///
+/// Only a parent that passed [`on_the_runner`] starts one, and the token shows
+/// it. Somebody who sets [`CASE`] by hand gets a panic: one of the parts sends
+/// real telemetry.
 pub fn case() -> Option<String> {
-    std::env::var(CASE).ok()
+    let case = std::env::var(CASE).ok()?;
+    let token = std::env::var(TOKEN).unwrap_or_default();
+    let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+    let written = std::fs::read_to_string(home.join(TOKEN_FILE)).unwrap_or_default();
+    assert!(
+        !token.is_empty() && token == written,
+        "{CASE} is set, and no test started this process"
+    );
+    Some(case)
 }
 
 /// The folders of a user who does not exist, with the add-on installed.
@@ -136,7 +154,7 @@ pub struct Child<'a> {
 }
 
 impl<'a> Child<'a> {
-    /// With the telemetry switch, as `main` sets it.
+    /// With the telemetry switches, as `main` sets them.
     pub fn new(home: &'a Home) -> Child<'a> {
         Child {
             home,
@@ -144,6 +162,7 @@ impl<'a> Child<'a> {
             limit: Duration::from_secs(60),
         }
         .with(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1)
+        .with(TRACING_SWITCH.0, TRACING_SWITCH.1)
     }
 
     pub fn with(mut self, name: &str, value: impl Into<OsString>) -> Self {
@@ -167,7 +186,9 @@ impl<'a> Child<'a> {
     pub fn run(self, test: &str, case: &str) -> Ended {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args([test, "--exact", "--nocapture", "--include-ignored"]);
-        self.with(CASE, case).start(command)
+        let token = format!("{:016x}", RandomState::new().build_hasher().finish());
+        std::fs::write(self.home.path().join(TOKEN_FILE), &token).unwrap();
+        self.with(CASE, case).with(TOKEN, token).start(command)
     }
 
     /// Runs any program with this home and these variables alone.

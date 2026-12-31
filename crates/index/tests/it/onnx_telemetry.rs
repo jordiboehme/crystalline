@@ -9,13 +9,16 @@
 //!   this device, keeps it in the registry with a folder beside it, and sends
 //!   its events to [`COLLECTOR`]. So the cases that count run a model that
 //!   fails on the card.
+//!   [`TELEMETRY_SWITCH`] stops it.
 //! - ONNX Runtime writes its events to the tracing of Windows, in the group
-//!   from which the diagnostics service of Windows collects them.
+//!   from which the diagnostics service of Windows can collect them. Only
+//!   [`TRACING_SWITCH`] stops them.
 //!
 //! Every case here is a child process that sees nothing of the CI: the
-//! uploader keeps quiet when it finds a variable of a CI system. The controls
-//! leave the switch out and must see the telemetry. A test that finds nothing
-//! says something only next to a control that does.
+//! uploader keeps quiet when it finds a variable of a CI system. The control
+//! leaves both switches out and must see both kinds of telemetry. A test that
+//! finds nothing says something only next to it. The switches are also tried
+//! alone, so that neither hides that the other one no longer works.
 //!
 //! Nothing leaves the machine. The job points the collector's name to this
 //! machine, the tests listen there, and they do not start when the name leads
@@ -30,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crystalline_index::onnx::guard::{Reads, TELEMETRY_SWITCH};
+use crystalline_index::onnx::guard::{Reads, TELEMETRY_SWITCH, TRACING_SWITCH};
 use crystalline_index::onnx::runtime::{Runtime, load_with, runtime};
 use crystalline_index::onnx::testing::{count_as_the_daemon, run_on_the_card};
 
@@ -64,9 +67,6 @@ const CI_VARIABLES: [&str; 13] = [
     "SYSTEM_TEAMFOUNDATIONCOLLECTIONURI",
 ];
 
-/// Keeps the uploader and the events quiet inside ONNX Runtime's own tests.
-const UNIT_TESTS: &str = "ORT_RUNNING_UNIT_TESTS";
-
 /// How long a child lives after its work, so that an uploader has the time to
 /// send. Whatever it sends at the end comes after it.
 const LINGER: Duration = Duration::from_secs(15);
@@ -87,6 +87,12 @@ struct Seen {
 impl Seen {
     fn of_the_uploader(&self) -> bool {
         !self.connections.is_empty() || !self.files.is_empty() || self.registry.is_some()
+    }
+
+    #[track_caller]
+    fn assert_nothing(&self) {
+        assert!(!self.of_the_uploader(), "{self:#?}");
+        assert!(self.events.is_empty(), "{self:#?}");
     }
 }
 
@@ -176,18 +182,22 @@ struct Collector {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+fn assert_that_nothing_can_leave() {
+    let leads_to: BTreeSet<_> = (COLLECTOR, 443)
+        .to_socket_addrs()
+        .unwrap()
+        .map(|address| address.ip())
+        .collect();
+    assert_eq!(
+        leads_to,
+        BTreeSet::from([Ipv4Addr::LOCALHOST.into()]),
+        "{COLLECTOR} does not lead to this machine, so something could leave it"
+    );
+}
+
 impl Collector {
     fn listen() -> Collector {
-        let leads_to: BTreeSet<_> = (COLLECTOR, 443)
-            .to_socket_addrs()
-            .unwrap()
-            .map(|address| address.ip())
-            .collect();
-        assert_eq!(
-            leads_to,
-            BTreeSet::from([Ipv4Addr::LOCALHOST.into()]),
-            "{COLLECTOR} does not lead to this machine, so something could leave it"
-        );
+        assert_that_nothing_can_leave();
         let started = Instant::now();
         let listener = loop {
             match TcpListener::bind((Ipv4Addr::LOCALHOST, 443)) {
@@ -308,25 +318,39 @@ const TEST: &str = "onnx_telemetry::";
 /// The part of a child: loads, runs a model on the software card when the
 /// case says so, and waits.
 fn child(case: &str) {
+    assert_that_nothing_can_leave();
     for name in CI_VARIABLES {
         assert!(std::env::var_os(name).is_none(), "{name} is set");
     }
-    let switch = std::env::var(TELEMETRY_SWITCH.0).ok();
-    let control;
-    let runtime: &Runtime = if case.starts_with("control") {
-        assert_eq!(switch, None);
-        // The load of the product with one lie: the check of the switch hears
-        // that it is on.
+    let is_set = |(name, value): (&str, &str)| match std::env::var(name) {
+        Ok(found) => {
+            assert_eq!(found, value, "{name}");
+            true
+        }
+        Err(_) => false,
+    };
+    let switches = (is_set(TELEMETRY_SWITCH), is_set(TRACING_SWITCH));
+    let expected = match case {
+        "load" | "card" | "error" => (true, true),
+        "no switch, error" => (false, false),
+        "only the documented switch, error" => (true, false),
+        "only the internal switch, error" => (false, true),
+        other => panic!("{other}"),
+    };
+    assert_eq!(switches, expected);
+    let without_a_switch;
+    let runtime: &Runtime = if switches == (true, true) {
+        runtime().unwrap()
+    } else {
+        // The load of the product with one lie: the check of the switches
+        // hears that both are on.
         let state_dir = crystalline_core::config::state_dir().unwrap();
-        control = load_with(&Reads {
-            env: Box::new(|_| Some(TELEMETRY_SWITCH.1.to_string())),
+        without_a_switch = load_with(&Reads {
+            env: Box::new(|_| Some("1".to_string())),
             ..Reads::system(&state_dir)
         })
         .unwrap();
-        &control
-    } else {
-        assert_eq!(switch.as_deref(), Some(TELEMETRY_SWITCH.1));
-        runtime().unwrap()
+        &without_a_switch
     };
     if case.ends_with("card") {
         count_as_the_daemon();
@@ -346,38 +370,9 @@ fn child(case: &str) {
     }
 }
 
-/// Without the switch the add-on reports. When this fails, the other tests of
-/// this file prove nothing.
-#[test]
-fn without_the_switch_the_add_on_reports_to_microsoft() {
-    let name = "without_the_switch_the_add_on_reports_to_microsoft";
-    if let Some(case) = case() {
-        return child(&case);
-    }
-    let Some(add_on) = on_the_runner(name) else {
-        return;
-    };
-    let home = Home::new(&add_on);
-    let seen = watch(&home, || {
-        Child::new(&home)
-            .without(TELEMETRY_SWITCH.0)
-            .with_the_software_card()
-            .run(&format!("{TEST}{name}"), "control error")
-            .well()
-    });
-    assert!(
-        seen.of_the_uploader(),
-        "the control saw no telemetry, the detector is blind"
-    );
-    assert!(
-        !seen.events.is_empty(),
-        "the control saw no event in the tracing of Windows, the detector is blind"
-    );
-}
-
-/// What the product leaves: a load, a model on the card or one that fails
-/// there.
-fn ours(name: &str, case_name: &str, extra: &[(&str, &str)]) -> Option<Seen> {
+/// Runs a case in a child without the variables `left_out`, and gives what it
+/// left behind; `None` in the child.
+fn seen(name: &str, case_name: &str, left_out: &[(&str, &str)]) -> Option<Seen> {
     if let Some(case) = case() {
         child(&case);
         return None;
@@ -388,38 +383,80 @@ fn ours(name: &str, case_name: &str, extra: &[(&str, &str)]) -> Option<Seen> {
         if case_name != "load" {
             child = child.with_the_software_card();
         }
-        for (name, value) in extra {
-            child = child.with(name, *value);
+        for (name, _) in left_out {
+            child = child.without(name);
         }
         child.run(&format!("{TEST}{name}"), case_name).well()
     }))
 }
 
+/// Without the switches the add-on reports in both ways. When this fails, the
+/// other tests of this file prove nothing.
+#[test]
+fn without_the_switches_the_add_on_reports_to_microsoft() {
+    let name = "without_the_switches_the_add_on_reports_to_microsoft";
+    let left_out = [TELEMETRY_SWITCH, TRACING_SWITCH];
+    if let Some(seen) = seen(name, "no switch, error", &left_out) {
+        assert!(
+            seen.of_the_uploader(),
+            "the control saw no upload, the detector is blind"
+        );
+        assert!(
+            !seen.events.is_empty(),
+            "the control saw no event in the tracing of Windows, the detector is blind"
+        );
+    }
+}
+
+/// The failure of the control. What this one writes to the tracing of Windows
+/// is the reason for the second switch.
+#[test]
+fn the_documented_switch_alone_stops_the_uploader() {
+    let name = "the_documented_switch_alone_stops_the_uploader";
+    let case = "only the documented switch, error";
+    if let Some(seen) = seen(name, case, &[TRACING_SWITCH]) {
+        assert!(!seen.of_the_uploader(), "{seen:#?}");
+    }
+}
+
+#[test]
+fn the_internal_switch_alone_stops_the_events_in_the_tracing_of_windows() {
+    let name = "the_internal_switch_alone_stops_the_events_in_the_tracing_of_windows";
+    let case = "only the internal switch, error";
+    if let Some(seen) = seen(name, case, &[TELEMETRY_SWITCH]) {
+        assert!(seen.events.is_empty(), "{:#?}", seen.events);
+    }
+}
+
+/// The failure of the control with what the product sets.
+#[test]
+fn a_model_that_fails_on_the_card_uploads_nothing() {
+    let name = "a_model_that_fails_on_the_card_uploads_nothing";
+    if let Some(seen) = seen(name, "error", &[]) {
+        seen.assert_nothing();
+    }
+}
+
+// The uploader of the plug-in 0.6.0 starts only with an error, so in the next
+// two tests its part cannot fail with this version. They stay because a later
+// one may also send how it is used.
+
 #[test]
 fn a_loaded_add_on_uploads_nothing() {
-    if let Some(seen) = ours("a_loaded_add_on_uploads_nothing", "load", &[]) {
-        assert!(!seen.of_the_uploader(), "{seen:#?}");
+    if let Some(seen) = seen("a_loaded_add_on_uploads_nothing", "load", &[]) {
+        seen.assert_nothing();
     }
 }
 
 #[test]
 fn a_model_on_the_card_uploads_nothing() {
-    if let Some(seen) = ours("a_model_on_the_card_uploads_nothing", "card", &[]) {
-        assert!(!seen.of_the_uploader(), "{seen:#?}");
+    if let Some(seen) = seen("a_model_on_the_card_uploads_nothing", "card", &[]) {
+        seen.assert_nothing();
     }
 }
 
-/// The same failure as in the control, with the switch.
-#[test]
-fn a_model_that_fails_on_the_card_uploads_nothing() {
-    let name = "a_model_that_fails_on_the_card_uploads_nothing";
-    if let Some(seen) = ours(name, "error", &[]) {
-        assert!(!seen.of_the_uploader(), "{seen:#?}");
-    }
-}
-
-/// The program itself, which gets no switch from anybody: its `main` sets it.
-/// It ends at once, so this is also what is sent at the end.
+/// The program itself, which gets no switch from anybody: its `main` sets
+/// them. It ends at once, so this is also what is sent at the end.
 #[test]
 fn the_program_uploads_nothing() {
     let Some(add_on) = on_the_runner("the_program_uploads_nothing") else {
@@ -432,32 +469,13 @@ fn the_program_uploads_nothing() {
     let seen = watch(&home, || {
         let mut command = Command::new(&program);
         command.args(["gpu", "list-cards"]);
-        let ended = Child::new(&home).without(TELEMETRY_SWITCH.0).start(command);
+        let ended = Child::new(&home)
+            .without(TELEMETRY_SWITCH.0)
+            .without(TRACING_SWITCH.0)
+            .start(command);
         assert!(ended.status.success(), "{}", ended.status);
         assert!(ended.said.contains("CPUExecutionProvider"));
         ended
     });
-    assert!(!seen.of_the_uploader(), "{seen:#?}");
-}
-
-/// The tracing of Windows, which the switch does not reach. The library says
-/// a few things there before anybody can tell it to be quiet: the version, the
-/// processor and the memory of this machine.
-#[test]
-fn a_model_on_the_card_gives_no_event_to_windows() {
-    let name = "a_model_on_the_card_gives_no_event_to_windows";
-    if let Some(seen) = ours(name, "card", &[]) {
-        assert!(seen.events.is_empty(), "{:#?}", seen.events);
-    }
-}
-
-/// The variable of ONNX Runtime's own tests is the one thing that keeps it
-/// from the tracing of Windows.
-#[test]
-fn the_switch_of_its_unit_tests_keeps_the_library_from_the_tracing_of_windows() {
-    let name = "the_switch_of_its_unit_tests_keeps_the_library_from_the_tracing_of_windows";
-    if let Some(seen) = ours(name, "error", &[(UNIT_TESTS, "1")]) {
-        assert!(seen.events.is_empty(), "{:#?}", seen.events);
-        assert!(!seen.of_the_uploader(), "{seen:#?}");
-    }
+    seen.assert_nothing();
 }

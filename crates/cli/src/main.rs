@@ -2645,14 +2645,19 @@ impl std::fmt::Display for ExitWith {
 impl std::error::Error for ExitWith {}
 
 fn main() -> std::process::ExitCode {
-    // The optional GPU add-on's DLLs read this once, while they load, and
-    // are refused without it.
+    // The optional GPU add-on's DLLs read these while they load, and are
+    // refused without them. The first is the documented switch for the
+    // telemetry of ONNX Runtime. The second is an internal signal of its own
+    // tests: onnxruntime.dll writes three events to the tracing of Windows at
+    // each load, and the documented switch does not stop them. The CI job
+    // gpu-addon looks for both kinds of telemetry.
     // SAFETY: the first statement of the program, so no other thread exists
     // that could read or write the environment. `runtime` reads it back.
     #[cfg(all(windows, target_arch = "x86_64"))]
     unsafe {
-        let (name, value) = crystalline_index::onnx::guard::TELEMETRY_SWITCH;
-        std::env::set_var(name, value);
+        use crystalline_index::onnx::guard::{TELEMETRY_SWITCH, TRACING_SWITCH};
+        std::env::set_var(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1);
+        std::env::set_var(TRACING_SWITCH.0, TRACING_SWITCH.1);
     }
     // SAFETY: still the start of the process, before clap, the tracing
     // subscriber, any tokio runtime or any other thread starts, so nothing
@@ -8886,8 +8891,8 @@ mod tests {
         );
     }
 
-    /// ONNX Runtime and its graphics plug-in read the switch once, while they
-    /// load, so it must be there before anything can load them, and before a
+    /// ONNX Runtime and its graphics plug-in read the switches while they
+    /// load, so they must be there before anything can load them, and before a
     /// second thread exists that could read the environment.
     #[test]
     fn main_switches_the_add_on_telemetry_off_before_anything_else() {
@@ -8899,15 +8904,16 @@ mod tests {
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with("//"))
-            .take(5)
+            .take(6)
             .collect();
         assert_eq!(
             code,
             [
                 r#"#[cfg(all(windows, target_arch = "x86_64"))]"#,
                 "unsafe {",
-                "let (name, value) = crystalline_index::onnx::guard::TELEMETRY_SWITCH;",
-                "std::env::set_var(name, value);",
+                "use crystalline_index::onnx::guard::{TELEMETRY_SWITCH, TRACING_SWITCH};",
+                "std::env::set_var(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1);",
+                "std::env::set_var(TRACING_SWITCH.0, TRACING_SWITCH.1);",
                 "}",
             ]
         );

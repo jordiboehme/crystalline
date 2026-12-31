@@ -339,13 +339,14 @@ count_text() {
     LC_ALL=C tr -d '\000' < "$1" | LC_ALL=C grep -acF -- "$2" || true
 }
 
-# Crystalline turns Microsoft's telemetry off with a variable
-# (TELEMETRY_SWITCH in crates/index/src/onnx/guard.rs). A DLL in the folder
-# "$1" that knows the address of Microsoft's collector must know that
-# variable, and the graphics plug-in must know both. A DLL that knows neither
-# has no uploader. onnxruntime.dll is such a one; it writes its events to the
-# tracing of Windows instead, which only a real run shows
-# (crates/index/tests/it/onnx_telemetry.rs).
+# Crystalline turns Microsoft's telemetry off with two variables
+# (TELEMETRY_SWITCH and TRACING_SWITCH in crates/index/src/onnx/guard.rs). A
+# DLL in the folder "$1" that knows the address of Microsoft's collector must
+# know the first, and the graphics plug-in must know both. A DLL that knows
+# neither has no uploader. onnxruntime.dll is such a one; it writes its events
+# to the tracing of Windows instead, until the second variable stops it. So
+# that one must be in both DLLs of ONNX Runtime. What they do with it only a
+# real run shows (crates/index/tests/it/onnx_telemetry.rs).
 check_telemetry_switch() {
     local folder="$1" file address=mobile.events.data.microsoft.com
     for file in "$folder"/*.dll; do
@@ -359,6 +360,10 @@ check_telemetry_switch() {
     done
     [ "$(count_text "$folder/onnxruntime_providers_webgpu.dll" "$address")" -gt 0 ] \
         || die "the graphics plug-in no longer names $address, look how it reports now"
+    for file in onnxruntime.dll onnxruntime_providers_webgpu.dll; do
+        [ "$(count_text "$folder/$file" ORT_RUNNING_UNIT_TESTS)" -gt 0 ] \
+            || die "$file does not know ORT_RUNNING_UNIT_TESTS, look how to stop its events now"
+    done
 }
 
 self_test() {
@@ -392,6 +397,9 @@ self_test() {
     refuses "does not know the switch" check_telemetry_switch "$work/no-switch"
     printf 'nothing' > "$work/no-switch/onnxruntime_providers_webgpu.dll"
     refuses "no longer names" check_telemetry_switch "$work/no-switch"
+    cp "$work/build-one/stage/onnxruntime_providers_webgpu.dll" "$work/no-switch/"
+    printf 'nothing' > "$work/no-switch/onnxruntime.dll"
+    refuses "onnxruntime.dll does not know" check_telemetry_switch "$work/no-switch"
 
     # A file too many, in the list of the finished zip.
     cp "$work/build-one/read-back.names" "$work/names"

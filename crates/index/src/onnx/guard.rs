@@ -63,10 +63,21 @@ pub enum VcFile {
 /// Microsoft's installer of [`VC_RUNTIME_FILES`].
 pub const VC_RUNTIME_INSTALLER: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 
-/// The variable that turns the telemetry of ONNX Runtime and its plug-in
-/// off, and the value that does it. Both DLLs read it once, when they are
-/// loaded, so the program sets it as the first thing in `main`.
+/// The documented variable that turns the telemetry of ONNX Runtime off, and
+/// the value that does it. It stops the uploader, which only the graphics
+/// plug-in has. The DLLs read it while they are loaded, so the program sets
+/// it as the first thing in `main`, and [`TRACING_SWITCH`] with it.
 pub const TELEMETRY_SWITCH: (&str, &str) = ("ORT_DISABLE_TELEMETRY", "1");
+
+/// The variable that keeps `onnxruntime.dll` from the tracing of Windows.
+///
+/// It is an internal signal of ONNX Runtime's own unit tests and not
+/// documented. We need it because the library writes three events there at
+/// each load (its version, the processor and the memory of this machine) and
+/// ignores [`TELEMETRY_SWITCH`]. In 1.32.0 only the telemetry reads it. The
+/// next version may change that, so the CI job `gpu-addon` looks for the
+/// events (`crates/index/tests/it/onnx_telemetry.rs`).
+pub const TRACING_SWITCH: (&str, &str) = ("ORT_RUNNING_UNIT_TESTS", "1");
 
 /// The registry key of a Developer Mode set by policy, under
 /// `HKEY_LOCAL_MACHINE`.
@@ -155,11 +166,18 @@ pub fn vc_runtime_problem(read: impl Fn(&str) -> VcFile) -> Option<String> {
     Some(format!("{why}, install it from {VC_RUNTIME_INSTALLER}"))
 }
 
-/// Whether [`TELEMETRY_SWITCH`] is in place. The DLLs accept more values;
-/// only the one the program sets counts here.
+/// Whether [`TELEMETRY_SWITCH`] and [`TRACING_SWITCH`] are in place. The DLLs
+/// accept more values; only the one the program sets counts here.
 pub fn telemetry_is_off(read: impl Fn(&str) -> Option<String>) -> bool {
-    let (name, off) = TELEMETRY_SWITCH;
-    read(name).is_some_and(|value| value == off)
+    missing_switches(read).is_empty()
+}
+
+fn missing_switches(read: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    [TELEMETRY_SWITCH, TRACING_SWITCH]
+        .into_iter()
+        .filter(|(name, off)| read(name).as_deref() != Some(*off))
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// How a folder is handed to the plug-in, which reads paths in the code page
@@ -273,8 +291,12 @@ pub fn folder_to_load(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> 
     if let Some(why) = vc_runtime_problem(&reads.vc_file) {
         return refuse(why);
     }
-    if !telemetry_is_off(&reads.env) {
-        return refuse("telemetry could not be switched off, the add-on is not loaded".to_string());
+    let missing = missing_switches(&reads.env);
+    if !missing.is_empty() {
+        return refuse(format!(
+            "telemetry could not be switched off ({} not set to 1), the add-on is not loaded",
+            missing.join(" and ")
+        ));
     }
     let path = match load_path(&dir, &reads.fits_code_page, &reads.short_path) {
         LoadPath::AsIs(path) | LoadPath::Short(path) => path,
@@ -439,9 +461,15 @@ mod tests {
                 "{value:?}"
             );
         }
-        assert!(telemetry_is_off(
-            |name| (name == "ORT_DISABLE_TELEMETRY").then(|| "1".to_string())
-        ));
+        let both = ["ORT_DISABLE_TELEMETRY", "ORT_RUNNING_UNIT_TESTS"];
+        assert!(telemetry_is_off(|name| both
+            .contains(&name)
+            .then(|| "1".to_string())));
+        for alone in both {
+            assert!(!telemetry_is_off(
+                |name| (name == alone).then(|| "1".to_string())
+            ));
+        }
     }
 
     #[test]
@@ -707,12 +735,22 @@ mod tests {
     #[test]
     fn folder_to_load_refuses_without_the_telemetry_switch() {
         let (mut reads, asked) = good();
-        reads.env = Box::new(|_| None);
-        assert_eq!(
-            folder(&reads),
-            fallback("telemetry could not be switched off, the add-on is not loaded")
-        );
-        assert_eq!(*asked.borrow(), ["hold", "add-on", "vc"]);
+        for (set, missing) in [
+            ("", "ORT_DISABLE_TELEMETRY and ORT_RUNNING_UNIT_TESTS"),
+            ("ORT_DISABLE_TELEMETRY", "ORT_RUNNING_UNIT_TESTS"),
+            ("ORT_RUNNING_UNIT_TESTS", "ORT_DISABLE_TELEMETRY"),
+        ] {
+            asked.borrow_mut().clear();
+            reads.env = Box::new(move |name| (name == set).then(|| "1".to_string()));
+            assert_eq!(
+                folder(&reads),
+                fallback(&format!(
+                    "telemetry could not be switched off ({missing} not set to 1), \
+                     the add-on is not loaded"
+                ))
+            );
+            assert_eq!(*asked.borrow(), ["hold", "add-on", "vc"]);
+        }
     }
 
     #[test]

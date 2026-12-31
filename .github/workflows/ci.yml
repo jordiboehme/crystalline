@@ -214,7 +214,7 @@ jobs:
               crates/index/src/onnx/*|crates/index/src/addon_facts.rs|crates/core/src/addon*) gpu_addon=true ;;
               crates/index/tests/it/onnx_*|crates/index/tests/fixtures/*) gpu_addon=true ;;
               crates/index/src/device.rs|crates/index/src/embed/*|crates/index/src/nli/*) gpu_addon=true ;;
-              crates/cli/src/gpu.rs|crates/cli/tests/daemon/service_windows.rs) gpu_addon=true ;;
+              crates/cli/src/gpu.rs|crates/cli/src/main.rs|crates/cli/tests/daemon/service_windows.rs) gpu_addon=true ;;
               scripts/gpu-addon.sh|scripts/ci/gpu-runner.sh|.github/workflows/ci.yml) gpu_addon=true ;;
               Cargo.toml|crates/index/Cargo.toml) gpu_addon=true ;;
             esac
@@ -247,6 +247,18 @@ jobs:
               code=true
             fi
           done <<<"$files"
+
+          # Of Cargo.lock only the entries that load or run a model count: it
+          # changes too often for the gpu-addon jobs.
+          model_crates() {
+            git show "$1:Cargo.lock" | awk 'BEGIN { RS = ""; ORS = "\n\n" } /\nname = "(ort|ort-sys|candle-[a-z-]+|tokenizers|hf-hub)"\n/'
+          }
+          if grep -qx Cargo.lock <<<"$files"; then
+            from=$(git merge-base "$base" HEAD) || from="$base"
+            if [ "$(model_crates "$from")" != "$(model_crates HEAD)" ]; then
+              gpu_addon=true
+            fi
+          fi
 
           {
             echo "code=$code"
@@ -636,9 +648,18 @@ jobs:
           shared-key: test
           save-if: false
 
-      - name: Cache the GPU add-on
+      # The caches of these jobs are saved only by a run on main that somebody
+      # starts: a pull request's own cache is of no use to the next one, and
+      # the repository's caches are close to their limit of 10 GB. After the
+      # merge of a change to pins.txt, to gpu-addon.sh or to the pinned models:
+      #
+      #   gh workflow run ci.yml --ref main -f gpu_addon=true -f count=1
+      #
+      # Without it, or when GitHub dropped a cache that nobody used for a
+      # week, the jobs download the files again.
+      - name: Restore the GPU add-on
         id: zip
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: gpu-addon-zip
           key: gpu-addon-${{ hashFiles('crates/core/src/addon/pins.txt', 'scripts/gpu-addon.sh') }}
@@ -647,6 +668,13 @@ jobs:
         if: ${{ steps.zip.outputs.cache-hit != 'true' }}
         shell: bash
         run: bash scripts/gpu-addon.sh gpu-addon-zip 0.0.0
+
+      - name: Save the GPU add-on
+        if: ${{ steps.zip.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gpu-addon-zip
+          key: ${{ steps.zip.outputs.cache-primary-key }}
 
       # Three test programs of the workspace and the crystalline that belongs
       # to them, with the features of a whole test run.
@@ -730,21 +758,23 @@ jobs:
             "CRYSTALLINE_TEST_GPU_ZIP=$GITHUB_WORKSPACE\\gpu-addon-zip\\crystalline-gpu-v0.0.0-windows-amd64.zip" \
             "CRYSTALLINE_MODELS_DIR=$GITHUB_WORKSPACE\\gpu-addon-models" >> "$GITHUB_ENV"
 
-      # By the commits of the models, which models.rs pins. Only the leg with
-      # every file saves them. What is missing, the tests download.
-      - name: Cache the models
-        if: ${{ matrix.leg == 'models' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: gpu-addon-models
-          key: gpu-addon-models-${{ hashFiles('crates/index/src/embed/models.rs') }}
+      # By the commits and the digests that models.rs pins. What is missing,
+      # the tests download.
+      - name: Name the models
+        id: pins
+        if: ${{ matrix.leg == 'models' || matrix.leg == 'candle' }}
+        shell: bash
+        run: |
+          pins=$(grep -E '^ +(revision|sha256): "' crates/index/src/embed/models.rs)
+          echo "key=gpu-addon-models-$(sha256sum <<<"$pins" | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the models
-        if: ${{ matrix.leg == 'candle' }}
+        id: models
+        if: ${{ matrix.leg == 'models' || matrix.leg == 'candle' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: gpu-addon-models
-          key: gpu-addon-models-${{ hashFiles('crates/index/src/embed/models.rs') }}
+          key: ${{ steps.pins.outputs.key }}
 
       # The tests print the devices, versions and numbers they found, so their
       # output shows also when they pass. The program itself is started, not
@@ -755,11 +785,26 @@ jobs:
           FILTER: ${{ matrix.filter }}
           THREADS: ${{ matrix.threads }}
           IGNORED: ${{ matrix.ignored || 'default' }}
-          COUNT: ${{ github.event_name == 'workflow_dispatch' && matrix.leg == 'add-on' && inputs.count || '1' }}
+          EVENT: ${{ github.event_name }}
+          COUNT: ${{ matrix.leg == 'add-on' && inputs.count || '1' }}
           NEXTEST_SUCCESS_OUTPUT: immediate
         run: |
-          cargo-nextest nextest run --archive-file gpu-addon-tests.tar.zst --workspace-remap . \
-            --run-ignored "$IGNORED" --no-tests=fail --no-fail-fast --test-threads "$THREADS" -E "$FILTER" --stress-count "$COUNT"
+          # The profile of the other test legs, with its one retry. A run that
+          # somebody starts shows every flake.
+          how=(--profile ci)
+          if [ "$EVENT" = workflow_dispatch ]; then
+            how=(--stress-count "$COUNT")
+          fi
+          cargo-nextest nextest run --archive-file gpu-addon-tests.tar.zst --workspace-remap . "${how[@]}" \
+            --run-ignored "$IGNORED" --no-tests=fail --no-fail-fast --test-threads "$THREADS" -E "$FILTER"
+
+      # Only the leg with every file. See the add-on's cache above.
+      - name: Save the models
+        if: ${{ matrix.leg == 'models' && steps.models.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gpu-addon-models
+          key: ${{ steps.pins.outputs.key }}
 
   # Fluid, the browser UI. Nothing under fluid/ is part of the cargo workspace,
   # so its gates are a job of their own: they neither wait on the Rust matrix
