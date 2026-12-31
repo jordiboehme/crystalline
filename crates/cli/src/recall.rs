@@ -65,6 +65,8 @@
 //! printed - a block that would arrive late is a block that shows the same
 //! engrams next prompt instead.
 
+#![deny(clippy::print_stdout)]
+
 use std::io::Read as _;
 use std::time::Duration;
 
@@ -442,7 +444,7 @@ pub async fn run_prompt(harness: Option<String>) {
     // two costs one engram never shown again this session, never a repeat.
     let _ = hook::write_state(&path, &new_state);
     if let Ok(line) = serde_json::to_string(&prompt_payload(harness, &render_block(&hits))) {
-        println!("{line}");
+        crystalline_core::say_out!("{line}");
     }
 }
 

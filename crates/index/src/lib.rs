@@ -15,6 +15,10 @@
 //! a resync (the `reindex --wipe` path) recreates it from disk, and the ordinary
 //! `reindex --full` re-reads every file without destroying anything first.
 
+// A failed print is a panic, and these crates run in the daemon: use
+// `crystalline_core::say_err!` or a log line.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub mod addon_facts;
 mod alias;
 pub mod device;

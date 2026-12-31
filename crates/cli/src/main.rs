@@ -16,6 +16,16 @@ use crystalline_core::config;
 use crystalline_core::text::plural;
 use crystalline_core::verify::{self, VerifyOptions};
 
+// A failed print to stderr must not stop a command between two writes
+// (issue #268), so these take the place of std's macros in every module
+// below: a line that cannot be written is dropped.
+macro_rules! eprintln {
+    ($($arg:tt)*) => { crystalline_core::say_err!($($arg)*) };
+}
+macro_rules! eprint {
+    ($($arg:tt)*) => { crystalline_core::say::err(format_args!($($arg)*)) };
+}
+
 mod agents;
 mod automation;
 mod cmd;

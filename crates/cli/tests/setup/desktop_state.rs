@@ -309,6 +309,40 @@ fn the_merge_takes_the_config_union_moves_a_virtual_domain_and_renames_the_folde
     );
 }
 
+/// A merge whose stderr refuses every write runs to its end: a line nobody
+/// can read must not stop it between the config and the rename (issue #268).
+#[test]
+fn a_merge_whose_stderr_refuses_runs_to_its_end() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = plant_private_state_with_a_virtual_domain(home.path());
+    let mut cmd = crate::common::crystalline_std();
+    for (name, value) in crate::common::isolation_env(home.path()) {
+        cmd.env(name, value);
+    }
+    let out = cmd
+        .env("CRYSTALLINE_SERVICE_HTTP", "false")
+        .env("CRYSTALLINE_TEST_DAEMON_TASK", "ready")
+        .env("RUST_LOG", "debug")
+        .args(["doctor", "--fix", "--merge-desktop-state"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(crate::common::refusing_stream())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let cfg = real_config(home.path());
+    assert!(cfg.domains.contains_key("shared"), "the file domain");
+    assert!(cfg.domains.contains_key("vnotes"), "the virtual domain");
+    assert!(!folder.exists(), "the private folder moved away");
+}
+
 /// A private file domain whose folder sits inside the private state folder
 /// would move away with the rename, and one whose folder does not exist here
 /// would be a broken registration. Neither is registered; both are named,

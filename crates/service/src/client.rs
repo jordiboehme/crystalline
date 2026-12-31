@@ -1401,7 +1401,7 @@ async fn open_standalone_noting(
         .map_err(unreachable)?
         .with_machine_owner_lookup(machine_owner_for_engine());
     if bypassed && note {
-        eprintln!("Daemon: {}", crate::instance::BYPASS_NOTE);
+        crystalline_core::say_err!("Daemon: {}", crate::instance::BYPASS_NOTE);
     }
     let finished = finish_leftover_rename_owned(&engine).await;
     Ok((engine, finished))

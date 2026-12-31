@@ -12,7 +12,7 @@
 //! own ([`on_fetch_runtime`]), never on the caller's, so a download keeps the
 //! caller's worker threads free.
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -208,13 +208,12 @@ impl ByteProgress {
 
     fn render(&self) {
         let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
-        eprint!(
+        crystalline_core::say::err(format_args!(
             "\r  {}: {:.1} / {:.1} MB",
             self.filename,
             mb(self.downloaded.load(Ordering::Relaxed)),
             mb(self.total.load(Ordering::Relaxed))
-        );
-        let _ = std::io::stderr().flush();
+        ));
     }
 
     /// The render throttle, as one step: records this instant and answers
@@ -268,7 +267,7 @@ impl ProgressHandler for ByteProgress {
                 // newline so whatever prints next starts clean instead of
                 // overwriting this line.
                 self.render();
-                eprintln!();
+                crystalline_core::say_err!();
             }
             _ => {}
         }
@@ -424,7 +423,7 @@ async fn fetch_files(
         if crystalline_core::log_format::env_wants_json() {
             tracing::info!("{line}");
         } else {
-            eprintln!("{line}");
+            crystalline_core::say_err!("{line}");
         }
     }
     let show_progress = !cached && announce && std::io::stderr().is_terminal();

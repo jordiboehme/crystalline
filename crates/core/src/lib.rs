@@ -11,6 +11,10 @@
 //! extended with Crystalline observations, relations, cross-domain wikilinks
 //! and temporal metadata.
 
+// A failed print is a panic, and these crates run in the daemon: use
+// `say_err!` or a log line.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 /// The crate version, re-exported from the value Cargo embeds at build
 /// time so callers do not need to depend on `env!` directly.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -56,6 +60,7 @@ pub mod prompt;
 pub mod provision;
 pub mod reflection;
 pub mod relink;
+pub mod say;
 pub mod schema;
 pub mod secret_env;
 pub mod served_skill;

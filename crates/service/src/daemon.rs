@@ -416,16 +416,32 @@ impl Shared {
 /// See `run_serve`'s `from_task`. Answers the daemon log to write to.
 fn prepare_task_start() -> Option<std::fs::File> {
     #[cfg(windows)]
-    // SAFETY: detaches this process from the console it was given; nothing
-    // here holds a handle to that console.
-    unsafe {
-        windows_sys::Win32::System::Console::FreeConsole();
-    }
+    leave_console();
     if let Ok(dir) = config::state_dir() {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::env::set_current_dir(&dir);
     }
     crate::instance::daemon_log_file()
+}
+
+/// Detach this process from the console it was given, and forget the three
+/// standard handles first. They belong to that console. Kept, they stay set
+/// after the console is gone, and a later print goes to a handle that refuses
+/// it (issue #268) or, once its number is given out again, to another file of
+/// this process. With no handle set, std treats a print as done.
+#[cfg(windows)]
+fn leave_console() {
+    use windows_sys::Win32::System::Console::{
+        FreeConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    // SAFETY: SetStdHandle only changes this process's table of standard
+    // handles, here to "none"; FreeConsole detaches it from its console.
+    unsafe {
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            SetStdHandle(which, std::ptr::null_mut());
+        }
+        FreeConsole();
+    }
 }
 
 /// The daemon's log filter when `RUST_LOG` is unset: `info`, with the crates
@@ -1062,7 +1078,7 @@ pub async fn run_serve(
 
     if !daemon_flag {
         if !crate::logging::json_logs() && std::io::stderr().is_terminal() {
-            eprintln!("{BANNER}");
+            crystalline_core::say_err!("{BANNER}");
         }
         crate::logging::console_line(&format!(
             "crystalline {} serving on {} (pid {})",
@@ -8092,7 +8108,7 @@ mod tests {
     ];
 
     /// The output macros none of those three files may spell the token into.
-    /// `eprintln!` is in the list even though the startup banner prints the
+    /// `say_err!` is in the list even though the startup banner prints the
     /// token with it: the banner prints the strings [`setup_token_lines`]
     /// built, so no output macro anywhere needs the secret's own name, and
     /// under `--daemon` stderr IS the daemon log file.
@@ -8100,7 +8116,14 @@ mod tests {
     /// `eprintln!` sits ahead of `println!` because it ends in one: a scan for
     /// the shorter name matches inside the longer one, and this order is what
     /// makes a failure name the macro that is actually written there.
-    const OUTPUT_CALLS: [&str; 5] = ["tracing::", "log::", "eprintln!", "println!", "dbg!"];
+    const OUTPUT_CALLS: [&str; 6] = [
+        "tracing::",
+        "log::",
+        "say_err!",
+        "eprintln!",
+        "println!",
+        "dbg!",
+    ];
 
     /// Security invariant 3, guarded at the source: the token is named in the
     /// startup output and nowhere else. The startup emission goes through
