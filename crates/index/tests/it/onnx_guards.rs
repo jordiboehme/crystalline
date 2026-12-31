@@ -109,32 +109,46 @@ fn unsafe_code_of_the_add_on_is_in_two_files() {
 #[test]
 fn only_the_daemon_may_use_the_graphics_card() {
     const DAEMON: &str = "crates/service/src/daemon.rs";
-    let calls = |word: &str| {
-        let word = [word, "()"].concat();
-        let mut found = Vec::new();
-        for (path, code) in sources() {
-            let code = code.replace(&["pub fn ", &word].concat(), "");
-            for _ in 0..count(&code, &word) {
-                found.push(path.clone());
-            }
+    let word = ["allow_card", "()"].concat();
+    let mut callers = Vec::new();
+    for (path, code) in sources() {
+        let code = code.replace(&["pub fn ", &word].concat(), "");
+        for _ in 0..count(&code, &word) {
+            callers.push(path.clone());
         }
-        found
+    }
+    assert_eq!(callers, [DAEMON]);
+    // Before the first model.
+    assert_order(
+        DAEMON,
+        "pub async fn run_serve(",
+        &["onnx::allow_card", "= CardLeaver", "build_provider("],
+    );
+}
+
+/// Where each of `parts` stands first after `from` is in this order.
+fn assert_order(path: &str, from: &str, parts: &[&str]) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(path)).unwrap();
+    let rest = text.split_once(from).expect(from).1;
+    let first = |part: &&str| {
+        rest.find(part)
+            .unwrap_or_else(|| panic!("{path}: no {part}"))
     };
-    assert_eq!(calls("allow_card"), [DAEMON]);
-    assert_eq!(calls("leave_card"), [DAEMON]);
-    let daemon = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(DAEMON),
-    )
-    .unwrap();
-    let after = |from: &str, word: &str| {
-        let rest = &daemon[daemon.find(from).expect(from)..];
-        rest.find(word).expect(word)
-    };
-    // Before the first model, and before a successor may start.
-    let serve = "pub async fn run_serve(";
-    assert!(after(serve, "onnx::allow_card") < after(serve, "build_provider("));
-    let finish = "fn finish_with(";
-    assert!(after(finish, "onnx::leave_card") < after(finish, "slot.take()"));
+    let places: Vec<usize> = parts.iter().map(first).collect();
+    assert!(places.is_sorted(), "{path}: {parts:?} stand at {places:?}");
+}
+
+/// Windows ends a process a few seconds after a sign-out, so the note about
+/// the card is closed before anything that can take longer.
+#[test]
+fn every_stop_leaves_the_graphics_card_first() {
+    const LEAVE: &str = "onnx::leave_card()";
+    let daemon = "crates/service/src/daemon.rs";
+    let stop = "    shared.trigger_shutdown(reason);\n";
+    assert_order(daemon, stop, &[LEAVE, ".await"]);
+    assert_order(daemon, "impl Drop for CardLeaver", &[LEAVE, "}\n}\n"]);
+    let standby = "crates/service/src/standby.rs";
+    assert_order(standby, "fn exit_fenced(", &[LEAVE, "exit_with("]);
+    assert_order(standby, "async fn leave(", &[LEAVE, ".await"]);
 }

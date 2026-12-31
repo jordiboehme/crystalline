@@ -112,6 +112,25 @@ fn parked_blocking_task() -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+/// Leaves the graphics card when `run_serve` returns, which it does with an
+/// error only: a good stop ends in [`Departure`].
+struct CardLeaver;
+
+impl Drop for CardLeaver {
+    fn drop(&mut self) {
+        crystalline_index::onnx::leave_card();
+    }
+}
+
+/// How long a debug daemon waits at the start of its stop, from
+/// `CRYSTALLINE_TEST_STOP_HOLD_MS`: the time a running share takes. A seam
+/// for tests, like [`parked_blocking_task`].
+#[cfg(debug_assertions)]
+fn stop_hold() -> Option<Duration> {
+    let text = std::env::var("CRYSTALLINE_TEST_STOP_HOLD_MS").ok()?;
+    text.trim().parse().ok().map(Duration::from_millis)
+}
+
 /// How often a debug daemon checks that its test parent is still there.
 #[cfg(debug_assertions)]
 const TEST_PARENT_POLL: Duration = Duration::from_secs(1);
@@ -474,6 +493,7 @@ pub async fn run_serve(
     crate::logging::log_thread_plan();
     // Before the first model load. No other process may use the graphics card.
     crystalline_index::onnx::allow_card();
+    let _card = CardLeaver;
     // How this binary was installed, detected once now and kept (S18):
     // after a package upgrade the running exe may no longer exist. The last
     // update check is loaded with it, so `status` has its facts before the
@@ -1453,6 +1473,14 @@ pub async fn run_serve(
         _ = shared.wait_shutdown() => shared.shutdown_reason(),
     };
     shared.trigger_shutdown(reason);
+    // First of all: Windows ends the process a few seconds after a sign-out,
+    // and a note that is still open then counts as a bad end. The models that
+    // are on the card go on working, and no new one gets there.
+    crystalline_index::onnx::leave_card();
+    #[cfg(debug_assertions)]
+    if let Some(hold) = stop_hold() {
+        tokio::time::sleep(hold).await;
+    }
 
     // A share runs as a job of its own, so stopping HTTP no longer waits for
     // it: wait here, bounded, before the departure's deadline starts, so a
@@ -1850,8 +1878,8 @@ impl Departure {
 
     /// [`Departure::finish`] with the exit status `code`.
     pub(crate) fn finish_with(self, farewell: Option<&str>, code: i32) -> ! {
-        // Before the ownership goes: a successor reads what this writes.
-        self.step("leaving the graphics card");
+        // Before the ownership goes: a successor reads what this writes. For
+        // the daemon the second time, which does nothing.
         crystalline_index::onnx::leave_card();
         self.step("removing the record, the socket and the lock file");
         let mut slot = self
@@ -4544,7 +4572,30 @@ async fn wait_signal() -> &'static str {
             _ = int.recv() => "SIGINT",
         }
     }
-    #[cfg(not(unix))]
+    // A closed console window ends the process 5 s after its event, and so
+    // does the end of the session. Without a listener it ends at once.
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows as console;
+        macro_rules! listen {
+            ($event:ident) => {
+                async {
+                    match console::$event() {
+                        Ok(mut event) => event.recv().await,
+                        Err(_) => futures::future::pending().await,
+                    }
+                }
+            };
+        }
+        tokio::select! {
+            _ = listen!(ctrl_c) => "Ctrl+C",
+            _ = listen!(ctrl_break) => "Ctrl+Break",
+            _ = listen!(ctrl_close) => "console closed",
+            _ = listen!(ctrl_logoff) => "Windows sign-out",
+            _ = listen!(ctrl_shutdown) => "Windows shutdown or restart",
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
         "Ctrl+C"

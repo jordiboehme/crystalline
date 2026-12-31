@@ -12,6 +12,7 @@
 //! ([`CardUse`]), and after two of them the gate stays closed. One process
 //! alone can keep that note, so only the daemon passes the gate.
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -28,6 +29,25 @@ use crate::error::IndexError;
 /// How long a load waits for a session that is just ending. It frees memory
 /// and takes far less.
 const LEAVE_LIMIT: Duration = Duration::from_secs(20);
+
+/// How long a load waits for a driver that frees memory late.
+const SETTLE_LIMIT: Duration = Duration::from_secs(2);
+const SETTLE_STEP: Duration = Duration::from_millis(100);
+
+/// How far above the first reading a card may be and count as free, in
+/// bytes. Half of what proves a card.
+const SETTLED: u64 = 64 << 20;
+
+/// Whether no card is far above the first reading.
+fn is_near(first: &[AdapterUse], now: &[AdapterUse]) -> bool {
+    let used = |card: &AdapterUse| card.local + card.non_local;
+    now.iter().all(|card| {
+        first
+            .iter()
+            .find(|other| other.luid == card.luid)
+            .is_none_or(|other| used(card) <= used(other) + SETTLED)
+    })
+}
 
 /// The first output of a model: its shape and its numbers.
 pub(crate) type Output = (Vec<usize>, Vec<f32>);
@@ -61,6 +81,8 @@ pub(crate) trait AddOn {
     fn card_opens(&self, card: &Card) -> Result<(), String>;
     /// How much memory of each card this process uses now.
     fn adapter_use(&self) -> Result<Vec<AdapterUse>, String>;
+    /// Waits between two readings of the memory.
+    fn pause(&self, time: Duration);
     /// Whether a tester keeps a card that nothing proved.
     fn trusts_the_pick(&self) -> bool;
     /// Loads a model on this card. Only for a card from an open gate.
@@ -130,6 +152,20 @@ impl Gate {
         self.sessions.leave();
     }
 
+    /// Counts a session that is not there, note included, and never ends it.
+    /// So a test sees the note of a real daemon without a card.
+    #[cfg(all(
+        debug_assertions,
+        any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
+    ))]
+    pub(crate) fn hold_for_a_test(&self, state_dir: &Path) {
+        self.sessions.read_note(state_dir);
+        match self.sessions.enter() {
+            Ok(counted) => std::mem::forget(counted),
+            Err(why) => tracing::warn!("test hook: {why}"),
+        }
+    }
+
     /// What the last load of each model on the card measured.
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
     pub(crate) fn checks(&self) -> Vec<CardCheck> {
@@ -192,7 +228,8 @@ impl OpenGate<'_> {
         let decision = decide(addon, self.sessions, Some(self.card.clone())).and_then(|card| {
             addon.card_opens(&card).map(|()| card).map_err(|why| {
                 CpuReason::Fallback(format!(
-                    "Windows cannot open the graphics card with Direct3D 12: {why}"
+                    "Windows cannot open the graphics card with Direct3D 12: {why}. A newer graphics \
+                     driver may help."
                 ))
             })
         });
@@ -214,14 +251,19 @@ impl OpenGate<'_> {
         file: &Path,
         check: impl FnOnce(Box<dyn TokenModel>) -> Result<Checked<T>, IndexError>,
     ) -> Result<T, CpuReason> {
-        let attempt = AssertUnwindSafe(|| self.load_and_prove(addon, what, file, check));
+        // Without the note there was no session, so this says nothing about the
+        // card, and the next load asks again.
+        let no_note = Cell::new(false);
+        let attempt = AssertUnwindSafe(|| self.load_and_prove(addon, what, file, check, &no_note));
         let loaded = catch_unwind(attempt).unwrap_or_else(|payload| {
             Err(CpuReason::Fallback(format!(
                 "webgpu panicked: {}",
                 panic_text(payload.as_ref())
             )))
         });
-        if let Err(CpuReason::Fallback(why)) = &loaded {
+        if let Err(CpuReason::Fallback(why)) = &loaded
+            && !no_note.get()
+        {
             remember_runtime_failure(what, why);
         }
         loaded
@@ -233,6 +275,7 @@ impl OpenGate<'_> {
         what: &str,
         file: &Path,
         check: impl FnOnce(Box<dyn TokenModel>) -> Result<Checked<T>, IndexError>,
+        no_note: &Cell<bool>,
     ) -> Result<T, CpuReason> {
         let started = Instant::now();
         // Kept until the new session is there, so the plug-in cannot forget
@@ -240,7 +283,7 @@ impl OpenGate<'_> {
         let earlier = self.sessions.living()?;
         let before = match &earlier {
             Some(_) => None,
-            None => Some(addon.adapter_use()),
+            None => Some(self.sessions.settled_use(addon)),
         };
         if let Some(Err(why)) = &before {
             // Nothing could prove the card afterwards.
@@ -248,7 +291,7 @@ impl OpenGate<'_> {
         }
 
         // On disk before the session: that one can end the process.
-        let counted = self.sessions.enter().map_err(|why| self.close(why))?;
+        let counted = self.sessions.enter().inspect_err(|_| no_note.set(true))?;
         let session = self
             .sessions
             .start(counted, || addon.on_card(&self.card, file))
@@ -352,6 +395,8 @@ struct State {
     /// What the first of them showed. It holds until the last one ends.
     kept: Kept,
     checks: Vec<CardCheck>,
+    /// The first reading of the memory in this process.
+    first_use: Option<Vec<AdapterUse>>,
     /// The note on disk, and what the earlier runs say. Read once.
     note: Option<(CardUse, GpuAllowed)>,
     /// The process ends, and the note is closed for good.
@@ -367,19 +412,27 @@ struct Kept {
 
 /// Without the note a crash would not be counted, so there is no card.
 fn no_note() -> CpuReason {
-    CpuReason::Fallback("could not write the GPU marker file".to_string())
+    CpuReason::Fallback(
+        "could not write the file gpu-in-use in the state folder, check that the folder can be \
+         written"
+            .to_string(),
+    )
 }
 
 impl Sessions {
     /// Whether earlier runs ended so badly that no card may be used.
     fn ended_badly(&self, addon: &dyn AddOn) -> Result<bool, CpuReason> {
-        let mut state = lock(&self.state);
-        if state.note.is_none() {
-            let folder = addon.state_dir().ok_or_else(no_note)?;
-            let version = env!("CARGO_PKG_VERSION");
-            state.note = Some(CardUse::start(&folder, ADDON_VERSION, version));
+        if lock(&self.state).note.is_none() {
+            self.read_note(&addon.state_dir().ok_or_else(no_note)?);
         }
-        Ok(matches!(state.note, Some((_, GpuAllowed::No))))
+        Ok(matches!(lock(&self.state).note, Some((_, GpuAllowed::No))))
+    }
+
+    fn read_note(&self, state_dir: &Path) {
+        let version = env!("CARGO_PKG_VERSION");
+        lock(&self.state)
+            .note
+            .get_or_insert_with(|| CardUse::start(state_dir, ADDON_VERSION, version));
     }
 
     /// Counts a session that is about to start, on disk too.
@@ -390,7 +443,7 @@ impl Sessions {
         }
         let (note, _) = state.note.as_mut().ok_or_else(no_note)?;
         note.on_session_open().map_err(|error| {
-            tracing::warn!("could not write the GPU marker file: {error}");
+            tracing::warn!("could not write the file gpu-in-use: {error}");
             no_note()
         })?;
         state.count += 1;
@@ -416,6 +469,27 @@ impl Sessions {
         }
     }
 
+    /// How much memory each card gives to this process when no model of ours
+    /// is there. A driver may free the memory of the last session late, and
+    /// that would hide the rise of the next one, so this waits until every
+    /// card is close to the first reading of the process, for
+    /// [`SETTLE_LIMIT`] at most. The answer is always the last reading, never
+    /// the first one again.
+    fn settled_use(&self, addon: &dyn AddOn) -> Result<Vec<AdapterUse>, String> {
+        let mut now = addon.adapter_use()?;
+        let first = lock(&self.state)
+            .first_use
+            .get_or_insert_with(|| now.clone())
+            .clone();
+        let mut waited = Duration::ZERO;
+        while !is_near(&first, &now) && waited < SETTLE_LIMIT {
+            addon.pause(SETTLE_STEP);
+            waited += SETTLE_STEP;
+            now = addon.adapter_use()?;
+        }
+        Ok(now)
+    }
+
     /// A session that can be used, when there is one. Waits for those that
     /// are just ending: until they are gone, the plug-in may still have the
     /// card open, and their memory would spoil the next proof.
@@ -430,7 +504,9 @@ impl Sessions {
             .unwrap_or_else(PoisonError::into_inner);
         if state.count > 0 {
             return Err(CpuReason::Fallback(
-                "the last model did not leave the graphics card in time".to_string(),
+                "the last model did not leave the graphics card in time, restart Crystalline to \
+                 try again"
+                    .to_string(),
             ));
         }
         Ok(None)
@@ -464,7 +540,7 @@ impl State {
         if let Some((note, _)) = &mut self.note
             && let Err(error) = note.on_clean_close()
         {
-            tracing::warn!("could not close the GPU marker file: {error}");
+            tracing::warn!("could not close the note in the file gpu-in-use: {error}");
         }
     }
 }
@@ -513,7 +589,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, LazyLock, TryLockError};
@@ -626,6 +702,9 @@ pub(crate) mod tests {
         pub(crate) took: Cell<Took>,
         /// How many sessions have run and are there.
         pub(crate) holding: Arc<AtomicUsize>,
+        /// Memory in MB that the last session left on the card, and how many
+        /// pauses it stays.
+        pub(crate) left_behind: Cell<(u64, usize)>,
         pub(crate) trusts: bool,
         /// The question that ends in a panic.
         pub(crate) panics_at: Option<&'static str>,
@@ -647,6 +726,7 @@ pub(crate) mod tests {
                 does_not_open: None,
                 took: Cell::new(Took::TheCard),
                 holding: Arc::default(),
+                left_behind: Cell::default(),
                 trusts: false,
                 panics_at: None,
                 model: Recorder::default(),
@@ -709,7 +789,8 @@ pub(crate) mod tests {
             if took == Took::Unreadable {
                 return Err("no answer".to_string());
             }
-            let held = self.holding.load(Ordering::SeqCst) as u64 * (400 << 20);
+            let held =
+                (self.holding.load(Ordering::SeqCst) as u64 * 400 + self.left_behind.get().0) << 20;
             let card = |luid, name: &str, takes| AdapterUse {
                 luid,
                 name: name.to_string(),
@@ -721,6 +802,12 @@ pub(crate) mod tests {
                 card(7, "Big Card", Took::TheCard),
                 card(8, "Small Card", Took::AnotherCard),
             ])
+        }
+        fn pause(&self, _: Duration) {
+            self.ask("pause");
+            let (mb, pauses) = self.left_behind.get();
+            let stays = if pauses > 1 { mb } else { 0 };
+            self.left_behind.set((stays, pauses.saturating_sub(1)));
         }
         fn trusts_the_pick(&self) -> bool {
             self.trusts
@@ -953,7 +1040,7 @@ pub(crate) mod tests {
                     .unwrap()
                     .to_string(),
                 "fallback: Windows cannot open the graphics card with Direct3D 12: \
-                 D3D12CreateDevice failed with 0x887A0004"
+                 D3D12CreateDevice failed with 0x887A0004. A newer graphics driver may help."
             );
             addon.does_not_open = None;
         }
@@ -1187,25 +1274,72 @@ pub(crate) mod tests {
             late.err().unwrap().to_string(),
             "fallback: Crystalline is stopping"
         );
+        // It was written once. What stands there now is not ours.
+        let note = marker_path(addon.state.path());
+        std::fs::write(&note, "a successor's").unwrap();
         drop((first, second));
         gate.leave();
-        assert!(!addon.note().unwrap().open);
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "a successor's");
         assert_eq!(addon.sessions.borrow().len(), 2);
     }
 
+    /// Without the note there is no session, and a later load asks again.
     #[test]
-    fn a_note_that_cannot_be_written_closes_the_gate() {
+    fn a_note_that_cannot_be_written_keeps_the_model_off_the_card_for_now() {
+        const WHAT: &str = "gpu test no note";
         let (gate, addon) = (Gate::new(), FakeAddOn::default());
         let note = marker_path(addon.state.path());
         std::fs::create_dir(&note).unwrap();
         std::fs::write(note.join("in-the-way"), "").unwrap();
-        for what in ["gpu test no note one", "gpu test no note two"] {
-            assert_eq!(
-                load(what, &gate, &addon, 0.0).err().unwrap(),
-                CpuReason::Fallback("could not write the GPU marker file".to_string())
-            );
-            std::fs::remove_dir_all(&note).unwrap_or_default();
-        }
+        assert_eq!(
+            load(WHAT, &gate, &addon, 0.0).err().unwrap().to_string(),
+            "fallback: could not write the file gpu-in-use in the state folder, check that the \
+             folder can be written"
+        );
         assert!(addon.sessions.borrow().is_empty());
+        assert_eq!(failed_at_runtime(WHAT), None);
+        std::fs::remove_dir_all(&note).unwrap();
+        assert!(load(WHAT, &gate, &addon, 0.0).is_ok());
+    }
+
+    /// A driver that frees the memory of the last session late.
+    #[test]
+    fn a_later_proof_waits_until_the_memory_of_the_last_session_is_back() {
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        drop(load("gpu test late", &gate, &addon, 0.0).unwrap());
+        asked(&addon);
+        addon.left_behind.set((400, 3));
+        let model = load("gpu test late", &gate, &addon, 0.0);
+        assert!(model.is_ok());
+        let pauses = asked(&addon).iter().filter(|q| **q == "pause").count();
+        assert_eq!(pauses, 3);
+        assert!(gate.checks()[0].proven);
+    }
+
+    /// The memory never comes back, for example because something else has it.
+    /// The proof then starts from what is used now.
+    #[test]
+    fn a_proof_after_the_wait_starts_from_the_last_reading() {
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        drop(load("gpu test never", &gate, &addon, 0.0).unwrap());
+        asked(&addon);
+        addon.left_behind.set((300, usize::MAX));
+        let model = load("gpu test never", &gate, &addon, 0.0);
+        assert!(model.is_ok());
+        let pauses = asked(&addon).iter().filter(|q| **q == "pause").count();
+        assert_eq!(pauses, 20, "two seconds");
+        assert_eq!(gate.checks()[0].rises[0].to_string(), "Big Card +400 MB");
+    }
+
+    #[test]
+    fn a_little_more_memory_than_at_first_needs_no_wait() {
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        drop(load("gpu test little", &gate, &addon, 0.0).unwrap());
+        for (mb, waits) in [(64, false), (65, true)] {
+            asked(&addon);
+            addon.left_behind.set((mb, 1));
+            drop(load("gpu test little", &gate, &addon, 0.0).unwrap());
+            assert_eq!(asked(&addon).contains(&"pause"), waits, "{mb} MB");
+        }
     }
 }

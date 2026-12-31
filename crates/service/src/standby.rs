@@ -929,6 +929,8 @@ mod pg {
             );
             std::thread::sleep(hold);
         }
+        // The next start is a healthy one, so no bad end of the card.
+        crystalline_index::onnx::leave_card();
         crate::daemon::exit_with(crate::daemon::EXIT_FENCED);
     }
 
@@ -957,6 +959,8 @@ mod pg {
         /// never writing over a row this instance has not announced.
         async fn leave(self, phase: &str, reason: &str) -> ! {
             tracing::info!("{phase}: stopping ({reason})");
+            // The start beside this may have loaded a model already.
+            crystalline_index::onnx::leave_card();
             match tokio::time::timeout(RELEASE_WAIT, self.owner.release()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {

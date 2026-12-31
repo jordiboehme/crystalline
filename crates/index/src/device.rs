@@ -146,9 +146,10 @@ impl fmt::Display for CpuReason {
             CpuReason::DeveloperMode(DeveloperModeWhy::Unknown) => {
                 f.write_str("could not read whether Windows Developer Mode is on")
             }
-            CpuReason::BadEnds => {
-                f.write_str("the GPU run ended badly twice, run crystalline gpu retry")
-            }
+            CpuReason::BadEnds => f.write_str(
+                "Crystalline ended twice while it used the graphics card, \
+                     to try again run crystalline gpu retry",
+            ),
             CpuReason::Fallback(why) => write!(f, "fallback: {why}"),
             CpuReason::NotProven(phrase) | CpuReason::Runtime(phrase) => f.write_str(phrase),
         }
@@ -898,7 +899,10 @@ mod tests {
             ),
             (
                 CpuReason::BadEnds,
-                Some("the GPU run ended badly twice, run crystalline gpu retry"),
+                Some(
+                    "Crystalline ended twice while it used the graphics card, \
+                     to try again run crystalline gpu retry",
+                ),
             ),
             (
                 CpuReason::Fallback("no usable Metal device: none found".to_string()),

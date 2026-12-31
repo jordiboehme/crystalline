@@ -60,6 +60,18 @@ static CARD_ALLOWED: AtomicBool = AtomicBool::new(false);
 /// somebody stops with Ctrl-C.
 pub fn allow_card() {
     CARD_ALLOWED.store(true, Ordering::Relaxed);
+    // A test of a real daemon has no card. This opens the note as a model on
+    // the card would. For tests only, so no document names it.
+    #[cfg(all(
+        debug_assertions,
+        feature = "local-embeddings",
+        any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
+    ))]
+    if std::env::var("CRYSTALLINE_TEST_GPU_NOTE").is_ok_and(|value| value == "1")
+        && let Ok(folder) = crystalline_core::config::state_dir()
+    {
+        gpu::CARD_GATE.hold_for_a_test(&folder);
+    }
 }
 
 /// Says that this process ends in good order, whatever is still on the card.

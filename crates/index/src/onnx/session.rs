@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use crystalline_core::config;
 use ort::device::Device;
@@ -180,6 +181,10 @@ impl AddOn for Runtime {
 
     fn adapter_use(&self) -> Result<Vec<AdapterUse>, String> {
         adapter_use()
+    }
+
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
     }
 
     fn trusts_the_pick(&self) -> bool {

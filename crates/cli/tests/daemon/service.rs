@@ -1036,6 +1036,46 @@ fn a_daemon_exits_cleanly_on_sigterm_and_sigint() {
     }
 }
 
+/// The note about a model on the graphics card is closed at the start of a
+/// stop, not at its end: Windows gives a process only a few seconds. The
+/// Windows twin is in service_windows.rs.
+#[test]
+#[ignore = "needs a build with crystalline-index/onnx-anywhere"]
+fn a_slow_stop_closes_the_note_about_the_card_at_once() {
+    let env = Env::new("gpu-note")
+        .with_var("CRYSTALLINE_TEST_GPU_NOTE", "1")
+        .with_var("CRYSTALLINE_TEST_STOP_HOLD_MS", "3000");
+    env.setup_domain("eng");
+    let mut cmd = Command::new(bin());
+    env.apply(&mut cmd);
+    let mut daemon = cmd
+        .args(["serve", "--daemon"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    env.wait_ready();
+    let note = || {
+        let path = env.info_path().with_file_name("gpu-in-use");
+        let text = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str::<Value>(text.trim()).unwrap()["open"].as_bool()
+    };
+    assert_eq!(note(), Some(true));
+    let pid = libc::pid_t::try_from(daemon.id()).unwrap();
+    // SAFETY: `kill` only sends a signal; `pid` is this test's own child, not
+    // yet waited for, so the pid cannot name another process.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    let sent = Instant::now();
+    while note() == Some(true) && sent.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(note(), Some(false), "closed while the stop still waits");
+    assert!(daemon.try_wait().unwrap().is_none());
+    assert!(daemon.wait().unwrap().success());
+    assert_eq!(note(), Some(false));
+}
+
 /// Delete `dir` while a daemon still runs in it and watches a domain in it.
 ///
 /// The daemon is meant to react to the delete: about 300 ms after the domain
