@@ -8,16 +8,17 @@
 //! runs the card is left alone until the add-on or Crystalline changes, or
 //! until a person asks for another try ([`retry`]).
 //!
-//! Only the process that uses the card writes the file: a second one would
-//! take the first one's open note for a bad end.
+//! Only the daemon uses the card, and only it writes the file: a second
+//! process would take the first one's open note for a bad end.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{delete, sync_folder, write_new};
+use super::{is_in_use, sync_folder};
 use crate::config::write_fence;
 
 /// After this many bad ends the card is not used.
@@ -32,7 +33,8 @@ const MAX_MARKER_BYTES: u64 = 4 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marker {
     /// How many runs ended while a model was on the card, since the last one
-    /// that proved the card and ended well.
+    /// that proved the card and then ended well or ran for long enough
+    /// ([`CardUse::on_healthy`]).
     pub bad_ends: u32,
     /// Whether a model is on the card now, or was when the run ended badly.
     pub open: bool,
@@ -147,6 +149,24 @@ impl CardUse {
         self.proven = true;
     }
 
+    /// Call this when a proven card has run for so long that the earlier bad
+    /// ends say nothing about it any more. It forgets them, and the note stays
+    /// open. So two power cuts months apart do not close the card. Without a
+    /// model on the card or without a proof it does nothing. After an error
+    /// the count is as it was, and the call can be made again.
+    pub fn on_healthy(&mut self) -> io::Result<()> {
+        if self.sessions == 0 || !self.proven || self.marker.bad_ends == 0 {
+            return Ok(());
+        }
+        let healthy = Marker {
+            bad_ends: 0,
+            ..self.marker.clone()
+        };
+        write_marker(&self.state_dir, &healthy)?;
+        self.marker = healthy;
+        Ok(())
+    }
+
     /// Call this after a model left the card, once for each
     /// [`CardUse::on_session_open`] that went well. The last one closes the
     /// note, and forgets the earlier bad ends when the card was proven in
@@ -168,28 +188,42 @@ impl CardUse {
     }
 }
 
-/// Writes the note so that it lasts through a crash of the system: a new file
-/// beside it, synced, takes its name. So a crash in the middle leaves the old
-/// note and never half a one, which would read as no note at all.
+/// Writes the note so that it lasts through a crash of the system: into the
+/// file itself, then synced. A new file that takes the name would not do,
+/// because Windows may write the change of a name to the disk later, and no
+/// call waits for that. The note is far smaller than a sector, and half a one
+/// would count as no note.
 fn write_marker(state_dir: &Path, marker: &Marker) -> io::Result<()> {
     let path = marker_path(state_dir);
     write_fence::check_io(write_fence::fence(), &path)?;
     crate::owner_only::ensure_private_dir(state_dir)?;
-    // One name for all, so a run that died here leaves no more than one file.
-    let staging = state_dir.join(format!(".{MARKER_FILE}.new"));
-    let written = delete(&staging)
-        .and_then(|()| write_new(&staging))
-        .and_then(|mut file| {
-            file.write_all(&serde_json::to_vec(marker)?)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&staging, &path));
-    if written.is_err() {
-        let _ = delete(&staging);
-    }
-    written?;
+    let text = serde_json::to_vec(marker)?;
+    let mut file = open_patiently(|| {
+        // Not emptied first: a full disk would then lose the old note.
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+    })?;
+    file.write_all(&text)?;
+    file.set_len(text.len() as u64)?;
+    file.sync_all()?;
+    // For the first note, whose name is new.
     sync_folder(state_dir);
     Ok(())
+}
+
+/// Opens the note, with a few more tries while something else has it: a virus
+/// scanner looks at a file for a moment after each change.
+fn open_patiently(mut open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
+    for _ in 0..5 {
+        match open() {
+            Err(err) if is_in_use(&err) => std::thread::sleep(Duration::from_millis(50)),
+            done => return done,
+        }
+    }
+    open()
 }
 
 #[cfg(test)]
@@ -313,6 +347,88 @@ mod tests {
         assert!(retry(state.path()).unwrap());
         assert_eq!(start(state.path()).1, GpuAllowed::Yes);
         assert!(!retry(state.path()).unwrap(), "nothing left to forget");
+    }
+
+    #[test]
+    fn a_card_that_runs_well_for_long_forgets_the_bad_ends_and_stays_open() {
+        let state = tempfile::tempdir().unwrap();
+        bad_end(state.path());
+        let (mut card, _) = start(state.path());
+        // Nothing to say before a model is on the card and proven.
+        card.on_healthy().unwrap();
+        assert_eq!(read_marker(state.path()), Some(marker(0, true)));
+        card.on_session_open().unwrap();
+        card.on_healthy().unwrap();
+        assert_eq!(read_marker(state.path()), Some(marker(1, true)));
+        card.on_card_proven();
+        card.on_healthy().unwrap();
+        assert_eq!(read_marker(state.path()), Some(marker(0, true)));
+        // The power goes: one bad end, not two.
+        drop(card);
+        let (_, allowed) = start(state.path());
+        assert_eq!(allowed, GpuAllowed::Yes);
+    }
+
+    #[test]
+    fn a_count_that_cannot_be_written_stays_and_is_tried_again() {
+        let state = tempfile::tempdir().unwrap();
+        bad_end(state.path());
+        let (mut card, _) = start(state.path());
+        card.on_session_open().unwrap();
+        card.on_card_proven();
+        let path = marker_path(state.path());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        card.on_healthy().unwrap_err();
+        std::fs::remove_dir(&path).unwrap();
+        card.on_healthy().unwrap();
+        assert_eq!(read_marker(state.path()), Some(marker(0, true)));
+    }
+
+    /// The change of a name is not on the disk for sure on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn the_note_is_written_into_the_same_file() {
+        use std::os::unix::fs::MetadataExt;
+        let state = tempfile::tempdir().unwrap();
+        let path = marker_path(state.path());
+        // Longer than the next one, so its end must go.
+        std::fs::write(&path, format!("{}{}", r#"{"bad_ends":0}"#, " x".repeat(90))).unwrap();
+        let before = std::fs::metadata(&path).unwrap().ino();
+        bad_end(state.path());
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), before);
+        assert_eq!(read_marker(state.path()), Some(marker(0, true)));
+    }
+
+    #[test]
+    fn a_note_that_a_scanner_has_open_is_tried_again() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("note");
+        let busy = || io::Error::from(io::ErrorKind::ResourceBusy);
+        let tries = std::cell::Cell::new(0);
+        let open = |refused: u32| {
+            tries.set(0);
+            open_patiently(|| {
+                tries.set(tries.get() + 1);
+                if tries.get() <= refused {
+                    Err(busy())
+                } else {
+                    File::create(&path)
+                }
+            })
+        };
+        open(2).unwrap();
+        assert_eq!(tries.get(), 3);
+        assert_eq!(open(100).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
+        assert_eq!(tries.get(), 6, "it gives up");
+        // Another error is no reason to wait.
+        tries.set(0);
+        open_patiently(|| {
+            tries.set(tries.get() + 1);
+            Err(io::ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]

@@ -434,17 +434,26 @@ pub fn install_from_zip_with(
     install(table, zip_bytes, state_dir, &Host::real())
 }
 
-/// Checks what can be said about a zip without unpacking its files: that it
-/// is one, holds exactly the add-on's names and is for this build. A caller
-/// that must stop something before an install asks this first.
+/// Checks a zip as an install does, and writes nothing: that it is one, holds
+/// exactly the add-on's names, is for this build, and that every file has its
+/// pinned size and content. A caller that must stop something before an
+/// install asks this first.
 pub fn check_zip(zip_bytes: &[u8]) -> Result<(), AddonError> {
-    open_zip(pinned_files(), zip_bytes).map(drop)
+    check_entries(pinned_files(), zip_bytes)
 }
 
 /// [`check_zip`] against another table.
 #[cfg(any(test, feature = "testing"))]
 pub fn check_zip_with(table: &[PinnedFile], zip_bytes: &[u8]) -> Result<(), AddonError> {
-    open_zip(table, zip_bytes).map(drop)
+    check_entries(table, zip_bytes)
+}
+
+fn check_entries(table: &[PinnedFile], zip_bytes: &[u8]) -> Result<(), AddonError> {
+    let mut zip = open_zip(table, zip_bytes)?;
+    for pinned in table {
+        read_pinned(&mut zip, pinned, |_| Ok(()))?;
+    }
+    Ok(())
 }
 
 /// No add-on zip for this build is larger: every file as it is, the largest
@@ -926,20 +935,26 @@ fn unpack(zip: &mut Zip<'_>, pinned: &PinnedFile, staging: &Path) -> Result<(), 
         source,
     };
     let mut file = write_new(&path).map_err(io_error)?;
-    let copied = read_entry(zip, pinned.name, pinned.bytes, |piece| {
-        file.write_all(piece)
-    })
-    .map_err(|err| match err {
+    read_pinned(zip, pinned, |piece| file.write_all(piece)).map_err(|err| match err {
         AddonError::Io { source, .. } => io_error(source),
         other => other,
     })?;
-    if let Some(problem) = copied.problem(pinned) {
-        return Err(AddonError::BadFile {
+    file.sync_all().map_err(io_error)
+}
+
+/// Reads one file of the table, no more than its pinned size, and checks it.
+fn read_pinned(
+    zip: &mut Zip<'_>,
+    pinned: &PinnedFile,
+    write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<(), AddonError> {
+    match read_entry(zip, pinned.name, pinned.bytes, write)?.problem(pinned) {
+        None => Ok(()),
+        Some(problem) => Err(AddonError::BadFile {
             file: pinned.name.to_string(),
             problem,
-        });
+        }),
     }
-    file.sync_all().map_err(io_error)
 }
 
 fn write_new(path: &Path) -> io::Result<File> {
