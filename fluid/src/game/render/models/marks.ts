@@ -178,6 +178,8 @@ export const MARKS = {
   snowLine: "THEY'RE HERE.",
   /** The flask's stand: the maker's name, cut into two lines at its space (0.43.0). */
   flaskMaker: "CYBERDYNE SYSTEMS",
+  /** The foam can's wordmark (0.43.0), white on the dark blue field over its stripes, drawn as `CAN_WORDMARK`. */
+  canBrand: "Barbasol",
 } as const;
 
 /**
@@ -314,31 +316,43 @@ export const HAMMER_RUNES: readonly string[] = [
 ];
 
 /**
+ * The foam can's wordmark (`MARKS.canBrand`) in heavy letters of its own: the
+ * font's thin ones do not read on a can this small.
+ */
+export const CAN_WORDMARK: readonly string[] = [
+  "####.............##......................##",
+  "##.##............##......................##",
+  "##.##.####..##.#.####..####...####..###..##",
+  "####.....##.####.##.##....##.##....##.##.##",
+  "##.##..####.##...##.##..####..###..##.##.##",
+  "##.##.##.##.##...##.##.##.##....##.##.##.##",
+  "####...####.##...####...####.####...###..##",
+];
+
+/**
  * The words of the block map screen (0.43.0, `screens/defrag.ts`), drawn as
- * plain text on a grid of 40 columns by 16 rows. They are neutral words of
- * the station's own, each exactly as long as the word that may take its
- * place, so a swap here moves nothing on the screen. `corner` is the last
- * line's right end, 16 letters wide: it stays empty until its word is
- * approved.
+ * plain text on a grid of 40 columns by 16 rows: the program's own words,
+ * three of them (`elapsed`, `read`, `write`) shortened to fit. `corner` is
+ * the last line's right end, 16 letters wide.
  */
 export const BLOCK_MAP_WORDS = {
-  menu: "Disk Map",
-  help: "Running",
-  status: "Report",
-  legend: "Blocks",
-  cluster: "Section",
-  elapsed: "Runtime:",
-  task: "Sorting all files",
-  used: "Full",
-  unused: "Vacant",
-  read: "Load",
-  write: "Store",
-  bad: "Off",
-  unmovable: "Stays put",
-  drive: "Volume A",
-  reading: "Loading...",
-  writing: "Storing...",
-  corner: "",
+  menu: "Optimize",
+  help: "F1=Help",
+  status: "Status",
+  legend: "Legend",
+  cluster: "Cluster",
+  elapsed: "Elapsed:",
+  task: "Full Optimization",
+  used: "Used",
+  unused: "Unused",
+  read: "Read",
+  write: "Write",
+  bad: "Bad",
+  unmovable: "Unmovable",
+  drive: "Drive C:",
+  reading: "Reading...",
+  writing: "Writing...",
+  corner: "Microsoft Defrag",
 } as const;
 
 /** The block map's letters, each alone in its block: being read, being written, bad, unmovable. */

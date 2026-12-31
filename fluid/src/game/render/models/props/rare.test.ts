@@ -248,19 +248,28 @@ describe("the rare props' models", () => {
           ).toBe(false);
   });
 
-  it("gives the monitor one green lamp, five controls and no badge", () => {
-    // Mutation caught: the lamp unlit, or a maker's name on a case that has
-    // none yet.
+  it("gives the monitor one green lamp, five controls and the badge at its lower left", () => {
+    // Mutation caught: the lamp unlit, the badge left out, run into the
+    // controls or over the opening's edge, or the signature drawn with it.
     const { beside } = monitorParts();
     const lamps = beside.filter((p) => p.flag === FLAG.signal);
     expect(lamps).toHaveLength(1);
     const [r, g] = lamps[0]?.tint ?? [1, 0];
     expect(g).toBeGreaterThan(r * 2);
+    const controls = beside.filter(
+      (p) => p.tint?.join() === CONTROL_GREY.join(),
+    );
+    expect(controls).toHaveLength(5);
+    const name = beside.filter((p) => p.tint?.join() === BADGE_PALE.join());
+    expect(name).toHaveLength(pixelRuns(textRows(MARKS.towerBadge)).length);
+    const ink = name.flatMap(local);
+    expect(span(ink, 0).lo).toBeGreaterThan(DEFRAG_PANE.a0 - 0.03);
+    expect(span(ink, 0).hi).toBeLessThan(
+      span(controls.flatMap(local), 0).lo - 0.005,
+    );
+    expect(span(ink, 2).hi).toBeLessThan(DEFRAG_PANE.h0 - 0.02);
     expect(
-      beside.filter((p) => p.tint?.join() === CONTROL_GREY.join()),
-    ).toHaveLength(5);
-    expect(
-      beside.filter((p) => p.tint?.join() === BADGE_PALE.join()),
+      beside.filter((p) => p.tint?.join() === SIGNATURE_INK.join()),
     ).toHaveLength(0);
   });
 });

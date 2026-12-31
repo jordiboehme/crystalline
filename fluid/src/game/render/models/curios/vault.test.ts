@@ -28,8 +28,8 @@ import {
 import { REST_POSE, swungPoint } from "../../parts";
 import { surfaces } from "../common";
 import { buildCurio } from ".";
-import { textRows, WIDE_M, WIDE_N } from "../heroes/pixels";
-import { MARKS } from "../marks";
+import { pixelRuns, textRows, WIDE_M, WIDE_N } from "../heroes/pixels";
+import { CAN_WORDMARK, MARKS } from "../marks";
 import { GLASS_EDGE } from "./finds";
 import { CAN, canPoses, canShell, FLASK, makerLines } from "./vault";
 
@@ -306,7 +306,7 @@ describe("the foam can", () => {
     }
   });
 
-  it("keeps the wordmark's field on the front plain dark blue", () => {
+  it("keeps the wordmark's field on the front free of stripes and flag", () => {
     // Mutation caught: a stripe or the red flag run into the field.
     const front = bandsOf(closed).filter((p) =>
       [14, 15, 0, 1].includes(sideOf(p)),
@@ -362,13 +362,50 @@ describe("the foam can", () => {
     }
   });
 
-  it("leaves the can room for the wordmark in the budget", () => {
-    // Mutation caught: faces nobody can see built again. The word takes
-    // 112 of the 1500 triangles a curio may have in capitals, and 72 in
-    // mixed case.
+  it("draws every letter of the wordmark, a dark column between each two", () => {
+    // Mutation caught: a letter lost or two run together.
+    const lit = [...(CAN_WORDMARK[0] ?? "")]
+      .map((_, col) => (CAN_WORDMARK.some((r) => r[col] === "#") ? "#" : " "))
+      .join("");
+    expect(lit.split(" ")).toHaveLength(MARKS.canBrand.length);
+    expect(new Set(CAN_WORDMARK.map((r) => r.length)).size).toBe(1);
+  });
+
+  it("sets the wordmark across the front, inside its field, shut and open", () => {
+    // Mutation caught: a letter's part left out, the word off the middle of the front, run
+    // into the flag or the stripes, sunk into the can or left behind by the
+    // rising one.
+    for (const [parts, lift] of [
+      [closed, 0],
+      [open, 0.07],
+    ] as const) {
+      const ink = inked(parts, CAN.letters, "panel");
+      // Every lit pixel of the picture is there once, 1.48 by 3.6 mm each.
+      const area = ink.reduce((sum, p) => {
+        const wide = Math.hypot(
+          ...([0, 1] as const).map((n) => span([p], n)[1] - span([p], n)[0]),
+        );
+        return sum + wide * (span([p], 2)[1] - span([p], 2)[0]);
+      }, 0);
+      const lit = pixelRuns(CAN_WORDMARK).reduce((n, r) => n + r.len, 0);
+      expect(area / (lit * 0.00148 * 0.0036)).toBeCloseTo(1, 6);
+      const [a0, a1] = span(ink, 0);
+      expect(a0 + a1).toBeCloseTo(0, 2);
+      expect(a1 - a0).toBeGreaterThan(0.05);
+      expect(span(ink, 1)[0]).toBeGreaterThan(0.012);
+      const [h0, h1] = span(ink, 2);
+      expect(h0).toBeGreaterThan(CAN.field[0] + lift + 0.003);
+      expect(h1).toBeLessThan(CAN.field[1] + lift - 0.003);
+      for (const [a, d] of ink.flatMap(local))
+        expect(Math.hypot(a, d)).toBeGreaterThan(0.0325);
+    }
+  });
+
+  it("stays in the budget", () => {
+    // Mutation caught: faces nobody can see built again.
     for (const parts of [closed, open]) {
       const n = parts.reduce((sum, p) => sum + p.points.length / 3, 0);
-      expect(n).toBeLessThan(1500 - 130);
+      expect(n).toBeLessThan(1500);
     }
   });
 

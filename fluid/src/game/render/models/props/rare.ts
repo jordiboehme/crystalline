@@ -45,7 +45,7 @@
  *   to the floor. The lights and the digits
  *   are steady `s.signal` lights; the bank is `steady`. Variant 1 stands
  *   a small white table beside it with a tube monitor in the tower's own
- *   plastic (`tubeMonitor`), whose glass shows the block map
+ *   plastic and with its badge (`tubeMonitor`), whose glass shows the block map
  *   (`DEFRAG_PANE`, `screens/defrag.ts`).
  *
  * Every string, and every picture that is a logo or a badge, comes from
@@ -762,6 +762,29 @@ const BADGE = { a0: -0.096, a1: 0.016, h0: 0.462, h1: 0.487 } as const;
 const BADGE_PX = 0.0025;
 const SIGNATURE_PX = 0.0028;
 
+/** The maker's name in pale letters round `a` and `h`, on a plate whose front is at `face`. */
+function badgeName(
+  k: Kit,
+  s: Surfaces,
+  a: number,
+  h: number,
+  face: number,
+): void {
+  const name = textRows(MARKS.towerBadge);
+  const wide = (name[0]?.length ?? 0) * BADGE_PX;
+  const pale = s.tinted(BADGE_PALE);
+  pixelBoxes(
+    k,
+    name,
+    a - wide / 2,
+    h + (name.length * BADGE_PX) / 2,
+    BADGE_PX,
+    face,
+    face + MARK_PROUD,
+    (ch) => (ch === "#" ? pale : null),
+  );
+}
+
 /** A box on the facade over `a0..a1` by `h0..h1`, from inside it to `PROUD` past its front there. */
 function onFacade(
   k: Kit,
@@ -872,8 +895,8 @@ function sideTable({ k, s }: Parameters<PropRecipe>[0]): void {
 /**
  * The monitor: a deep front frame with cut edges and a sloped, round-cornered
  * opening, the tube's dark face in it, a narrower housing behind with vents in
- * its top, a round neck on a flat foot, and five controls and a green lamp
- * under the screen, the lower left corner left bare.
+ * its top, a round neck on a flat foot, five controls and a green lamp under
+ * the screen, and the tower's blue badge at the lower left.
  */
 function tubeMonitor({ k, kitAt, s }: Parameters<PropRecipe>[0]): void {
   const white = s.tinted(TOWER_WHITE);
@@ -1052,6 +1075,22 @@ function tubeMonitor({ k, kitAt, s }: Parameters<PropRecipe>[0]): void {
     row + 0.004,
     s.signal(POWER_GREEN),
   );
+  // The badge, as wide as the tower's, its left end under the opening's.
+  const [b0, wide, tall] = [
+    a - 0.156,
+    BADGE.a1 - BADGE.a0,
+    BADGE.h1 - BADGE.h0,
+  ];
+  k.box(
+    b0,
+    b0 + wide,
+    front - 0.01,
+    front + PROUD,
+    row - tall / 2,
+    row + tall / 2,
+    s.tinted(BADGE_BLUE),
+  );
+  badgeName(k, s, b0 + wide / 2, row, front + PROUD);
 }
 
 /**
@@ -1212,19 +1251,7 @@ function towerCase(
   // The badge on the door, the name on it, and the signature at the door's top.
   const B = BADGE;
   const plate = onFacade(k, B.a0, B.a1, B.h0, B.h1, s.tinted(BADGE_BLUE));
-  const name = textRows(MARKS.towerBadge);
-  const nw = (name[0]?.length ?? 0) * BADGE_PX;
-  const pale = s.tinted(BADGE_PALE);
-  pixelBoxes(
-    k,
-    name,
-    (B.a0 + B.a1) / 2 - nw / 2,
-    (B.h0 + B.h1) / 2 + (name.length * BADGE_PX) / 2,
-    BADGE_PX,
-    plate,
-    plate + MARK_PROUD,
-    (ch) => (ch === "#" ? pale : null),
-  );
+  badgeName(k, s, (B.a0 + B.a1) / 2, (B.h0 + B.h1) / 2, plate);
   const ink = s.tinted(SIGNATURE_INK);
   const top = 0.592;
   const sf = facadeOver(top - SIGNATURE.length * SIGNATURE_PX, top);
