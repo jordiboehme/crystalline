@@ -1274,11 +1274,12 @@ async fn a_restart_after_the_flow_landed_reports_it_instead_of_starting_over() {
     );
     // Spare codes, because the loop below may ask for one: a restart that
     // arrives before the outcome has landed is the ordinary abandon-and-start
-    // case, and the double must have a code left to answer it with.
-    for n in 2..=6 {
+    // case, and the double must have a code left to answer it with. One for
+    // every turn `wait_until` takes.
+    for n in 2..=201 {
         auth.queue_start(Ok(crystalline_remote::DeviceFlowStart {
             device_code: format!("devcode-{n}"),
-            user_code: format!("WXYZ-000{n}"),
+            user_code: format!("WXYZ-{n:04}"),
             verification_url: "https://github.com/login/device".to_string(),
             interval_secs: 0,
             expires_in_secs: 900,
@@ -1292,8 +1293,12 @@ async fn a_restart_after_the_flow_landed_reports_it_instead_of_starting_over() {
     // read that would confirm it also DRAINS it - so the restart call is the
     // observation. Asking again is safe and is what keeps this deterministic
     // under load: a restart that lands first abandons the flow and starts a
-    // fresh one, which is released here and asked about on the next turn.
+    // fresh one, which is released here and asked about on the next turn. The
+    // pause gives the flow time to land, a little more on every turn.
+    let pause = std::cell::Cell::new(5);
     let landed = wait_until(|| async {
+        tokio::time::sleep(std::time::Duration::from_millis(pause.get())).await;
+        pause.set((pause.get() * 2).min(200));
         let snap = eng.start_device_connect(None, true).await.unwrap();
         if snap["github"]["connected"] == json!(true) {
             return Some(snap);

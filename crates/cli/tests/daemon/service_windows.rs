@@ -888,3 +888,223 @@ fn gpu_install_replaces_the_daemon_under_a_connected_session() {
     drop(bridge);
     shutdown_daemon(&env);
 }
+
+/// A program started the way Task Scheduler starts the daemon: in a new
+/// console window of its own, whose three standard streams are that console's
+/// and nothing this test hands over. `Command` cannot do that, because it
+/// always names the streams of the child.
+struct OwnConsole {
+    process: windows_sys::Win32::Foundation::HANDLE,
+    pid: u32,
+}
+
+impl OwnConsole {
+    /// Start `cmd`: its program, its arguments (none may need quoting) and
+    /// its environment over this process's own.
+    fn start(cmd: &Command) -> OwnConsole {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION,
+            STARTUPINFOW,
+        };
+        // Names compare without case on Windows, and the block is sorted.
+        let mut vars = std::collections::BTreeMap::new();
+        for (name, value) in std::env::vars_os() {
+            vars.insert(name.to_string_lossy().to_uppercase(), (name, value));
+        }
+        for (name, value) in cmd.get_envs() {
+            let key = name.to_string_lossy().to_uppercase();
+            match value {
+                Some(value) => vars.insert(key, (name.to_owned(), value.to_owned())),
+                None => vars.remove(&key),
+            };
+        }
+        let mut block: Vec<u16> = Vec::new();
+        for (name, value) in vars.values() {
+            block.extend(name.encode_wide());
+            block.push(u16::from(b'='));
+            block.extend(value.encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+        let mut line = format!("\"{}\"", cmd.get_program().to_string_lossy());
+        for arg in cmd.get_args() {
+            line.push(' ');
+            line.push_str(&arg.to_string_lossy());
+        }
+        let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
+        // SAFETY: both are plain C structs for which all zeros is a valid
+        // value; `cb` is set right below.
+        let (mut startup, mut started): (STARTUPINFOW, PROCESS_INFORMATION) =
+            unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        // SAFETY: the command line is writable and NUL-terminated, the
+        // environment block ends with two NULs, and all of them live for the
+        // call. No handle is inherited.
+        let ok = unsafe {
+            CreateProcessW(
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
+                block.as_ptr().cast(),
+                std::ptr::null(),
+                &startup,
+                &mut started,
+            )
+        };
+        assert!(ok != 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: the thread handle CreateProcessW just gave out.
+        unsafe { CloseHandle(started.hThread) };
+        OwnConsole {
+            process: started.hProcess,
+            pid: started.dwProcessId,
+        }
+    }
+
+    fn running(&self) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: a process handle this value owns.
+        unsafe { WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT }
+    }
+
+    /// Whether the process has a console: only then can another one attach
+    /// to it. This process gives up its own console for the question.
+    fn has_console(&self) -> bool {
+        use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole};
+        // SAFETY: neither call takes a pointer. nextest hands this process
+        // pipes, which are not the console's.
+        unsafe {
+            FreeConsole();
+            let attached = AttachConsole(self.pid) != 0;
+            FreeConsole();
+            attached
+        }
+    }
+
+    /// The console hosts this process started.
+    fn console_hosts(&self) -> Vec<u32> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        let mut found = Vec::new();
+        // SAFETY: the snapshot handle is checked and closed, and the entry
+        // is a plain C struct whose size is set before the first call.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            assert!(snapshot != INVALID_HANDLE_VALUE);
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snapshot, &mut entry);
+            while more != 0 {
+                let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase();
+                if entry.th32ParentProcessID == self.pid
+                    && (name == "conhost.exe" || name == "openconsole.exe")
+                {
+                    found.push(entry.th32ProcessID);
+                }
+                more = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+        }
+        found
+    }
+}
+
+impl Drop for OwnConsole {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+        // SAFETY: a process handle this value owns, used here for the last
+        // time.
+        unsafe {
+            TerminateProcess(self.process, 1);
+            WaitForSingleObject(self.process, 5000);
+            CloseHandle(self.process);
+        }
+    }
+}
+
+/// Poll `ready` for up to `secs` seconds.
+fn within(secs: u64, mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if ready() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The first start by the sign-in task on a machine without the model (issue
+/// #268): the daemon leaves the console it was given and then has a download
+/// to tell about. Before the fix that print went to a stream that was gone and
+/// the panic took the download with it. The model hub is an address that
+/// refuses, so nothing is downloaded here.
+#[test]
+fn a_task_started_daemon_with_a_console_of_its_own_survives_the_first_download() {
+    // The two questions about the console see one that is there.
+    let mut ping = Command::new("ping.exe");
+    ping.args(["-n", "60", "127.0.0.1"]);
+    let shown = OwnConsole::start(&ping);
+    assert!(
+        within(20, || shown.has_console()
+            && !shown.console_hosts().is_empty()),
+        "a program with a console: attach {}, hosts {:?}",
+        shown.has_console(),
+        shown.console_hosts()
+    );
+    drop(shown);
+
+    let env = Env::new("win-own-console");
+    let config = env.state_dir().join("config.yaml");
+    // The default configuration, whose local model is not in the cache.
+    std::fs::remove_file(&config).unwrap();
+    let mut serve = Command::new(bin());
+    env.apply(&mut serve);
+    serve
+        .env_remove("RUST_LOG")
+        .env_remove("CRYSTALLINE_LOG_FORMAT")
+        .env("CRYSTALLINE_TEST_NO_KEYCHAIN", "1")
+        .args(["serve", "--daemon", "--from-task"]);
+    let daemon = OwnConsole::start(&serve);
+    let log = || std::fs::read_to_string(env.state_dir().join("daemon.log")).unwrap_or_default();
+
+    let ended = within(60, || {
+        let log = log();
+        log.contains("continuing text-only") || log.contains("panicked")
+    });
+    let seen = log();
+    assert!(!seen.contains("panicked"), "no task panicked: {seen}");
+    assert!(ended, "the refused download came to its end: {seen}");
+    assert_eq!(
+        seen.matches("crystalline: downloading ").count(),
+        1,
+        "the log names the download: {seen}"
+    );
+
+    let mut ctl = Command::new(bin());
+    env.apply(&mut ctl);
+    let status = ctl.args(["ctl", "status", "--json"]).output().unwrap();
+    assert!(status.status.success(), "the daemon answers: {status:?}");
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["pid"], json!(daemon.pid), "{status}");
+
+    assert!(
+        within(10, || daemon.console_hosts().is_empty()),
+        "its console host is gone: {:?}",
+        daemon.console_hosts()
+    );
+    assert!(!daemon.has_console(), "it has no console any more");
+    assert!(daemon.running(), "and it still runs: {}", log());
+}

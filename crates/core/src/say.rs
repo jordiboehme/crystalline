@@ -11,6 +11,21 @@
 
 use std::fmt::Arguments;
 use std::io::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static STDERR_UNREAD: AtomicBool = AtomicBool::new(false);
+
+/// Note that this process logs to a file of its own and nobody reads its
+/// stderr: a daemon the sign-in task started.
+pub fn set_stderr_unread() {
+    STDERR_UNREAD.store(true, Ordering::Relaxed);
+}
+
+/// Whether nobody reads stderr ([`set_stderr_unread`]), so a line for a
+/// person belongs in the log. For any other daemon stderr is the log.
+pub fn stderr_unread() -> bool {
+    STDERR_UNREAD.load(Ordering::Relaxed)
+}
 
 /// Write `text` to stderr as it is. A failed write is ignored.
 pub fn err(text: Arguments<'_>) {
@@ -19,9 +34,15 @@ pub fn err(text: Arguments<'_>) {
 
 /// Write `text` to stdout as it is and flush it. A failure is ignored.
 pub fn out(text: Arguments<'_>) {
+    let _ = data(text);
+}
+
+/// Write `text` to stdout as it is and flush it, for an answer that a script
+/// reads: the caller must report the failure.
+pub fn data(text: Arguments<'_>) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
-    let _ = out.write_fmt(text);
-    let _ = out.flush();
+    out.write_fmt(text)?;
+    out.flush()
 }
 
 /// `eprintln!` that ignores a failed write. See [`crate::say`].
