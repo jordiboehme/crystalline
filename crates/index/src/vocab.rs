@@ -17,6 +17,8 @@
 //! Pure Rust with no store dependency: it works off the [`TagCount`] list the
 //! vocabulary already computes.
 
+use std::collections::HashMap;
+
 use crate::store::{TagAlias, TagCount};
 
 /// A group of tags that look like variants of one another, with a short reason.
@@ -66,11 +68,23 @@ pub fn tag_clusters(tags: &[TagCount]) -> Vec<TagCluster> {
     // representative at merge time and reconciled after all unions.
     let mut edges: Vec<(usize, usize, Reason)> = Vec::new();
 
-    for i in 0..n {
-        for j in (i + 1)..n {
-            if let Some(reason) = relation(names[i], names[j]) {
+    // Both relations are looked up rather than searched for, so the work grows
+    // with the number of names and not with its square. A title collision check
+    // hands this every distinct title in a domain.
+    let index: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let mut folds: HashMap<String, usize> = HashMap::new();
+    for (i, name) in names.iter().enumerate() {
+        // Joining every name to the first one with its fold joins them all.
+        let first = *folds.entry(separator_fold(name)).or_insert(i);
+        if first != i {
+            uf.union(first, i);
+            edges.push((first, i, Reason::Separator));
+        }
+        // A plural is one byte or two longer, so it never shares the fold.
+        for suffix in ["s", "es"] {
+            if let Some(&j) = index.get(format!("{name}{suffix}").as_str()) {
                 uf.union(i, j);
-                edges.push((i, j, reason));
+                edges.push((i, j, Reason::Plural));
             }
         }
     }
@@ -169,17 +183,6 @@ pub fn tag_clusters_with_aliases(tags: &[TagCount], aliases: &[TagAlias]) -> Vec
     tag_clusters(&canonicalized)
 }
 
-/// The strongest relation joining two distinct tag names, or `None`.
-fn relation(a: &str, b: &str) -> Option<Reason> {
-    if separator_fold(a) == separator_fold(b) {
-        return Some(Reason::Separator);
-    }
-    if is_plural_pair(a, b) {
-        return Some(Reason::Plural);
-    }
-    None
-}
-
 /// Fold the separator class: `-`, `_` and spaces are dropped, so every way of
 /// separating one name's words compares equal, including writing it with no
 /// separator at all - `multi-word`, `multi_word`, `multi word` and `multiword`
@@ -188,15 +191,6 @@ fn separator_fold(s: &str) -> String {
     s.chars()
         .filter(|c| !matches!(c, '-' | '_' | ' '))
         .collect()
-}
-
-/// Whether one name is the other plus a trailing `s` or `es`.
-fn is_plural_pair(a: &str, b: &str) -> bool {
-    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    if short == long {
-        return false;
-    }
-    long == format!("{short}s") || long == format!("{short}es")
 }
 
 /// A minimal union-find over tag indices.
@@ -252,6 +246,43 @@ mod tests {
             alias: alias.to_string(),
             canonical: canonical.to_string(),
         }
+    }
+
+    /// The relation as a test over one pair of names, the definition the
+    /// lookups in [`tag_clusters`] have to agree with.
+    fn related(a: &str, b: &str) -> bool {
+        separator_fold(a) == separator_fold(b) || b == format!("{a}s") || b == format!("{a}es")
+    }
+
+    #[test]
+    fn lookups_join_exactly_what_comparing_every_pair_joins() {
+        let stems = [
+            "box", "boxe", "bo x", "b-ox", "deploy", "de_ploy", "s", "es", "", "-",
+        ];
+        let names: Vec<String> = stems
+            .iter()
+            .flat_map(|stem| ["", "s", "es", "-s", "ss"].map(|end| format!("{stem}{end}")))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut uf = UnionFind::new(names.len());
+        for i in 0..names.len() {
+            for j in 0..names.len() {
+                if i != j && related(names[i], names[j]) {
+                    uf.union(i, j);
+                }
+            }
+        }
+        let mut groups: HashMap<usize, Vec<String>> = HashMap::new();
+        for (i, name) in names.iter().enumerate() {
+            groups.entry(uf.find(i)).or_default().push(name.to_string());
+        }
+        let mut want: Vec<Vec<String>> = groups.into_values().filter(|g| g.len() > 1).collect();
+        for group in &mut want {
+            group.sort();
+        }
+        want.sort();
+        let got: Vec<Vec<String>> = clusters(&names).into_iter().map(|c| c.tags).collect();
+        assert_eq!(got, want);
     }
 
     #[test]
