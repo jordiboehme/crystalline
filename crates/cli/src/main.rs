@@ -3100,7 +3100,12 @@ fn run() -> anyhow::Result<()> {
             // other's startup sweep. A failure is not fatal: the daemon then
             // spills to the system temp directory exactly as it did before.
             if let Err(e) = crystalline_service::temp_store::point_at_state_dir() {
-                eprintln!("crystalline: could not claim a scratch directory: {e}");
+                let line = format!("crystalline: could not claim a scratch directory: {e}");
+                if from_task {
+                    tracing::warn!("{line}");
+                } else {
+                    eprintln!("{line}");
+                }
             }
             match on_runtime(move || {
                 crystalline_service::run_serve(
@@ -3120,7 +3125,10 @@ fn run() -> anyhow::Result<()> {
                 Ok(()) => Ok(()),
                 Err(err) => {
                     // The sign-in task has no reader for the line on stderr.
-                    if from_task {
+                    // A daemon that already runs is normal for it.
+                    if from_task && err.is::<crystalline_service::LockHeld>() {
+                        tracing::info!("this daemon is not needed: {err:#}");
+                    } else if from_task {
                         tracing::error!("the daemon ended with an error: {err:#}");
                     }
                     // A lost index lock gets its own exit code so a unit file

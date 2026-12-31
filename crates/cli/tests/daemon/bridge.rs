@@ -443,7 +443,8 @@ fn a_task_start_that_fails_before_the_daemon_runs_is_in_the_log() {
     assert!(log.contains("TOKIO_WORKER_THREADS"), "{log}");
 }
 
-/// The same for a second daemon that finds the index in use.
+/// A second daemon that finds the index in use says so in the log too. That
+/// is a normal end for a task start, so it is no error there.
 #[test]
 fn a_task_start_that_finds_the_lock_held_says_so_in_the_log() {
     let home = short_home();
@@ -453,15 +454,42 @@ fn a_task_start_that_finds_the_lock_held_says_so_in_the_log() {
     while !state.join("service.json").is_file() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
-    let second = task_start(home.path()).status().unwrap();
+    // Without a first daemon the second one would serve and never end.
+    let running = state.join("service.json").is_file();
+    let second = running.then(|| task_start(home.path()).status().unwrap());
     let _ = first.kill();
     let _ = first.wait();
+    let second = second.expect("the first daemon wrote its record");
     assert_eq!(second.code(), Some(crystalline_service::EXIT_LOCK_HELD));
     let log = std::fs::read_to_string(state.join("daemon.log")).unwrap_or_default();
     assert!(
         log.lines()
-            .any(|l| l.contains("ERROR") && l.contains(&first.id().to_string())),
+            .any(|l| l.contains(" INFO ") && l.contains(&format!("pid {}", first.id()))),
         "the refusal names the daemon that holds the index: {log}"
+    );
+    assert!(!log.contains("ERROR"), "{log}");
+}
+
+/// A scratch folder that cannot be claimed is a warning in the log: here a
+/// file has its place. The daemon runs on without it.
+#[test]
+fn a_task_start_without_a_scratch_folder_warns_in_the_log() {
+    let home = short_home();
+    let state = crate::common::isolated_state_dir(home.path());
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("tmp"), "not a folder").unwrap();
+    let mut daemon = task_start(home.path()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !state.join("service.json").is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let log = std::fs::read_to_string(state.join("daemon.log")).unwrap_or_default();
+    assert!(
+        log.lines()
+            .any(|l| l.contains(" WARN ") && l.contains("could not claim a scratch directory")),
+        "{log}"
     );
 }
 

@@ -2984,9 +2984,10 @@ async fn refuse_or_wait_for_database(cfg: &config::GlobalConfig) -> anyhow::Resu
 
 /// The daemon log, opened for appending, and started over once it outgrows
 /// 1 MiB. The cap is checked when the file is opened (at spawn time, or when
-/// a task-started daemon starts) and the reset is best-effort (a live holder
-/// can defeat the removal on Windows), so it bounds growth across starts,
-/// not within one daemon's lifetime. `None` when the state dir or the file
+/// a task-started daemon starts), and only while nobody holds the service
+/// lock: a start that finds a running daemon must not remove the file that
+/// daemon writes to. The reset is best-effort, so it bounds growth across
+/// starts, not within one daemon's lifetime. `None` when the state dir or the file
 /// cannot be prepared: logging must never be the reason a daemon fails to
 /// start.
 ///
@@ -3001,6 +3002,7 @@ pub(crate) fn daemon_log_file() -> Option<File> {
     if std::fs::metadata(&path)
         .map(|m| m.len() > 1024 * 1024)
         .unwrap_or(false)
+        && service_lock_is_free()
     {
         let _ = std::fs::remove_file(&path);
     }
@@ -6491,6 +6493,14 @@ mod tests {
         let path = config::daemon_log_path().unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        // While a daemon runs, the log is the file it writes to.
+        let running = acquire_ownership().unwrap();
+        drop(daemon_log_sink().expect("the sink opens"));
+        assert!(
+            std::fs::metadata(&path).unwrap().len() > 1024 * 1024,
+            "the log of a running daemon stays"
+        );
+        drop(running);
         let sink = daemon_log_sink().expect("the sink opens");
         drop(sink);
         assert!(
