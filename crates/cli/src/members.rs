@@ -203,9 +203,9 @@ pub async fn check_private_owner(owner: &str, config: Option<&Path>) -> Result<S
 /// started.
 ///
 /// Under `--json` the confirmation goes to STDERR, the convention
-/// `crate::users`' token printing already follows: the registration itself
-/// already wrote one JSON document to stdout, and a second one after it would
-/// leave a piped stdout holding two, which is not a JSON document at all.
+/// `crate::users`' token printing already follows: the registration's report
+/// is the one JSON document on stdout, and a second one beside it would leave
+/// a piped stdout holding two, which is not a JSON document at all.
 pub async fn close_new_domain(
     domain: &str,
     owner: &str,

@@ -316,6 +316,39 @@ fn a_domain_can_be_registered_private() {
     );
 }
 
+/// A new domain is private before its content is indexed: an index that
+/// fails ends the command with an error and leaves the domain closed, a file
+/// domain and a virtual one alike.
+#[test]
+fn a_new_private_domain_is_closed_before_it_is_indexed() {
+    let fx = Fixture::new();
+    // A folder is no database, so nothing can be indexed into it.
+    let wall = fx.home.path().join("not-a-database");
+    std::fs::create_dir_all(&wall).unwrap();
+    let folder = fx.home.path().join("vault");
+    fx.run(
+        &["domain", "init"],
+        &[folder.to_str().unwrap(), "--name", "vault"],
+    );
+    for (name, place) in [("vault", folder.to_str().unwrap()), ("attic", "--virtual")] {
+        fx.domain_err(&[
+            "add",
+            name,
+            place,
+            "--private",
+            "--owner",
+            "ada",
+            "--db",
+            wall.to_str().unwrap(),
+        ]);
+        let listed = fx.domain(&["members", name, "list"]);
+        assert!(
+            listed.contains("private, owned by 'ada'"),
+            "{name}: {listed}"
+        );
+    }
+}
+
 /// `--private` on a domain that was already registered is refused before
 /// anything is printed: plain, today's message on stderr and nothing on
 /// stdout; with `--json`, one error object on stdout. Non-zero either way,

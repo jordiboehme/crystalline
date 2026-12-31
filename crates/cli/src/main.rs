@@ -5789,6 +5789,7 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
                 }
                 _ => None,
             };
+            let team = origin.is_some();
             // The chosen name comes back from the dispatch rather than the
             // caller's own `name`, which may be absent: a nameless add lands
             // on a name worked out from the folder, and that is the name
@@ -5829,7 +5830,9 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
                 } else {
                     println!("{line}");
                 }
-            } else if let Some(owner) = closing {
+            } else if let Some(owner) = closing
+                && team
+            {
                 // The dispatch refused `--private` on an adopted registration
                 // before it printed anything; a domain that reaches this
                 // point is new.
@@ -6296,7 +6299,8 @@ async fn mcp_dispatch(
 /// derive one from.
 ///
 /// `private_owner` is `--private`'s owner: an adopted registration is refused
-/// with it before anything is printed.
+/// with it before anything is printed, and a new file or virtual domain is
+/// closed here, before it is indexed. A team domain is closed by the caller.
 ///
 /// Answers the name registered, whether it was adopted, and whether the
 /// connect recorded who may read it (a team domain on an instance with a
@@ -6386,6 +6390,9 @@ async fn domain_add_dispatch(
         {
             return Err(refuse_private_on_adopted(&name, owner, json));
         }
+        if let Some(owner) = private_owner {
+            members::close_new_domain(&name, owner, config.as_deref(), json).await?;
+        }
         let scaffold = crystalline_service::scaffold_virtual_manifest(
             &name,
             &markdown,
@@ -6433,6 +6440,11 @@ async fn domain_add_dispatch(
         && adopted
     {
         return Err(refuse_private_on_adopted(&chosen_name, owner, json));
+    }
+    // Closed before it is indexed, so nobody else reads it meanwhile and an
+    // index that fails leaves it private.
+    if let Some(owner) = private_owner {
+        members::close_new_domain(&chosen_name, owner, config.as_deref(), json).await?;
     }
     if no_sync {
         cmd::print_domain_add_no_sync(&chosen_name, &abs, adopted, shadowed.as_deref(), json);

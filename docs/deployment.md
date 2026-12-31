@@ -1521,9 +1521,9 @@ Manage membership from Fluid's Members card on the domain, or from the CLI:
 - **`crystalline domain visibility <domain> private --owner <account>`** - close a shared domain, naming who owns it from here.
 - **`crystalline domain visibility <domain> default`** - share it with every account again; this forgets who was invited.
 - **`crystalline domain transfer <domain> <new-owner>`** - hand a private domain to a different account. The old owner keeps nothing; invite them back if they should stay.
-- **`crystalline domain add <name> <path> --private --owner <account>`** - register a domain already private, owned by the account named, in one step.
+- **`crystalline domain add <name> <path> --private --owner <account>`** - register a domain already private, owned by the account named, in one step. With `--origin` on an instance without a GitHub App the domain becomes private after its first load, so until then every account can read it.
 
-Every one of these writes the accounts database directly from the host, the same way `crystalline users` does, so each works whether or not a daemon is running.
+Every one of these writes the accounts database directly from the host, the same way `crystalline users` does, so each works whether or not a daemon is running. With the settings in a Postgres database, run them with the same `CRYSTALLINE_DATABASE_*` variables as the service, otherwise they look in the local file and the local accounts.
 
 ### Invite links
 
