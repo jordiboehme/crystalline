@@ -25,9 +25,10 @@ const CONTRADICTION_MODEL_MEMORY_MB: u64 = 4096;
 /// The video memory a card must have for the contradiction model, in
 /// megabytes: its own and that of the embedding model beside it. Every search
 /// needs the embedding model, so its part stays free whichever model loads
-/// first. A card of 4 or 6 GB runs the embedding model alone.
+/// first. A card of 4 or 6 GB runs the embedding model alone, also one that
+/// reports its full 6144 MB, so it must be 1 MB more.
 pub const CONTRADICTION_CARD_MEMORY_MB: u64 =
-    EMBEDDING_CARD_MEMORY_MB + CONTRADICTION_MODEL_MEMORY_MB;
+    EMBEDDING_CARD_MEMORY_MB + CONTRADICTION_MODEL_MEMORY_MB + 1;
 
 /// One device of the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

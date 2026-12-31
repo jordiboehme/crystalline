@@ -1206,6 +1206,7 @@ pub(crate) mod tests {
             (1_990, false, false),
             (3_980, true, false),
             (5_955, true, false),
+            (6_144, true, false),
             (7_956, true, true),
         ] {
             let gate = Gate::new();

@@ -512,7 +512,7 @@ flowchart LR
 | | Embedding model | Contradiction model |
 |---|---|---|
 | Used for | The search vectors | The contradiction check, only with `evolve.contradictions: full` |
-| Video memory that Windows reports | 2048 MB or more | 6144 MB or more, because both models can be on the card at the same time |
+| Video memory that Windows reports | 2048 MB or more | More than 6144 MB, because both models can be on the card at the same time |
 | A card with 4 or 6 GB | runs on the card | runs on the CPU with ONNX Runtime |
 | No dedicated card | runs on the CPU with ONNX Runtime | runs on the CPU with ONNX Runtime |
 | A card with 8 GB | runs on the card | runs on the card |

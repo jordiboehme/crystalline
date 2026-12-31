@@ -527,7 +527,7 @@ async fn the_contradiction_file_comes_only_for_a_card_that_can_use_it() {
             Some(5955),
             false,
             "stays on the CPU, and its file for the add-on is not downloaded: no dedicated card: \
-             the largest one has 5955 MB of video memory, 6144 MB are needed. A dedicated \
+             the largest one has 5955 MB of video memory, 6145 MB are needed. A dedicated \
              graphics card with 8 GB or more is large enough.",
         ),
         (
@@ -637,7 +637,7 @@ async fn status_says_which_card_each_model_gets() {
         (
             small,
             "Card for the contradiction model: none, no dedicated card: The dedicated card has \
-             5955 MB of video memory, 6144 MB are needed",
+             5955 MB of video memory, 6145 MB are needed",
             Value::Null,
         ),
     ] {
@@ -659,7 +659,7 @@ async fn status_says_which_card_each_model_gets() {
         let answer: Value = serde_json::from_str(&fake.said()).unwrap();
         let choice = &answer["contradiction_choice"];
         assert_eq!(choice["card"], card);
-        assert_eq!(choice["needed_memory_mb"], 6144);
+        assert_eq!(choice["needed_memory_mb"], 6145);
         assert_eq!(answer["choice"]["card"], "The dedicated card");
         assert_eq!(answer["contradiction_model_file"]["state"], "ok");
     }
@@ -948,6 +948,39 @@ async fn onnx_runtime_on_the_cpu_is_named_when_the_daemon_says_so() {
         let line = format!("embedding model x: {device}");
         assert_eq!(said.contains(&line), daemon == Runs::Yes, "{said}");
     }
+}
+
+/// Without a card the add-on is of use all the same, and nobody else says it
+/// while no daemon answers.
+#[tokio::test]
+async fn without_an_answer_status_says_what_the_next_start_tries() {
+    let next = "The next start tries it on the CPU with ONNX Runtime.";
+    let says = |facts: &Facts| render_devices(facts, &Devices::Listed(Vec::new())).contains(next);
+    let mut fake = installed();
+    for (daemon, said) in [
+        (Runs::No, true),
+        (Runs::DoesNotAnswer, true),
+        (Runs::Yes, false),
+    ] {
+        fake.daemon.set(daemon);
+        assert_eq!(says(&fake.facts().await.unwrap()), said);
+    }
+    fake.daemon.set(Runs::No);
+    let mut facts = fake.facts().await.unwrap();
+    for file in [
+        granite(OnnxFileState::Missing),
+        granite(OnnxFileState::Unreadable),
+        ModelFile::Remote,
+        ModelFile::None {
+            model: "x".to_string(),
+        },
+    ] {
+        facts.models.embedding = file;
+        assert!(!says(&facts), "{:?}", facts.models.embedding);
+    }
+    // What keeps the library out keeps this away too.
+    fake.off = Some(OffBy::Setting);
+    assert!(!says(&fake.facts().await.unwrap()));
 }
 
 // --- remove and retry ------------------------------------------------------------
@@ -1314,7 +1347,7 @@ async fn doctor_and_gpu_status_say_that_the_card_is_too_small_for_the_contradict
         card: true,
         onnx_cpu: false,
     };
-    let why = "no dedicated card: the largest one has 5955 MB of video memory, 6144 MB are needed";
+    let why = "no dedicated card: the largest one has 5955 MB of video memory, 6145 MB are needed";
     for state in [OnnxFileState::Missing, OnnxFileState::Good] {
         let fake = Fake {
             can: card_only,

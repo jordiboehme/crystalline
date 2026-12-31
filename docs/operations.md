@@ -134,7 +134,7 @@ To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason
 | Reason in `crystalline status` | What to do |
 |---|---|
 | `off by CRYSTALLINE_ACCELERATION`, `off by embeddings.acceleration` | Somebody switched it off. Remove the variable, or run `crystalline config unset embeddings.acceleration`, and restart Crystalline |
-| `no dedicated card: <why>` | Nothing. The computer has no card that fits: it is integrated, it has too little video memory, or Windows does not rank it first for high performance. `crystalline gpu status` lists all cards. The contradiction model needs 6144 MB, so it can stay on the CPU while the embedding model is on the card. ONNX Runtime runs it there |
+| `no dedicated card: <why>` | Nothing. The computer has no card that fits: it is integrated, it has too little video memory, or Windows does not rank it first for high performance. `crystalline gpu status` lists all cards. The contradiction model needs more than 6144 MB, so it can stay on the CPU while the embedding model is on the card. ONNX Runtime runs it there |
 | `only the running Crystalline uses the add-on` | Nothing. A command that runs a model on its own always uses the CPU and the built-in engine |
 | `Windows Developer Mode is on, the graphics card cannot be used with it` | Turn Developer Mode off in the Windows settings and restart Crystalline |
 | `could not read whether Windows Developer Mode is on` | This counts as on. Check that the user of the daemon may read the setting (`AllowDevelopmentWithoutDevLicense` in the registry) |

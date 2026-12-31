@@ -1509,7 +1509,7 @@ mod tests {
         fn a_card_that_is_too_small_for_both_models_does_not_get_this_one() {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("x"));
-            for memory_mb in [3_980, 5_955] {
+            for memory_mb in [3_980, 5_955, 6_144] {
                 let gate = Gate::new();
                 let addon = FakeAddOn {
                     devices: vec![dedicated("Small Card", 7, memory_mb)],
@@ -1520,7 +1520,7 @@ mod tests {
                 assert_eq!(
                     report.reason,
                     Some(CpuReason::NoCard(format!(
-                        "Small Card has {memory_mb} MB of video memory, 6144 MB are needed"
+                        "Small Card has {memory_mb} MB of video memory, 6145 MB are needed"
                     )))
                 );
                 assert_eq!(report.engine, Engine::OnnxRuntime);

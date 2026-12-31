@@ -2589,7 +2589,10 @@ async fn wait_out_handover_within(
                     return None;
                 }
             }
-            // It is there, and something else has it open.
+            // It is there, and something else has it open. One that could never
+            // be read says nothing about a handover: it can have another owner,
+            // or be a folder.
+            Err(_) if !waits => return None,
             Err(_) => missing = None,
         }
         let since = *since.get_or_insert_with(Instant::now);
@@ -5991,15 +5994,30 @@ mod tests {
 
         // An error does not hold for longer than a marker does.
         write_marker_for(writer.id());
+        let one = still * 4;
+        let mut waiting = tokio::spawn(wait_out_handover_within(&OUTSIDE, one, long, long));
+        assert!(tokio::time::timeout(still, &mut waiting).await.is_err());
         let locked = std::fs::Permissions::from_mode(0o000);
         std::fs::set_permissions(&path, locked).unwrap();
-        let ended = tokio::time::timeout(
-            Duration::from_secs(20),
-            wait_out_handover_within(&OUTSIDE, still, long, long),
-        );
-        assert!(ended.await.expect("it is bounded").is_none());
+        let ended = tokio::time::timeout(Duration::from_secs(20), waiting);
+        assert!(ended.await.expect("it is bounded").unwrap().is_none());
         let _ = writer.kill();
         let _ = writer.wait();
+    }
+
+    /// Nobody knows of a handover that nobody could ever read. It would hold
+    /// up every start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_marker_that_was_never_readable_holds_nobody_up() {
+        let _home = ScratchHome::new("marker-folder");
+        std::fs::create_dir_all(handover_path().unwrap()).unwrap();
+        let long = Duration::from_secs(60);
+        let ended = tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_out_handover_within(&OUTSIDE, long, long, long),
+        );
+        assert!(ended.await.expect("it waited").is_none());
     }
 
     /// Claude Desktop's bridge runs the task only when no handover holds, and

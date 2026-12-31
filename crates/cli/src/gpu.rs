@@ -975,10 +975,15 @@ fn render_devices(facts: &Facts, devices: &Devices) -> String {
                         card.name
                     ),
                     Err(why) => {
-                        // Only the daemon knows: a load can fail that nothing
-                        // here is against.
+                        // Only the daemon knows what runs: a load can fail that
+                        // nothing here is against.
+                        let answers = matches!(facts.daemon, Daemon::Answers(_));
+                        let good_file =
+                            matches!(file, ModelFile::File { .. }) && file.problem().is_none();
                         let then = if facts.daemon.runs_on_onnx_cpu(kind) {
                             ". ONNX Runtime runs it on the CPU."
+                        } else if !answers && good_file && cpu_engine_open(facts) {
+                            ". The next start tries it on the CPU with ONNX Runtime."
                         } else {
                             ""
                         };
