@@ -30,6 +30,7 @@ One connection happens by default. Every other one exists only after you turn it
   - The model weights are stored with Hugging Face's Xet storage. The storage host is handed out by huggingface.co at download time. An egress allowlist that holds only `huggingface.co` may therefore not be enough. A mirror or a pre-fetched copy avoids the question.
   - The Xet client can report each download to the Xet storage server. Crystalline turns that off (it sets `HF_XET_TELEMETRY_ENABLED=false` when it starts), so no such report is sent.
 - **Hugging Face, for the contradiction model** (opt-in, `evolve.contradictions`). With the setting on `full`, the daemon downloads an NLI checkpoint on its first pass, from the same host, into the same cache and with the same token and mirror rules as the embedding model, at a fixed commit (`b5113eb38ab63efdd7f280f8c144ea8b13f978ce`). It sends no engram data. No container image bundles it. The key is in the settings registry, so an agent that may change settings can turn it on with the `configure` tool.
+- **GitHub and Hugging Face, for the GPU add-on on Windows** (opt-in, `crystalline gpu install`). Only this command and `crystalline update now` download the add-on, never the daemon. It comes from the GitHub release of the installed version. The command checks both signatures of `SHA256SUMS`, then the zip against it, and then every file against a list of SHA-256 values that is built into Crystalline. `update now` fetches the add-on of the new version only when one is installed. The model files for the add-on come from Hugging Face, at the same fixed commits and with the same token and mirror rules as the models above, and each one must have the SHA-256 that is built in. No engram data is sent.
 - **GitHub** (opt-in, `github.enabled`). Team collaboration talks to `api.github.com`, to `codeload.github.com` for repository downloads (the API redirects archive downloads there, which is GitHub behaviour), and to `github.com` for the sign-in device flow. `github.api_url` points it at a GitHub Enterprise server instead. While collaboration is on and connected, the daemon polls each GitHub-backed domain every `github.poll_secs` seconds (default 300, minimum 60). It also asks for the commits and the old texts of a page when a signed-in person opens the [history of that page](teams.md#the-history-of-a-page), not before. With a GitHub App, the daemon also asks the API which accounts have access to each connected repository (again after five minutes, or at once after a webhook), exchanges the code of a person's link at `github.com`, and receives GitHub's webhook deliveries on `POST /api/v1/github/webhook` when the App has a webhook. Creating the App from Fluid posts a form from the admin's browser to `github.com`, and the daemon then fetches the new App's credentials from the API. See [A GitHub App and its tokens](#a-github-app-and-its-tokens).
 - **Your single sign-on provider** (opt-in). When OIDC sign-in is configured for the web UI, Crystalline talks to the issuer you name in `auth.oidc.issuer`. The token endpoint and the key set come from the issuer's discovery document and can be on other hosts of the provider.
 - **A remote embedding service** (opt-in). With `embeddings.provider: openai-compatible` or `embeddings.provider: bedrock` in `config.yaml` (or `CRYSTALLINE_EMBEDDINGS_PROVIDER`), the text of your engrams is sent to the endpoint you configure, or to Amazon Bedrock in your AWS Regions. The default provider is local and sends nothing. This key is not in the settings registry, so an agent cannot switch it with the `configure` tool.
@@ -44,6 +45,16 @@ One connection happens by default. Every other one exists only after you turn it
   - The connection is encrypted only when the address starts with `https`. See [Metrics](deployment.md#metrics).
 
 Nothing else. There is no telemetry to the developer: metrics go only to the receiver you name.
+
+## The GPU add-on for Windows
+
+The optional [GPU add-on](deployment.md#windows-with-the-gpu-add-on) contains libraries from Microsoft: ONNX Runtime, its WebGPU plug-in and the DirectX shader compiler. They run inside the daemon.
+
+- **Telemetry.** Crystalline itself sends nothing. ONNX Runtime and the plug-in contain Microsoft's telemetry code. Crystalline switches it off with the variable Microsoft documents for this (`ORT_DISABLE_TELEMETRY=1`). It sets it as the first thing when it starts, before any of these libraries can load. If the variable is not set to that value at the moment of loading, Crystalline does not load them and the models run on the CPU.
+- **Checked at every start.** Before the daemon loads the libraries, it compares every file with the built-in SHA-256 values and keeps the files open, so nobody can change them in between. A file that does not fit means that nothing is loaded.
+- **No other libraries.** Before the first load, Crystalline tells Windows to look for further libraries only in its own system folder.
+- **One process.** A graphics driver that crashes ends the daemon too. After two such ends in a row Crystalline leaves the card alone (see [The GPU add-on on Windows](operations.md#the-gpu-add-on-on-windows)).
+- **Switch it off.** With `embeddings.acceleration: off` or `CRYSTALLINE_ACCELERATION=off` none of these libraries is loaded.
 
 ## A GitHub App and its tokens
 
@@ -135,6 +146,7 @@ On macOS and Linux the `XDG_*` variables move these folders. On Windows, config 
   - `origins/`, the state of team domains (with the recorded ids of each repository connected through a GitHub App), and `origins/github-token.json` (plus `origins/github-token-personal-<name>.json` for personal GitHub identities and linked GitHub accounts, and `origins/github-app.json` for a GitHub App) only when the OS keychain cannot be used (on Windows these files get no extra access restriction; on macOS and Linux they are readable by the owner only). A GitHub App saved in the keychain leaves `origins/github-app.present`, which holds only the GitHub host;
   - `overlays/`, the review-mode drafts;
   - `instance-id`, `installs.json` and `hooks/maintenance.json`;
+  - `addons/gpu/<version>/`, the GPU add-on on Windows, only after `crystalline gpu install`, and `gpu-in-use`, a small file that notes whether a model is on the graphics card and how many such runs ended badly;
   - `update-check.json`, the last result of the update check (written by the daemon's check and by `crystalline update check`), and `update-hint.json` and `update-notice.json`, which remember when the stderr hint and the session-start block last named a version.
 
   The cache folder (`~/.cache/crystalline`, on Windows `%LOCALAPPDATA%\crystalline`) holds, beside the model cache, `updates/` with the files `crystalline update now` downloaded and verified, one folder per release tag, and its lock file.
@@ -304,6 +316,7 @@ Your own decision always wins. `crystalline provision deny <domain>` before the 
 
 - MCP over HTTP is open to any local process by default on loopback (`auth.mcp` unset is off there).
 - The Windows binaries and the MSI have no Authenticode signature.
+- The DLLs in the GPU add-on carry Microsoft's signature. The zip around them has no signature of its own: the signed `SHA256SUMS` and the built-in SHA-256 values are what checks it.
 - On Windows the config and state folders, including the search index and the accounts database, are in the roaming profile.
 - The generated `index.md` files are rewritten and removed on their own while `index.files` is on.
 - `provision` can register MCP servers, skills and agents that a domain's MANIFEST ships into your harnesses, and the server asks for no confirmation. A MANIFEST with `provisioning: allow` installs without a decision of yours, see [What a domain can install](#what-a-domain-can-install).
