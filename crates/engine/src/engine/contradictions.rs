@@ -312,9 +312,9 @@ impl Engine {
                 .as_ref()
                 .filter(|h| h.repo == m.repo)
                 .and_then(|h| h.scorer.device())
-                .map(|d| d.to_string())
         });
-        Ok(json!({
+        use crystalline_index::addon_facts::{OnCard, card_checks, note_device};
+        let mut report = json!({
             "profile": profile,
             "model": model.map(|m| m.id),
             "pending_pairs": pending_pairs,
@@ -325,13 +325,19 @@ impl Engine {
             "load_retry": load_retry,
             "read_only": self.read_only,
             "embedding_pending": embedding_pending,
-            "device": device,
             "embedding_model": self.model_id,
             "line_floor": line_floor,
             "line_floor_missing": model.is_some() && line_floor.is_none(),
             "lines_embedded": lines_embedded,
             "lines_eligible": lines_eligible,
-        }))
+        });
+        note_device(
+            &mut report,
+            OnCard::Contradiction,
+            device.as_ref(),
+            &card_checks(),
+        );
+        Ok(report)
     }
 
     /// The line-similarity floor of the embedding model this engine stores
@@ -615,18 +621,22 @@ impl Engine {
     pub fn drop_idle_scorer_at(&self, now: tokio::time::Instant) {
         let wanted = self.contradiction_model().map(|m| m.repo);
         let in_flight = self.contradictions_in_flight();
-        let mut held = self.scorer.lock().unwrap();
-        let idle = match held.as_ref() {
-            None => false,
-            Some(h) => {
-                Some(h.repo) != wanted
-                    || (!in_flight && now.saturating_duration_since(h.last_used) >= NLI_IDLE_DROP)
-            }
+        let idle = |h: &LoadedScorer| {
+            Some(h.repo) != wanted
+                || (!in_flight && now.saturating_duration_since(h.last_used) >= NLI_IDLE_DROP)
         };
-        if idle {
-            *held = None;
+        if self.release_scorer(idle).is_some() {
             tracing::debug!("dropped the idle contradiction model");
         }
+    }
+
+    /// Takes the loaded model out when `which` says so, and drops it on a
+    /// blocking thread: the last model on a graphics card closes the card and
+    /// writes a note to disk, and `status` waits for the lock. Await the
+    /// answer to know that the model is gone.
+    fn release_scorer(&self, which: impl FnOnce(&LoadedScorer) -> bool) -> Option<Dropped> {
+        let held = self.scorer.lock().unwrap().take_if(|held| which(held))?;
+        Some(drop_scorer(held.scorer))
     }
 
     /// Score related pairs for possible contradictions, one walk over every
@@ -636,12 +646,12 @@ impl Engine {
     pub async fn score_contradictions(&self) -> Result<ContradictionOutcome> {
         let Some(first) = self.contradiction_model() else {
             self.reset_contradiction_state();
-            *self.scorer.lock().unwrap() = None;
+            self.release_scorer(|_| true);
             self.clear_contradiction_data_once().await?;
             return Ok(ContradictionOutcome::Off);
         };
         if self.line_floor().is_none() {
-            *self.scorer.lock().unwrap() = None;
+            self.release_scorer(|_| true);
             return Ok(ContradictionOutcome::NoLineFloor);
         }
         if self.load_blocked(first) {
@@ -659,7 +669,7 @@ impl Engine {
         loop {
             let Some(model) = self.contradiction_model() else {
                 // Turned off while the pass ran: silent at once.
-                *self.scorer.lock().unwrap() = None;
+                self.release_scorer(|_| true);
                 while pass.walk_again() {}
                 break;
             };
@@ -1251,9 +1261,10 @@ impl Engine {
                 break 'domains;
             }
         }
-        drop(scorer);
+        // The last hold on a model that was released while the walk ran.
+        scorer.map(drop_scorer);
         if self.contradiction_model().is_none() {
-            *self.scorer.lock().unwrap() = None;
+            self.release_scorer(|_| true);
         }
         // Only a walk that read the model keeps it: pairs stored empty never
         // touch it, so they must not hold it in memory past its idle time.
@@ -2146,13 +2157,15 @@ impl Engine {
         model: &'static NliModel,
     ) -> crystalline_index::Result<Arc<dyn ContradictionScorer>> {
         {
-            let mut held = self.scorer.lock().unwrap();
+            let held = self.scorer.lock().unwrap();
             if let Some(h) = held.as_ref()
                 && h.repo == model.repo
             {
                 return Ok(Arc::clone(&h.scorer));
             }
-            *held = None;
+        }
+        if let Some(Dropped(Some(dropped))) = self.release_scorer(|h| h.repo != model.repo) {
+            let _ = dropped.await;
         }
         let loaded = (self.scorer_loader)(model).await?;
         *self.scorer.lock().unwrap() = Some(LoadedScorer {
@@ -2161,6 +2174,22 @@ impl Engine {
             last_used: tokio::time::Instant::now(),
         });
         Ok(loaded)
+    }
+}
+
+/// A model on its way out: the task that drops it, or nothing when there was
+/// no runtime to give it to and it is gone already.
+struct Dropped(Option<tokio::task::JoinHandle<()>>);
+
+/// Drops one hold on a model on a blocking thread, see
+/// [`Engine::release_scorer`]. It may be the last one.
+fn drop_scorer(scorer: Arc<dyn ContradictionScorer>) -> Dropped {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => Dropped(Some(runtime.spawn_blocking(move || drop(scorer)))),
+        Err(_) => {
+            drop(scorer);
+            Dropped(None)
+        }
     }
 }
 

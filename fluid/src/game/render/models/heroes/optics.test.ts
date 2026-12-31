@@ -6,11 +6,11 @@
  * too, the slab keeps its 1 : 4 : 9, the turret's eye looks out of its
  * front and a seam splits its shell, the eye panel is a portrait plate
  * at the original's true size with a small dot at the middle of its
- * lens, the photo console's picture leans back, and the laser desk's
+ * lens, the photo console's cross lies over its photograph, and the laser desk's
  * laser stands on the floor behind its stool and fires into the sitter's
  * back (0.25.1). The marks: the eye panel's two words on its badge, the
- * first on the black and the last on the blue field, the photo console's
- * wordmark on the lip beside its print slot, and the laser desk
+ * first on the blue field and the last on the black, the photo console's
+ * wordmark on the plate under its tube, and the laser desk
  * terminal's two blue lines and its boxed mark on its screen.
  */
 
@@ -34,11 +34,15 @@ import { buildHeroMesh } from ".";
 import {
   BADGE_BLUE,
   BADGE_INK,
+  CABLE_BLACK,
   DESK_BADGE_INK,
   LAB_STOOL,
   LASER_DESK,
+  LINE_WHITE,
   MARK_GREY,
   SCREEN_BLUE,
+  STAINLESS,
+  WORKS_BLACK,
 } from "./optics";
 
 /**
@@ -95,12 +99,11 @@ const EYE_PANEL_SIZE = {
 };
 
 /**
- * The photo console's lip under its screen, as `PHOTO_CONSOLE` builds it:
- * the upright strip of the hood at d 0.45 from the deck's back edge (h
- * 0.95) to the screen face's foot (h 1.0), out to the hood's half width;
- * the print slot takes `a` -0.2 to 0.2 of it.
+ * The photo console's small plate under its tube, as `PHOTO_CONSOLE`
+ * builds it: its span and height band and its front, 8 mm proud of the
+ * case's face at d 0.6.
  */
-const LIP = { d: 0.45, h0: 0.95, h1: 1.0, slot: 0.2, half: 0.52 };
+const PLATE = { d: 0.608, a0: -0.222, a1: 0.002, h0: 0.905, h1: 0.975 };
 
 /** The one part of a list, failing the test when there is not exactly one. */
 function one(parts: readonly Part[]): Part {
@@ -108,6 +111,14 @@ function one(parts: readonly Part[]): Part {
   const p = parts[0];
   if (!p) throw new Error("no part");
   return p;
+}
+
+/** The one box of a list, failing the test when there is not exactly one. */
+function only(boxes: readonly { lo: V3; hi: V3 }[]): { lo: V3; hi: V3 } {
+  expect(boxes).toHaveLength(1);
+  const b = boxes[0];
+  if (!b) throw new Error("no box");
+  return b;
 }
 
 /** The bounds of a list of local points. */
@@ -174,8 +185,28 @@ describe("optics hero models", () => {
     const eye = one(partsOf("turret").filter((p) => p.flag === blinkFlag(0)));
     const [, d, h] = centre(local(eye));
     expect(d).toBeGreaterThan(0.2);
-    expect(h).toBeGreaterThan(0.95);
-    expect(h).toBeLessThan(1.1);
+    // A little under the middle of its egg (h 0.4 to 1.16), as the
+    // original's.
+    expect(h).toBeGreaterThan(0.7);
+    expect(h).toBeLessThan(0.78);
+  });
+
+  it("the turret's side shells stand open, off its middle shell", () => {
+    // Mutation caught: the side shells back in the egg's own surface, or a
+    // light part that closes the gap seen from the front.
+    const light = partsOf("turret").filter(
+      (p) => p.flag === FLAG.lit && Math.min(...(p.tint ?? [0])) > 0.85,
+    );
+    const atEye = light
+      .map((p) => bounds(local(p)))
+      .filter((b) => b.lo[2] < 0.9 && b.hi[2] > 0.9 && b.hi[1] > 0);
+    const reach = atEye.map((b) =>
+      b.lo[0] >= 0 ? [b.lo[0], b.hi[0]] : [-b.hi[0], -b.lo[0]],
+    );
+    const spine = reach.filter(([lo = 0]) => lo < 0.1).map(([, hi = 0]) => hi);
+    const wing = reach.filter(([lo = 0]) => lo >= 0.1).map(([lo = 0]) => lo);
+    expect(wing.length).toBeGreaterThan(0);
+    expect(Math.min(...wing) - Math.max(...spine)).toBeGreaterThan(0.03);
   });
 
   it("stands the laser on the floor behind the stool, aimed at the sitter's back (0.25.1)", () => {
@@ -303,7 +334,7 @@ describe("optics hero models", () => {
   });
 
   it("keeps every laser desk part inside its footprint and on or over the floor", () => {
-    // Mutation caught: a part of the new laser, its pipe or its cabinet
+    // Mutation caught: a part of the laser, its tube or its rack
     // pushed past the 2.4 by 3.0 m footprint or under the floor.
     for (const p of partsOf("laser-desk"))
       for (const q of local(p)) {
@@ -314,9 +345,141 @@ describe("optics hero models", () => {
   });
 
   it("keeps the laser desk under its triangle pin", () => {
-    // 0.25.1: the rebuilt laser, stool and terminal; the 4000 hero cap
-    // stays well clear.
-    expect(buildHeroMesh("laser-desk", 0, LOOK).count / 3).toBeLessThan(3300);
+    // 0.43.0: the rows of keys, the laser's works and the instrument rack
+    // took it from 3094 to 3956, just inside the 4000 hero cap.
+    expect(buildHeroMesh("laser-desk", 0, LOOK).count / 3).toBeLessThan(3980);
+  });
+
+  it("gives the laser a dark body on its white pedestal and a violet ring round the lens (0.43.0)", () => {
+    // Mutation caught: the laser thin or pale again, off its pedestal, or
+    // the ring gone, hidden behind the nose or no wider than the lens.
+    const parts = partsOf("laser-desk");
+    const lensBox = bounds(
+      local(one(parts.filter((p) => p.flag === blinkFlag(0)))),
+    );
+    const L = LASER_DESK;
+    const works = one(
+      parts.filter((p) => {
+        const b = bounds(local(p));
+        return (
+          p.method === "bevelBox" &&
+          Math.abs(b.lo[2] - L.works.h0) < 1e-6 &&
+          Math.abs(b.hi[2] - L.works.h1) < 1e-6
+        );
+      }),
+    );
+    expect(Math.max(...(works.tint ?? [1]))).toBeLessThan(0.15);
+    const wb = bounds(local(works));
+    expect(wb.hi[0] - wb.lo[0]).toBeGreaterThan(0.18);
+    expect(wb.lo[2]).toBeLessThan(lensBox.lo[2]);
+    expect(wb.hi[2]).toBeGreaterThan(lensBox.hi[2]);
+    const halo = bounds(
+      local(
+        one(
+          parts.filter(
+            (p) =>
+              p.method === "extrude" &&
+              p.flag !== FLAG.lit &&
+              (p.tint?.[2] ?? 0) > 0.9 &&
+              (p.tint?.[0] ?? 1) < 0.3,
+          ),
+        ),
+      ),
+    );
+    expect(halo.hi[0] - halo.lo[0]).toBeGreaterThan(
+      1.4 * (lensBox.hi[0] - lensBox.lo[0]),
+    );
+    // In front of the nose, behind the lens's face.
+    expect(halo.lo[1]).toBeLessThan(L.barrel.nose[1]);
+    expect(halo.lo[1]).toBeGreaterThan(lensBox.lo[1]);
+    // The pedestal reaches up into the works.
+    const post = L.pedestal[L.pedestal.length - 1]?.[1] ?? 0;
+    expect(post).toBeGreaterThan(wb.lo[2]);
+  });
+
+  it("lays the terminal's keys on its sloped deck, in front of the screen (0.43.0)", () => {
+    // Mutation caught: the keys gone, off the deck, sunk into its slope or
+    // floating over it.
+    const { deck, monitor } = LASER_DESK;
+    const [, , [fd, fh], [bd, bh]] = deck.side;
+    const keys = partsOf("laser-desk")
+      .filter((p) => p.method === "facet")
+      .map((p) => local(p))
+      .filter((ps) => bounds(ps).lo[1] > bd && bounds(ps).hi[2] < bh + 0.01);
+    // The well, one long key and four rows of fourteen: a facet each half.
+    expect(keys.length).toBeGreaterThanOrEqual(2 + 2 * 2 * (1 + 4 * 14));
+    for (const ps of keys)
+      for (const [a, d, h] of ps) {
+        expect(a).toBeGreaterThan(deck.a0);
+        expect(a).toBeLessThan(deck.a1);
+        expect(d).toBeGreaterThan(monitor.d1);
+        expect(d).toBeLessThan(fd);
+        const over = h - (fh + ((bh - fh) * (fd - d)) / (fd - bd));
+        expect(over).toBeGreaterThan(-1e-9);
+        expect(over).toBeLessThan(0.0085);
+      }
+  });
+
+  it("closes the monitor's bezel behind: its skirt starts inside the case (0.43.0)", () => {
+    // Mutation caught: the skirt's rear edge standing off the case, a slit
+    // to look into the hollow rim from behind and above.
+    const M = LASER_DESK.monitor;
+    const skirt = partsOf("laser-desk")
+      .filter((p) => p.method === "facet")
+      .map(local)
+      .filter((ps) => {
+        const b = bounds(ps);
+        return b.lo[1] < M.d1 - 0.04 && b.hi[1] > M.d1 + 0.04;
+      });
+    expect(skirt).toHaveLength(16);
+    const rear = skirt.flat().filter((q) => q[1] < M.d1 - 0.04);
+    for (const [a, d, h] of rear) {
+      expect(d).toBeGreaterThan(M.d0);
+      expect(a).toBeGreaterThan(M.a0 + 0.002);
+      expect(a).toBeLessThan(M.a1 - 0.002);
+      expect(h).toBeGreaterThan(M.h0 + 0.002);
+      expect(h).toBeLessThan(M.top - 0.002);
+    }
+  });
+
+  it("rests the tube in its cradle and ends the cables in what they serve (0.43.0)", () => {
+    // Mutation caught: the tube floating over its pedestal, the rack's
+    // cable ending in the air beside the frame, or the monitor's cable
+    // ending on the floor instead of in the side unit.
+    const parts = partsOf("laser-desk");
+    const boxesOf = (tint: Parameters<typeof inked>[1], method: string) =>
+      inked(parts, tint, method).map((p) => bounds(local(p)));
+    type Box = ReturnType<typeof bounds>;
+    const meet = (p: Box, q: Box) =>
+      ([0, 1, 2] as const).every(
+        (k) => Math.min(p.hi[k], q.hi[k]) - Math.max(p.lo[k], q.lo[k]) > 0.002,
+      );
+    const { line, unit, rack, monitorBack, desk } = LASER_DESK;
+    const tube = boxesOf(LINE_WHITE, "cylinderAlong");
+    expect(tube).toHaveLength(1);
+    const cradle = boxesOf(WORKS_BLACK, "box").filter(
+      (b) => Math.abs((b.lo[0] + b.hi[0]) / 2 - line.foot) < 1e-6,
+    );
+    expect(cradle).toHaveLength(1);
+    expect(tube.some((t) => cradle.some((c) => meet(t, c)))).toBe(true);
+    const cables = boxesOf(CABLE_BLACK, "extrude");
+    const top = cables.reduce((p, q) => (q.hi[2] > p.hi[2] ? q : p));
+    const frame = boxesOf(STAINLESS, "box").filter(
+      (b) => b.hi[2] > rack.top - 0.03,
+    );
+    expect(frame.some((f) => meet(f, top))).toBe(true);
+    const behind = cables.filter((b) => b.hi[1] < 0);
+    const unitBox: Box = {
+      lo: [unit.a0, unit.d0, desk.top],
+      hi: [unit.a1, unit.d1, unit.top],
+    };
+    const backBox: Box = {
+      lo: [monitorBack.a0, monitorBack.d0, LASER_DESK.monitor.h0],
+      hi: [monitorBack.a1, 0, monitorBack.top],
+    };
+    expect(behind.some((b) => meet(b, unitBox))).toBe(true);
+    expect(behind.some((b) => meet(b, backBox))).toBe(true);
+    for (const b of behind) expect(b.lo[2]).toBeGreaterThan(desk.top);
   });
 
   it("sets the terminal's two lines in blue and its boxed mark in grey on the screen (0.25.1)", () => {
@@ -369,7 +532,7 @@ describe("optics hero models", () => {
       return (
         p.flag === FLAG.lit &&
         Math.max(Math.abs(b.lo[0]), Math.abs(b.hi[0])) < 0.006 &&
-        b.hi[1] > 0.27 &&
+        b.hi[1] > 0.2 &&
         b.lo[2] < 0.45
       );
     });
@@ -426,23 +589,30 @@ describe("optics hero models", () => {
     }
   });
 
-  it("the photo console's picture leans back", () => {
+  it("the photo console's cross crosses in the middle of its photograph, in front of it", () => {
+    // Mutation caught: the cross off the middle, behind the picture, or the
+    // picture not filling the tube.
     const glows = partsOf("photo-console")
       .filter((p) => p.flag === FLAG.emissive)
-      .map(local);
-    const picture = glows.reduce((f, p) => {
-      const area = (q: V3[]) => {
-        const b = bounds(q);
-        return (b.hi[0] - b.lo[0]) * (b.hi[2] - b.lo[2]);
-      };
-      return area(p) > area(f) ? p : f;
-    });
-    const b = bounds(picture);
-    const dAt = (h: number) =>
-      Math.max(
-        ...picture.filter((q) => Math.abs(q[2] - h) < 0.01).map((q) => q[1]),
-      );
-    expect(dAt(b.lo[2]) - dAt(b.hi[2])).toBeGreaterThan(0.05);
+      .map((p) => bounds(local(p)));
+    const wide = (b: { lo: V3; hi: V3 }) => b.hi[0] - b.lo[0];
+    const tall = (b: { lo: V3; hi: V3 }) => b.hi[2] - b.lo[2];
+    const front = Math.max(...glows.map((b) => b.hi[1]));
+    const cross = glows.filter((b) => b.hi[1] > front - 1e-6);
+    const bar = only(cross.filter((b) => wide(b) > 0.4));
+    const post = only(cross.filter((b) => tall(b) > 0.4));
+    const all = {
+      lo: Math.min(...glows.map((b) => b.lo[0])),
+      hi: Math.max(...glows.map((b) => b.hi[0])),
+    };
+    const mid = (post.lo[0] + post.hi[0]) / 2;
+    expect(mid).toBeCloseTo((all.lo + all.hi) / 2, 6);
+    expect((bar.lo[2] + bar.hi[2]) / 2).toBeCloseTo(
+      (post.lo[2] + post.hi[2]) / 2,
+      6,
+    );
+    const back = Math.min(...glows.map((b) => b.lo[1]));
+    expect(front - back).toBeGreaterThan(0.005);
   });
 
   it("names the eye panel on its badge, the words split as the original splits them (2.6f C13)", () => {
@@ -458,15 +628,15 @@ describe("optics hero models", () => {
     expect(badge.length).toBeGreaterThan(0);
     for (const p of ink)
       expect(heightOf(p)).toBeGreaterThanOrEqual(0.003 - 1e-9);
-    // The last word sits on the blue field.
-    const last = MARKS.panelName.at(-1) ?? "";
+    // The first word sits on the blue field.
+    const first = MARKS.panelName.at(0) ?? "";
     const onBlue = ink.filter((p) =>
-      local(p).every((q) => q[0] >= Math.min(...badge.map((b) => b[0])) - 1e-6),
+      local(p).every((q) => q[0] <= Math.max(...badge.map((b) => b[0])) + 1e-6),
     );
-    expect(onBlue.length).toBeGreaterThanOrEqual(runsOfLines(last));
+    expect(onBlue.length).toBeGreaterThanOrEqual(runsOfLines(first));
   });
 
-  it("sets the first word on the black and the last inside the blue field, 2.5 mm proud and the same size (2.6f C17, 0.25.2)", () => {
+  it("sets the first word inside the blue field and the last on the black, 2.5 mm proud and the same size (2.6f C17, 0.25.2)", () => {
     // Mutation caught: both words on the blue, a word off the badge, the
     // ink sunk into or floating off its field, or the two words at two
     // different sizes.
@@ -489,10 +659,10 @@ describe("optics hero models", () => {
       local(p).every((q) => inside(q, b0, b1, c0, c1)),
     );
     const onBlack = ink.filter((p) =>
-      local(p).every((q) => inside(q, BADGE.a0, b0, BADGE.h0, BADGE.h1)),
+      local(p).every((q) => inside(q, b1, BADGE.a1, BADGE.h0, BADGE.h1)),
     );
-    expect(onBlue).toHaveLength(runsOfLines(last));
-    expect(onBlack).toHaveLength(runsOfLines(first));
+    expect(onBlue).toHaveLength(runsOfLines(first));
+    expect(onBlack).toHaveLength(runsOfLines(last));
     for (const p of onBlack)
       for (const q of local(p))
         expect(q[1]).toBeCloseTo(BADGE.front + BADGE_INK_LIFT, 9);
@@ -505,20 +675,20 @@ describe("optics hero models", () => {
     for (const h of sizes) expect(h).toBeCloseTo(sizes[0] ?? NaN, 9);
   });
 
-  it("prints the photo console's wordmark in its own dark ink on the lip beside the print slot (2.6f C13)", () => {
+  it("prints the photo console's wordmark in its own dark ink on the plate under its tube (2.6f C13)", () => {
     // Mutation caught: the wordmark missing or set from the wrong string,
-    // over the slot, off the lip, floating or sunk, or below the floor.
+    // off its plate, floating or sunk, or below the floor.
     expect(runsOfLines(MARKS.deskBadge)).toBeGreaterThan(3);
     const ink = inked(partsOf("photo-console"), DESK_BADGE_INK, "panel");
     expect(ink).toHaveLength(runsOfLines(MARKS.deskBadge));
     for (const p of ink) {
       expect(heightOf(p)).toBeGreaterThanOrEqual(0.003 - 1e-9);
       for (const q of local(p)) {
-        expect(q[1]).toBeCloseTo(LIP.d + DECAL_LIFT, 9);
-        expect(q[2]).toBeGreaterThanOrEqual(LIP.h0 - 1e-9);
-        expect(q[2]).toBeLessThanOrEqual(LIP.h1 + 1e-9);
-        expect(q[0]).toBeGreaterThanOrEqual(LIP.slot - 1e-9);
-        expect(q[0]).toBeLessThanOrEqual(LIP.half + 1e-9);
+        expect(q[1]).toBeCloseTo(PLATE.d + DECAL_LIFT, 9);
+        expect(q[2]).toBeGreaterThanOrEqual(PLATE.h0 - 1e-9);
+        expect(q[2]).toBeLessThanOrEqual(PLATE.h1 + 1e-9);
+        expect(q[0]).toBeGreaterThanOrEqual(PLATE.a0 - 1e-9);
+        expect(q[0]).toBeLessThanOrEqual(PLATE.a1 + 1e-9);
       }
     }
   });

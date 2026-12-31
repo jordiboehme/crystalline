@@ -7,15 +7,15 @@ Three checks ask three questions: does the format hold, is the machinery healthy
 `crystalline verify` statically checks one or more domains against the full rule catalog (malformed frontmatter, broken links, missing MANIFEST sections, schema drift) with no database, service or network connection involved. Its usual home is CI/CD on the GitHub repositories that hold a team's knowledge: every proposal is verified before the team merges it, so nothing malformed ever lands on the branch everyone pulls from. The bundled GitHub Action wires that up:
 
 ```yaml
-- uses: jordiboehme/crystalline/action@v0.42.1
+- uses: jordiboehme/crystalline/action@v0.43.0
   with:
     paths: knowledge/       # space-separated domain roots, default '.'
     strict: 'false'         # promote Warning rules to Error
     team-repository: 'false' # also run the team repository rules (0.30.0 and newer)
-    version: v0.42.1        # crystalline binary tag to download, or 'latest'
+    version: v0.43.0        # crystalline binary tag to download, or 'latest'
 ```
 
-The action ref (`@v0.42.1`) pins the action's own code. `version` pins the crystalline binary it downloads, so pinning both gives a fully reproducible check. The binary is checksum-verified, then the action runs `crystalline verify`, annotates the run and, on a pull request, posts a single summary comment kept up to date in place.
+The action ref (`@v0.43.0`) pins the action's own code. `version` pins the crystalline binary it downloads, so pinning both gives a fully reproducible check. The binary is checksum-verified, then the action runs `crystalline verify`, annotates the run and, on a pull request, posts a single summary comment kept up to date in place.
 
 In the repository of a team domain, set `team-repository: 'true'`. It runs `crystalline verify --team-repository`, which fails on a Reflection switched on without a home (`M011`) and on files under `reflections/` while Reflection is on (`M012`), and warns when the MANIFEST lacks `team: github` (`M109`). See [Keep a team repository's Reflection safe](teams.md#keep-a-team-repositorys-reflection-safe).
 
@@ -36,7 +36,7 @@ What it reads: two current engrams in one domain (neither speculative and not pa
 | `evolve.contradictions` | Model | For |
 |---|---|---|
 | `off` (default) | none | no scoring, no download |
-| `full` | mDeBERTa-v3-base-xnli-multilingual-nli-2mil7 | German, English and mixed; a 558 MB download, about 550 MB on disk; a loaded model adds about 2.6 GB of memory on the CPU and about 1.8 GB on Apple Silicon (up to about 3.2 GB while scoring there), and is unloaded after 10 to 15 idle minutes |
+| `full` | mDeBERTa-v3-base-xnli-multilingual-nli-2mil7 | German, English and mixed; a 558 MB download, about 550 MB on disk; a loaded model adds about 2.6 GB of memory on the CPU and about 1.8 GB on Apple Silicon (up to about 3.2 GB while scoring there), can run on a graphics card on Windows, or faster on the CPU, with an add-on (see [Windows with the GPU add-on](deployment.md#windows-with-the-gpu-add-on)), and is unloaded after 10 to 15 idle minutes |
 
 `full` needs a build with the `local-embeddings` feature (every published binary and image has it) and downloads its model on first use into the same cache as the embedding model. A config file that still names a value this version does not know (`light` or `english-only` from a development build, or a typo) does not break anything: the check stays off, `crystalline status` and `crystalline doctor` say the value is not known and name the accepted ones, and `crystalline config set evolve.contradictions` refuses it the same way. `crystalline status` and `crystalline doctor` show the profile, the model, how many pairs are pending and how many observation lines are embedded, or why V302 does not run when the embedding model has no measured line-similarity floor. Drafts are never scored, so in a review-mode domain an author's open draft hides the V302 findings on the engram being drafted until it is published: the sweep reads the draft, and the stored rows belong to the published engram, the same way V301 speaks only about the version the caller reads. The model's weights are MIT licensed; the XNLI and ANLI data they were trained on is licensed for non-commercial use only.
 

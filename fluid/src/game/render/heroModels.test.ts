@@ -8,6 +8,8 @@ import {
   HERO_WALL_TOP,
   heroSurfaces,
 } from "../world/heroes";
+import { CURIO_CATALOGUE, CURIO_KINDS } from "../world/curios";
+import { PROP_CATALOGUE, PROP_KINDS } from "../world/props";
 import { turnForSide, wallAnchor } from "../world/sites";
 import type { Hero, HeroKind, Side, WallSlot } from "../world/types";
 import { CELL } from "../world/units";
@@ -24,14 +26,19 @@ import {
   positions,
   sameTriangles,
   recordingKitAt,
+  sharedPlanes,
+  toLocal,
   upwardFaceAt,
   worstWinding,
   type Part,
 } from "./modelChecks";
 import { poseKey } from "./models/common";
+import { buildCurio } from "./models/curios";
 import { buildHero, buildHeroMesh, buildHeroMovers } from "./models/heroes";
+import { BARE_CHEST_TOP } from "./models/heroes/chest";
 import { CYCLE_OPEN, boxLeafMovers } from "./models/heroes/street";
 import { HERO_BANK, WHOLE_MOVERS } from "./models/heroes/common";
+import { buildProp } from "./models/props";
 import { FLOOR_TOP, WALL_TOP } from "./models/props/common";
 
 const EPS = 1e-4;
@@ -43,14 +50,16 @@ const FREE_AT = { x: 4.5, y: 3 } as const;
 const SIDES: readonly Side[] = ["n", "e", "s", "w"];
 
 /**
- * The one variant whose model stands lower than its kind's catalogue
- * top, by design, and the top it reaches instead: the neon bike's open
+ * The variants whose models stand lower than their kind's catalogue
+ * top, by design, and the top each reaches instead: the bare gold chest
+ * (`BARE_CHEST_TOP`), lower than the crated one, and the neon bike's open
  * variant (0.25.2), which has no canopy and stops at its tail
  * (`CYCLE_OPEN.top`). The catalogue keeps one top per kind, the closed
  * variant's, so that is still the ceiling the kind is placed under.
  */
 const LOWER_TOPS: Partial<Record<HeroKind, Record<number, number>>> = {
   "neon-bike": { 1: CYCLE_OPEN.top },
+  "gold-chest": { 0: BARE_CHEST_TOP },
 };
 
 /** The grid a catalogue surface is sampled on, in each direction. */
@@ -58,10 +67,8 @@ const SURFACE_GRID = 7;
 
 /**
  * How high above a catalogue surface must stay clear of mesh, in metres:
- * enough room for a hand or a held object. The laser desk's arm passes
- * well above this over its desk top, so the rule holds there too; a kind
- * that turns out to need less is a finding for the report, not a reason to
- * shrink this number.
+ * enough room for a hand or a held object. A kind that turns out to need
+ * less is a finding for the report, not a reason to shrink this number.
  */
 const HEADROOM = 0.25;
 
@@ -209,6 +216,50 @@ describe("hero models", () => {
       }
     }
   }
+
+  it("lays no two parts of different looks in one plane, over every hero, prop and curio", () => {
+    // Mutation caught: a decal, tape or end cap flush with the part under
+    // it, which flickers through it on screen.
+    const at = frameAt([0, 0, 0], 0);
+    const found: string[] = [];
+    const check = (name: string, parts: readonly Part[], wall: boolean) => {
+      for (const f of sharedPlanes(parts, wall ? at : null)) {
+        const where = toLocal(at, f.at).map((x) => x.toFixed(3));
+        const what = f.parts.map(
+          (i) => `${String(i)}:${parts[i]?.method ?? ""}`,
+        );
+        found.push(
+          `${name} ${what.join(" and ")}, ${(f.area * 1e4).toFixed(2)} cm2 at ${where.join(" ")}`,
+        );
+      }
+    };
+    for (const kind of HERO_KINDS)
+      for (let v = 0; v < HERO_CATALOGUE[kind].variants; v++)
+        check(
+          `${kind} ${String(v)}`,
+          buildRecorded(kind, v).parts,
+          HERO_FOOTING[kind] !== "free",
+        );
+    for (const kind of PROP_KINDS)
+      for (let v = 0; v < PROP_CATALOGUE[kind].variants; v++) {
+        const parts: Part[] = [];
+        buildProp(recordingKitAt(createBuilder(), parts), kind, v, {
+          look: LOOK,
+        });
+        check(
+          `${kind} ${String(v)}`,
+          parts,
+          PROP_CATALOGUE[kind].anchor === "wall",
+        );
+      }
+    for (const kind of CURIO_KINDS)
+      for (let v = 0; v < CURIO_CATALOGUE[kind].variants; v++) {
+        const parts: Part[] = [];
+        buildCurio(recordingKitAt(createBuilder(), parts), kind, v, LOOK);
+        check(`${kind} ${String(v)}`, parts, false);
+      }
+    expect(found).toEqual([]);
+  });
 
   it("gives the world the models' wall top", () => {
     expect(HERO_WALL_TOP).toBe(WALL_TOP);

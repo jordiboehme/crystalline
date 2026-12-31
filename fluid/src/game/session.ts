@@ -135,9 +135,10 @@
  * (`hoverEye`), the player glides and makes no footstep. Space at a flying
  * cloud sends it off for the rest of the visit (`sent`): it is `gone` at once
  * too, while it is drawn on its way out for `FLIGHT_S` (`flightPose`). Space
- * at a lit sword draws its blade in, or out again (`blades`). Both run on the
+ * at a lit sword draws its blade in, or out again, and at a foam can opens it
+ * or shuts it (`switches`). All of it runs on the
  * station's clock and are worked out for each frame (`extrasAt`); with
- * reduced motion the cloud is gone and the blade switched at once, and both
+ * reduced motion the cloud is gone and the thing switched at once, and both
  * stay so when the setting is switched off again. Space at the big gun fires
  * it: one soft green flash over the picture (`flashAt`, handed to each frame,
  * weaker in a dark room) and its sound. For `FLASH_PAUSE_S` no gun is on
@@ -159,7 +160,7 @@
  * room and a lost GPU keep it, and a reshape does while the new room has a
  * board. It goes on under an overlay and holds still in a pause, since the
  * float runs on the station's clock. A cloud stays away through the same; a
- * blade is out again after a reshape.
+ * blade is out and a can shut again after a reshape.
  *
  * Space at a lift (M3 C26) opens its stops when the host passed `onLift`
  * (the game route): the session is modal while they are open, as with the
@@ -241,6 +242,22 @@
  * A new place drops the re-check in flight, a running dip with its
  * notice, and a move not yet followed.
  *
+ * In a room with a snow screen the frame that concerns the place also has
+ * the screen read its line for `SNOW_LINE_S`, at once and whatever the
+ * re-check finds: `FrameExtras.screen.line` until the end, and one `prop` cue
+ * `snow` from the set. A frame while the line stands moves its end and sends
+ * no cue, up to `SNOW_LINE_MAX_S` from the line's start. After every line
+ * the snow is left alone for `SNOW_REST_S`. A `reset` names no change and
+ * shows no line. A new place drops the line, a re-entry of this one keeps
+ * it.
+ *
+ * In a room with a cup of water the far thuds of `ripple.ts` fall in the
+ * room's own time, which starts with the visit, stands still under the pause
+ * and goes on through a re-check. The frame a thud falls in sends one `prop`
+ * cue `thud` from the cup and poses the cup's rings for `RING_S`. A thud
+ * nobody could hear (a tab that slept, reduced motion) is dropped with its
+ * rings, never sent late.
+ *
  * Nothing changes under the pause: a re-check owed waits for `resume`, an
  * answer that lands while paused is dropped and the re-check owed again,
  * and a flicker or a dip holds still with the shader's clock and goes on
@@ -267,13 +284,17 @@
  * load error or a new place), so the ride's hum never outlasts it. `box`
  * `takeoff` on the cut into the console room, and `landing` when the
  * console room's exit lands on a bridge with the arrival box standing.
- * `prop` when a cloud is sent off, a blade switched or the big gun fired,
- * placed at it. `terminal` carries `dial` at a terminal that shows a handle
- * (`handleOf`). `escape` for each press at the escape hatch, placed at it,
- * with `tones` when the light dome's picture starts anew; `klaxon` off when
- * a hatch that was used is dropped (a new room, the room gone dark, the
- * session over). A GPU that does not come back ends a ride's hum, the
- * board's and the klaxon, since no tick follows that could.
+ * `prop` when a cloud is sent off, a blade or a can switched, the big gun
+ * fired or the snow screen starts to read its line, placed at it, and for a
+ * far thud that ripples the water in the room's cup, placed at the cup;
+ * `can-gone` when a can that was used is dropped (a new room, one laid out
+ * without it, the session over). `terminal` carries `dial` at a terminal
+ * that shows a handle (`handleOf`). `escape` for
+ * each press at the escape hatch, placed at it, with `tones` when the light
+ * dome's picture starts anew; `klaxon` off when a hatch that was used is
+ * dropped (a new room, the room gone dark, the session over). A GPU that
+ * does not come back ends a ride's hum, the board's and the klaxon, since
+ * no tick follows that could.
  * `hover` on as a ride on the hoverboard starts and off once as it ends,
  * however it ends (`dispose` included), so exactly one hum runs with it.
  * `jump` on the level select's jump. `answer` from an answering console
@@ -305,7 +326,7 @@ import { patchLength } from "./audio/patch";
 import { ANSWER_WAIT_MS, answers } from "./audio/signature";
 import { createCheatReader } from "./core/cheat";
 import { createInput } from "./core/input";
-import { createLoop, type Clock } from "./core/loop";
+import { MAX_FRAME_MS, createLoop, type Clock } from "./core/loop";
 import { reducedMotionQuery } from "./core/reducedMotion";
 import { concerns, movedTo, watchOf } from "./data/changes";
 import { prefetchPlace } from "./data/source";
@@ -328,12 +349,16 @@ import { flashAt, FLASH_PAUSE_S } from "./render/flash";
 import { handleOf } from "./render/handles";
 import { createLights, type LightState } from "./render/lights";
 import { poseKey } from "./render/models/common";
+import { ripplePose } from "./render/models/curios/cup";
+import { canPoses, insideKey } from "./render/models/curios/vault";
 import { REST_POSE, type MoverPose } from "./render/parts";
 import {
   createRenderer,
   type FrameExtras,
   type Renderer,
 } from "./render/renderer";
+import { NO_SCREEN_STATE, type ScreenState } from "./render/screens";
+import { lastThud, ringPhase } from "./ripple";
 import {
   boxEntry,
   boxFocus,
@@ -405,25 +430,30 @@ import { LIFT_RIDE_MS } from "./timing";
 import { LIFT_WORDS, deckLabel } from "./world/lifts";
 import { readerBody } from "./ui/crt";
 import { flightPose } from "./world/flight";
+import { CELL } from "./world/units";
 import {
   aimedUse,
-  bladeStretch,
-  bladesAfter,
   boardAfter,
   heroAfter,
   promptOf,
   propFocus,
   propUsesOf,
-  switchBlade,
+  flipSwitch,
+  isSwitched,
   propUseKey,
-  type Blade,
+  switchAt,
+  switchesAfter,
+  travelLeft,
   type PropUse,
+  type Switched,
+  type SwitchKind,
 } from "./world/propUse";
 import {
   computerFocus,
   gravityConsolesOf,
   computersOf,
   fixtureReading,
+  heroPoint,
   nearestFaced,
   roomReading,
   type ComputerPoint,
@@ -724,6 +754,15 @@ export const PAUSE_ESC_GUARD_MS = 250;
  */
 export const RESHAPE_MIN_MS = 3000;
 
+/** How long the screen reads its line after a change, in seconds. */
+export const SNOW_LINE_S = 6;
+
+/** The longest the line stands from its start, whatever changes, in seconds. */
+export const SNOW_LINE_MAX_S = 20;
+
+/** How long the snow is left alone after every line, in seconds. */
+export const SNOW_REST_S = 10;
+
 /** The notice over a power dip (M4 C17). */
 export const RECONFIGURING = "STATION RECONFIGURING";
 
@@ -793,13 +832,21 @@ const USE_KEY = "Space";
 const COMMAND_KEYS = [USE_KEY, "KeyF", "KeyI", "KeyM", "KeyN"] as const;
 
 /** A frame's extras in a room nobody touched: every prop at rest, no flash. */
-const UNTOUCHED: FrameExtras = { poses: new Map(), flash: 0, still: false };
+const UNTOUCHED: FrameExtras = {
+  poses: new Map(),
+  flash: 0,
+  still: false,
+  screen: NO_SCREEN_STATE,
+};
+
+/** What the live screens are told while the snow reads its line. */
+const LINE_SHOWN: ScreenState = { line: true };
 
 /** The same with reduced motion. */
 const UNTOUCHED_STILL: FrameExtras = { ...UNTOUCHED, still: true };
 
 /** The renderer on a real WebGL2 context. */
-const defaultFactory: RendererFactory = (canvas, options) => {
+export const defaultFactory: RendererFactory = (canvas, options) => {
   const context = createContext(canvas, options);
   if (context === null) return null;
   return {
@@ -838,8 +885,8 @@ export interface SpaceView {
   consoles: readonly ComputerPoint[];
   uses: readonly PropUse[];
   busy: ReadonlySet<string>;
-  /** The keys of the swords whose blade is in or on its way in. */
-  retracted: ReadonlySet<string>;
+  /** The keys of the swords and the cans that are not as they start (`isSwitched`). */
+  switched: ReadonlySet<string>;
   computers: readonly ComputerPoint[];
   /** Whether the player rides the hoverboard. */
   riding: boolean;
@@ -876,7 +923,7 @@ export function spaceTarget(view: SpaceView): SpaceTarget {
   const propTarget = (use: PropUse): SpaceTarget => ({
     kind: "prop",
     use,
-    prompt: promptOf(use.kind, view.retracted.has(propUseKey(use))),
+    prompt: promptOf(use.kind, view.switched.has(propUseKey(use))),
   });
   /** The small thing looked right at, nearer to the view's middle than `rival`. */
   const aimedAt = (rival: WallPoint): PropUse | null =>
@@ -1009,8 +1056,8 @@ export function createSession(opts: SessionOptions): Session {
    * the station's clock.
    */
   let sent: ReadonlyMap<number, number> = new Map();
-  /** The blades switched this visit, by curio index; any other one is out. */
-  let blades: ReadonlyMap<number, Blade> = new Map();
+  /** The swords and cans switched this visit, by curio index; any other one is as it starts. */
+  let switches: ReadonlyMap<number, Switched> = new Map();
   /**
    * The big gun's last shot, in seconds on the station's clock: its pause
    * counts from here. It is the session's, so no other gun and no other
@@ -1027,6 +1074,22 @@ export function createSession(opts: SessionOptions): Session {
   const startedUp = new Map<StartUp, number>();
   /** The shot whose flash is showing; every entry drops it. */
   let flashFrom = -Infinity;
+  /**
+   * When the room's snow screen stops reading its line, in seconds on the
+   * station's clock; a new place drops it, a re-check of this one does not.
+   */
+  let lineUntil = -Infinity;
+  /** When that line began, on the same clock. */
+  let lineFrom = -Infinity;
+  /**
+   * When this visit to the room began, in seconds on the station's clock: the
+   * room's own time, which the cup's thuds fall in. A re-check keeps it.
+   */
+  let enteredAt = 0;
+  /** The last frame that asked for a thud, on the same clock. */
+  let thudAsked = 0;
+  /** The last thud that sounded, by its index: only it has rings. */
+  let struck: number | null = null;
   /**
    * The heroes that are not in their place, by index (the board ridden and
    * the clouds sent off): a new set on every change, made by `applyGone`.
@@ -1186,6 +1249,12 @@ export function createSession(opts: SessionOptions): Session {
   const stationTime = () => now() - started;
   /** The same in seconds, as the poses count it. */
   const stationSeconds = () => stationTime() / 1000;
+  /**
+   * The same for what can come under a pause: the clock is only put right for
+   * a pause as it ends, so this takes the pause so far out of it.
+   */
+  const pausedSeconds = () =>
+    stationSeconds() - (now() - (pausedAt ?? now())) / 1000;
   /** The last `renderer.setRoom` call's time, in ms; null before the first. */
   let lastBuildMs: number | null = null;
 
@@ -1391,9 +1460,44 @@ export function createSession(opts: SessionOptions): Session {
     flashFrom = -Infinity;
     for (const [index, since] of sent)
       if (since !== -Infinity) sent = new Map(sent).set(index, -Infinity);
-    for (const [index, blade] of blades)
-      if (blade.from !== blade.to)
-        blades = new Map(blades).set(index, { ...blade, from: blade.to });
+    for (const [index, thing] of switches)
+      if (thing.from !== thing.to)
+        switches = new Map(switches).set(index, { ...thing, from: thing.to });
+  };
+
+  /**
+   * The rings on the water of the room's cup in a frame at `seconds` on the
+   * station's clock: the cup's index and how far they have died away, null
+   * while the water is flat. A thud that fell since the last frame sounds
+   * now, from the cup. One that fell in a longer gap than a frame can have (a
+   * tab that slept) is dropped with its rings, and so is every thud with
+   * reduced motion: nothing is kept to be played later.
+   */
+  const ringsAt = (
+    seconds: number,
+  ): { index: number; phase: number } | null => {
+    const before = thudAsked;
+    thudAsked = seconds;
+    const index = room?.curios.findIndex((c) => c.kind === "water-cup") ?? -1;
+    const cup = room?.curios[index];
+    if (cup === undefined || player === null || keepStill()) {
+      struck = null;
+      return null;
+    }
+    const last = lastThud(seconds - enteredAt, cup.seed);
+    if (last === null) return null;
+    if (last.ago < seconds - before) {
+      struck = (seconds - before) * 1000 > MAX_FRAME_MS ? null : last.index;
+      if (struck !== null)
+        cue({
+          kind: "prop",
+          sound: "thud",
+          ...placeCue(player, cup.x * CELL, cup.y * CELL),
+        });
+    }
+    if (struck !== last.index) return null;
+    const phase = ringPhase(last.ago);
+    return phase > 0 ? { index, phase } : null;
   };
 
   /** What a frame at `seconds` on the station's clock adds to the room itself. */
@@ -1404,8 +1508,15 @@ export function createSession(opts: SessionOptions): Session {
       seconds - flashFrom,
       dark || room?.condition === "derelict",
     );
-    if (room === null || (gone.size === 0 && blades.size === 0 && glow === 0))
-      return still ? UNTOUCHED_STILL : UNTOUCHED;
+    const screen = seconds < lineUntil ? LINE_SHOWN : NO_SCREEN_STATE;
+    const rings = ringsAt(seconds);
+    if (
+      room === null ||
+      (gone.size === 0 && switches.size === 0 && glow === 0 && rings === null)
+    ) {
+      const rest = still ? UNTOUCHED_STILL : UNTOUCHED;
+      return screen.line ? { ...rest, screen } : rest;
+    }
     const poses = new Map<string, MoverPose | null>();
     if (hovering !== null) poses.set(poseKey("heroes", hovering), null);
     for (const [index, since] of sent) {
@@ -1417,12 +1528,20 @@ export function createSession(opts: SessionOptions): Session {
           : flightPose(room, cloud, seconds - since),
       );
     }
-    for (const [index, blade] of blades)
-      poses.set(poseKey("curios", index), {
-        ...REST_POSE,
-        stretch: bladeStretch(blade, seconds, still),
-      });
-    return { poses, flash: glow, still };
+    for (const [index, thing] of switches) {
+      const at = switchAt(thing, seconds, still);
+      const key = poseKey("curios", index);
+      if (thing.kind === "sword") {
+        poses.set(key, { ...REST_POSE, stretch: at });
+        continue;
+      }
+      const { shell, inside } = canPoses(at);
+      poses.set(key, shell);
+      poses.set(insideKey(index), inside);
+    }
+    if (rings !== null)
+      poses.set(poseKey("curios", rings.index), ripplePose(rings.phase));
+    return { poses, flash: glow, still, screen };
   };
 
   /**
@@ -1488,11 +1607,16 @@ export function createSession(opts: SessionOptions): Session {
     applyGone();
   };
 
-  /** Switches the blade of the sword at curio `index`, and answers where it heads. */
-  const turnBlade = (index: number): Blade["to"] => {
-    const blade = switchBlade(blades.get(index), stationSeconds(), keepStill());
-    blades = new Map(blades).set(index, blade);
-    return blade.to;
+  /** Switches the sword or the can at curio `index`, and answers how it moves now. */
+  const turnSwitch = (kind: SwitchKind, index: number): Switched => {
+    const thing = flipSwitch(
+      kind,
+      switches.get(index),
+      stationSeconds(),
+      keepStill(),
+    );
+    switches = new Map(switches).set(index, thing);
+    return thing;
   };
 
   /**
@@ -1550,6 +1674,17 @@ export function createSession(opts: SessionOptions): Session {
   };
 
   /**
+   * Goes on with the switches `kept` alone. A used can that is not among them
+   * is said to be gone, so one that still moved never clicks.
+   */
+  const keepSwitches = (kept: typeof switches) => {
+    const cans = (of: typeof switches) =>
+      [...of.values()].filter((s) => s.kind === "can").length;
+    if (cans(kept) < cans(switches)) cue({ kind: "can-gone" });
+    switches = kept;
+  };
+
+  /**
    * Forgets the hatch's lid and the words behind it. An open hatch's klaxon
    * ends with it, and so does the thud of one just shut, so every hatch that
    * was used says so.
@@ -1578,8 +1713,9 @@ export function createSession(opts: SessionOptions): Session {
    * `darkNow` enters the darkened one (C19). `sameVisit` (`keep` unless
    * given, true for a reshape) keeps a ride on the hoverboard and the eye's
    * height, as long as `built` has a board (`boardAfter`), and a cloud that
-   * was sent off away; the blades keep their state with `keep` alone. Every
-   * entry sends a `room` cue with the room's ambience.
+   * was sent off away; the swords and the cans keep their state with `keep`
+   * alone, and a used can that does not says `can-gone`. Every entry sends a
+   * `room` cue with the room's ambience.
    *
    * The renderer is asked first. When it refuses the room, nothing of the
    * session has changed yet: the player stays in the room they were in,
@@ -1606,9 +1742,15 @@ export function createSession(opts: SessionOptions): Session {
     input.dropPresses();
     place = next;
     flashFrom = -Infinity;
+    if (!sameVisit) {
+      lineFrom = lineUntil = -Infinity;
+      enteredAt = thudAsked = pausedSeconds();
+      struck = null;
+    }
     sent = sameVisit ? sentAfter(built) : new Map();
-    blades =
-      keep && room !== null ? bladesAfter(blades, room, built) : new Map();
+    keepSwitches(
+      keep && room !== null ? switchesAfter(switches, room, built) : new Map(),
+    );
     room = built;
     blockers = blockersFor(room);
     lights = createLights(room.lights);
@@ -2450,12 +2592,37 @@ export function createSession(opts: SessionOptions): Session {
     showAddress(address);
   };
 
+  /**
+   * Has the room's snow screen, if it has one, read its line from now on,
+   * with its sound from the front of the set. A change while it reads only
+   * keeps the line longer, up to `SNOW_LINE_MAX_S` from its start. After
+   * every line the snow is left alone for `SNOW_REST_S`: a change in that time
+   * is not shown. Under a pause the line waits, with no sound.
+   */
+  const readLine = () => {
+    const set = room?.heroes.find((h) => h.kind === "snow-screen");
+    const from = set === undefined ? null : heroPoint(set, true);
+    if (player === null || from === null) return;
+    const at = pausedSeconds();
+    if (at < lineUntil) {
+      lineUntil = Math.min(at + SNOW_LINE_S, lineFrom + SNOW_LINE_MAX_S);
+      return;
+    }
+    if (at < lineUntil + SNOW_REST_S) return;
+    if (!paused)
+      cue({ kind: "prop", sound: "snow", ...placeCue(player, from.x, from.z) });
+    lineFrom = at;
+    lineUntil = at + SNOW_LINE_S;
+  };
+
   /** See `Session.changed`. */
   const changed = (event: ChangeEvent) => {
     if (disposed) return;
     const moved = inside === null ? movedTo(event, target ?? current) : null;
     if (moved !== null) target = moved;
     if (!concerns(event, watchOf(current, room, inside !== null))) return;
+    // A reset comes after a gap in the stream: it names no change to read.
+    if (event.event !== "reset") readLine();
     // A window, not a debounce: frames that come inside it join it.
     checkTimer ??= setTimeout(() => {
       checkTimer = null;
@@ -2533,6 +2700,7 @@ export function createSession(opts: SessionOptions): Session {
       arrive();
       stopHover();
       dropEscape();
+      keepSwitches(new Map());
       showStanding();
       return false;
     }
@@ -2604,6 +2772,7 @@ export function createSession(opts: SessionOptions): Session {
       case "handheld":
         return startingUp(use.kind);
       case "sword":
+      case "can":
         return false;
     }
   };
@@ -2616,11 +2785,11 @@ export function createSession(opts: SessionOptions): Session {
   const busyUses = (): ReadonlySet<string> =>
     new Set(propUses.filter(isBusy).map(propUseKey));
 
-  /** The swords whose blade is in or on its way in. */
-  const retracted = (): ReadonlySet<string> =>
+  /** The swords and the cans that are not as they start. */
+  const switched = (): ReadonlySet<string> =>
     new Set(
       propUses
-        .filter((u) => u.kind === "sword" && blades.get(u.index)?.to === 0)
+        .filter((u) => u.list === "curios" && isSwitched(switches.get(u.index)))
         .map(propUseKey),
     );
 
@@ -2643,8 +2812,18 @@ export function createSession(opts: SessionOptions): Session {
         cue({ kind: "prop", sound: "cloud", ...at });
         break;
       case "sword": {
-        const out = turnBlade(use.index) === 1;
+        const out = turnSwitch(use.kind, use.index).to === 1;
         cue({ kind: "prop", sound: out ? "blade-out" : "blade-in", ...at });
+        break;
+      }
+      case "can": {
+        const can = turnSwitch(use.kind, use.index);
+        cue({
+          kind: "prop",
+          sound: can.to === 1 ? "can-open" : "can-close",
+          travel: travelLeft(can),
+          ...at,
+        });
         break;
       }
       case "gun":
@@ -2782,7 +2961,7 @@ export function createSession(opts: SessionOptions): Session {
           consoles: gravityConsoles,
           uses: propUses,
           busy: busyUses(),
-          retracted: retracted(),
+          switched: switched(),
           computers,
           riding: hovering !== null,
           eye: eyeAt(player, rideEye.lift, now()),
@@ -3086,10 +3265,11 @@ export function createSession(opts: SessionOptions): Session {
       opts.onLift?.(null);
       opts.onPause?.(false);
       hud.connector(false, loadingLabel);
-      // Before `disposed`, which drops every cue: neither the hum nor the
-      // klaxon may outlast the session.
+      // Before `disposed`, which drops every cue: neither the hum, the
+      // klaxon nor a can's click may outlast the session.
       stopHover();
       dropEscape();
+      keepSwitches(new Map());
       disposed = true;
       setHeavy(false);
       generation++;

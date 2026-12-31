@@ -118,6 +118,8 @@ axum = { workspace = true }
 assert_cmd = { workspace = true }
 predicates = "3.1.4"
 tempfile = { workspace = true }
+# A daemon test lets the index file refuse one write, with a trigger.
+turso = { workspace = true }
 # `tests/common` removes each test process's default home in an `atexit`
 # hook, on every platform (the `[dependencies]` entry is unix only).
 libc = { workspace = true }
@@ -151,6 +153,7 @@ prost = { workspace = true }
 # The job test in tests/daemon/service_windows.rs puts its own process in a
 # job that forbids breakaway, to see the daemon's refusal path end to end.
 # The session-end test there finds the daemon's hidden window and sends it
-# WM_ENDSESSION.
+# WM_ENDSESSION. The own-console test asks whether the daemon still has a
+# console (Console) and lists its console hosts (ToolHelp).
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_JobObjects", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_UI_WindowsAndMessaging"] }

@@ -356,8 +356,9 @@ describe("walking on the grid", () => {
 
     // A lane 1.2 m off its centre clears the 1.4 m desk and reaches the wall,
     // where the old 2 m box would have stopped the player 0.9 m short.
+    // Undressed: a crate stands in that lane since GAME_VERSION 6.
     const lane = runIn(
-      room,
+      { ...room, props: [] },
       at(wall + 3, cz + 1.2),
       { ...idle, strafe: -1 },
       400,
@@ -1504,10 +1505,10 @@ describe("freeSpot", () => {
     // generated room the board stands in a corner cell, where the way out
     // at its nearest side can lead into the wall and straight back.
     // The canned bridge has a neighbour that draws the board since
-    // GAME_VERSION 5, so none of its rooms has one: these are workshops.
+    // GAME_VERSION 5, so none of its rooms had one: these are workshops.
     // Mutation caught: the walk's push-out alone, which gives up there.
-    const corner = generateRoom({ ...CANNED_WORKSHOP, permalink: "ride-163" });
-    const beside = generateRoom({ ...CANNED_WORKSHOP, permalink: "ride-98" });
+    const corner = generateRoom({ ...CANNED_WORKSHOP, permalink: "ride-100" });
+    const beside = generateRoom({ ...CANNED_WORKSHOP, permalink: "ride-43" });
     let tried = 0;
     for (const r of [hall, corner, beside]) {
       const at0 = r.heroes.findIndex((h) => h.kind === "hoverboard");

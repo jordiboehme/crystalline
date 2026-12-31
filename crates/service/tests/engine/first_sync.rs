@@ -428,8 +428,12 @@ async fn observations(engine: &Engine) -> usize {
 }
 
 async fn stage_behind(store: &StoreLock<dyn Store>, content: &str) {
+    stage_domain_behind(store, "one", content).await;
+}
+
+async fn stage_domain_behind(store: &StoreLock<dyn Store>, name: &str, content: &str) {
     let store = store.lock().await;
-    let id = store.domain_id("one").await.unwrap().unwrap();
+    let id = store.domain_id(name).await.unwrap().unwrap();
     let stamp = store.file_stamps(id).await.unwrap()["staged.md"].clone();
     let record = old_record("staged.md", content, stamp, None);
     store.upsert_engram(id, &record).await.unwrap();
@@ -590,4 +594,176 @@ async fn a_failed_lookup_leaves_the_next_domains_their_reparse() {
     }
     assert_eq!(stamped.len(), 2, "{result}");
     assert!(!stamped.contains(&failed[0]["domain"].as_str().unwrap()));
+}
+
+/// An engine with the file domains `names`, each holding `staged.md`, synced,
+/// and each behind by a parser change with a fact the index does not have.
+async fn behind(names: &[&str]) -> (Start, Arc<StoreLock<dyn Store>>) {
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
+    let engram = text("staged", "- [fact] what is there");
+    let engrams = [("staged.md", engram.clone())];
+    let files: Vec<(&str, &[(&str, String)])> =
+        names.iter().map(|name| (*name, &engrams[..])).collect();
+    let start = start(store.clone(), &files, &[]).await;
+    start.engine.sync(None).await.unwrap();
+    for name in names {
+        stage_domain_behind(&store, name, &engram).await;
+    }
+    (start, store)
+}
+
+/// How many engrams the report of `domain` in the answer of a sync or a
+/// reindex says were updated.
+fn updated(answer: &serde_json::Value, domain: &str) -> u64 {
+    let reports = answer["reports"].as_array().unwrap();
+    let report = reports.iter().find(|r| r["domain"] == domain).unwrap();
+    report["updated"].as_u64().unwrap()
+}
+
+/// A reindex that comes while a sync compares a domain leaves the comparison
+/// to it, and what the sync found is announced once.
+#[tokio::test]
+async fn a_daemon_reindex_leaves_a_domain_alone_that_a_sync_is_reparsing() {
+    let (start, _store) = behind(&["one"]).await;
+    let engine = start.engine.clone();
+    let mut changes = engine.changes().subscribe();
+    let (entered, release) = engine.hold_next_reparse_until();
+    let sync = {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.sync(None).await.unwrap() })
+    };
+    tokio::time::timeout(PATIENCE, entered.notified())
+        .await
+        .expect("the reparse started");
+
+    let reindexed = tokio::time::timeout(PATIENCE, engine.reindex(false))
+        .await
+        .expect("the reindex does not wait for the sync")
+        .unwrap();
+    assert!(!sync.is_finished());
+    assert_eq!(updated(&reindexed, "one"), 0, "{reindexed}");
+    assert_eq!(reindexed["failed"], serde_json::json!([]));
+    let skipped = reindexed["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{reindexed}");
+    assert_eq!(skipped[0]["domain"], "one", "{reindexed}");
+    let reason = skipped[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("still compares"), "{reindexed}");
+    assert_eq!(generation(&engine, "one").await, 0);
+    assert!(changes.try_recv().is_err(), "nothing changed yet");
+
+    release.notify_one();
+    let synced = sync.await.unwrap();
+    assert_eq!(updated(&synced, "one"), 1, "{synced}");
+    assert_eq!(generation(&engine, "one").await, PARSE_GENERATION);
+    assert!(changes.try_recv().is_ok(), "the change is announced");
+    assert!(changes.try_recv().is_err(), "and announced once");
+}
+
+/// What the reparse of a reindex changes is in its report and announced once.
+#[tokio::test]
+async fn a_daemon_reindex_announces_its_reparse_once() {
+    let (start, _store) = behind(&["one"]).await;
+    let mut changes = start.engine.changes().subscribe();
+    let answer = start.engine.reindex(false).await.unwrap();
+    assert_eq!(updated(&answer, "one"), 1, "{answer}");
+    assert_eq!(answer["skipped"], serde_json::json!([]), "{answer}");
+    assert_eq!(generation(&start.engine, "one").await, PARSE_GENERATION);
+    assert!(changes.try_recv().is_ok(), "the change is announced");
+    assert!(changes.try_recv().is_err(), "and announced once");
+}
+
+/// A domain that is gone from the configuration when its turn comes is left
+/// out, and the ones after it are compared.
+#[tokio::test]
+async fn a_daemon_reindex_leaves_a_domain_out_that_was_removed_meanwhile() {
+    let (start, store) = behind(&["one", "two"]).await;
+    let engine = start.engine.clone();
+    let (entered, release) = engine.hold_next_reparse_until();
+    let run = {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.reindex(false).await.unwrap() })
+    };
+    tokio::time::timeout(PATIENCE, entered.notified())
+        .await
+        .expect("the reparse of `one` started");
+    engine.domain_remove("two").await.unwrap();
+    release.notify_one();
+    let answer = run.await.unwrap();
+    assert_eq!(updated(&answer, "one"), 1, "{answer}");
+    assert_eq!(updated(&answer, "two"), 0, "{answer}");
+    assert_eq!(answer["failed"], serde_json::json!([]), "{answer}");
+    let gone = store.lock().await.domain_id("two").await.unwrap();
+    assert_eq!(gone, None, "nothing brings its row back");
+}
+
+/// A reindex that left an engram out notes it as a sync does: the next sync
+/// nobody asked for does not compare the domain again, a reindex does.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_daemon_reindex_records_what_its_reparse_left_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let store: Arc<StoreLock<dyn Store>> =
+        Arc::new(StoreLock::new(TursoStore::open_in_memory().await.unwrap()));
+    let staged = text("staged", "- [fact] what is there");
+    let engrams = [
+        ("staged.md", staged.clone()),
+        ("locked.md", text("locked", "Nobody reads this.")),
+    ];
+    let start = start(store.clone(), &[("one", &engrams)], &[]).await;
+    let engine = &start.engine;
+    engine.sync(None).await.unwrap();
+    let locked = start.tmp.path().join("one/locked.md");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    stage_behind(&store, &staged).await;
+    engine.reindex(false).await.unwrap();
+    assert_eq!(observations(engine).await, 1, "the reindex compares");
+    assert_eq!(generation(engine, "one").await, 0);
+
+    stage_behind(&store, &staged).await;
+    engine.sync(None).await.unwrap();
+    assert_eq!(observations(engine).await, 0, "the next sync waits");
+
+    engine.reindex(false).await.unwrap();
+    assert_eq!(observations(engine).await, 1, "somebody asked for it");
+}
+
+/// One domain that cannot be compared does not stop the others: the answer and
+/// the log name it with the reason, and the next sync or reindex tries again.
+#[tokio::test]
+async fn a_daemon_reindex_goes_on_after_a_failed_reparse() {
+    for again in ["sync", "reindex"] {
+        let (start, _store) = behind(&["one", "two"]).await;
+        let engine = Arc::try_unwrap(start.engine).ok().unwrap();
+        let (engine, reads) = engine.with_counted_reads();
+        let (logs, _guard) = crate::support::capture_logs();
+        reads.fail_next("parse_generation");
+
+        let answer = engine.reindex(false).await.expect("the reindex goes on");
+        let failed = answer["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), 1, "{answer}");
+        let name = failed[0]["domain"].as_str().unwrap();
+        let why = failed[0]["error"].as_str().unwrap();
+        assert!(!why.is_empty(), "{answer}");
+        assert_eq!(answer["reports"].as_array().unwrap().len(), 2, "{answer}");
+        let other = if name == "one" { "two" } else { "one" };
+        assert_eq!(updated(&answer, name), 0, "{answer}");
+        assert_eq!(updated(&answer, other), 1, "{answer}");
+        assert_eq!(generation(&engine, other).await, PARSE_GENERATION);
+        assert_eq!(generation(&engine, name).await, 0, "not finished");
+        let logged = logs.lines();
+        let warned = logged.iter().any(|line| {
+            line.starts_with("WARN") && line.contains(&format!("'{name}'")) && line.contains(why)
+        });
+        assert!(warned, "{logged:?}");
+
+        // The sync is one nobody asked for, which leaves out a domain that waits.
+        let answer = match again {
+            "sync" => engine.sync(None).await.unwrap(),
+            _ => engine.reindex(false).await.unwrap(),
+        };
+        assert_eq!(updated(&answer, name), 1, "{again}: {answer}");
+        assert_eq!(generation(&engine, name).await, PARSE_GENERATION, "{again}");
+    }
 }

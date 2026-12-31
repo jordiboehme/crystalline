@@ -112,6 +112,25 @@ fn parked_blocking_task() -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+/// Leaves the graphics card when `run_serve` returns, which it does with an
+/// error only: a good stop ends in [`Departure`].
+struct CardLeaver;
+
+impl Drop for CardLeaver {
+    fn drop(&mut self) {
+        crystalline_index::onnx::leave_card();
+    }
+}
+
+/// How long a debug daemon waits at the start of its stop, from
+/// `CRYSTALLINE_TEST_STOP_HOLD_MS`: the time a running share takes. A seam
+/// for tests, like [`parked_blocking_task`].
+#[cfg(debug_assertions)]
+fn stop_hold() -> Option<Duration> {
+    let text = std::env::var("CRYSTALLINE_TEST_STOP_HOLD_MS").ok()?;
+    text.trim().parse().ok().map(Duration::from_millis)
+}
+
 /// How often a debug daemon checks that its test parent is still there.
 #[cfg(debug_assertions)]
 const TEST_PARENT_POLL: Duration = Duration::from_secs(1);
@@ -394,19 +413,52 @@ impl Shared {
     }
 }
 
-/// See `run_serve`'s `from_task`. Answers the daemon log to write to.
-fn prepare_task_start() -> Option<std::fs::File> {
+/// The first step of `serve --from-task`, before [`run_serve`] and before the
+/// runtime starts: a daemon Task Scheduler started has System32 as its
+/// working directory, nobody reads its stderr and, as a console program, it
+/// was given a console window. So it drops the window, works in the state
+/// folder like a spawned daemon and logs to daemon.log. From here on
+/// everything that stops the start is in that log.
+pub fn begin_task_start() {
     #[cfg(windows)]
-    // SAFETY: detaches this process from the console it was given; nothing
-    // here holds a handle to that console.
-    unsafe {
-        windows_sys::Win32::System::Console::FreeConsole();
-    }
+    leave_console();
     if let Ok(dir) = config::state_dir() {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::env::set_current_dir(&dir);
     }
-    crate::instance::daemon_log_file()
+    if let Some(file) = crate::instance::daemon_log_file() {
+        crystalline_core::say::set_stderr_unread();
+        crate::logging::init_subscriber(std::sync::Mutex::new(file), Some(false), log_filter());
+    }
+}
+
+/// `RUST_LOG` filters the daemon's log (the tracing `EnvFilter` syntax),
+/// [`DEFAULT_LOG_FILTER`] when it is unset or does not parse.
+fn log_filter() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER))
+}
+
+/// Detach this process from the console it was given, then forget the three
+/// standard handles, which belong to that console. Kept, they stay set after
+/// the console is gone, and a later print goes to a handle that refuses it
+/// (issue #268) or, once its number is given out again, to another file of
+/// this process. With no handle set, std treats a print as done. Nothing may
+/// print between the two steps.
+#[cfg(windows)]
+fn leave_console() {
+    use windows_sys::Win32::System::Console::{
+        FreeConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    // SAFETY: FreeConsole detaches this process from its console;
+    // SetStdHandle only changes its table of standard handles, here to
+    // "none".
+    unsafe {
+        FreeConsole();
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            SetStdHandle(which, std::ptr::null_mut());
+        }
+    }
 }
 
 /// The daemon's log filter when `RUST_LOG` is unset: `info`, with the crates
@@ -435,7 +487,8 @@ const DEFAULT_LOG_FILTER: &str = "info,xet=warn,rmcp=warn";
 /// extension's shape; see `spawn_daemon`. `breakaway_refused` says the
 /// spawner could not start this daemon outside its own job; see
 /// [`crate::runs_in`]. `from_task` says Task Scheduler started it (the
-/// hidden `serve --from-task`); it implies `daemon_flag`.
+/// hidden `serve --from-task`); it implies `daemon_flag`, and the caller has
+/// called [`begin_task_start`] before.
 // The daemon's startup switches are flat on purpose, one clap flag each.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_serve(
@@ -451,27 +504,14 @@ pub async fn run_serve(
     breakaway_refused: bool,
     from_task: bool,
 ) -> anyhow::Result<()> {
-    // A daemon Task Scheduler started: its working directory is System32,
-    // nobody reads its stderr and, as a console program, it was given a
-    // console window. So it drops the window, works in the state folder like
-    // a spawned daemon and logs to daemon.log.
     let daemon_flag = daemon_flag || from_task;
-    let log_file = if from_task {
-        prepare_task_start()
-    } else {
-        None
-    };
-    // RUST_LOG filters the daemon's log (the tracing `EnvFilter` syntax),
-    // `DEFAULT_LOG_FILTER` when it is unset or does not parse.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
-    match log_file {
-        Some(file) => {
-            crate::logging::init_subscriber(std::sync::Mutex::new(file), Some(false), filter)
-        }
-        None => crate::logging::init_subscriber(std::io::stderr, None, filter),
-    }
+    // The first subscriber stays, so a task-started daemon keeps the log file
+    // that `begin_task_start` opened, and has stderr when it could not.
+    crate::logging::init_subscriber(std::io::stderr, None, log_filter());
     crate::logging::log_thread_plan();
+    // Before the first model load. No other process may use the graphics card.
+    crystalline_index::onnx::allow_card();
+    let _card = CardLeaver;
     // How this binary was installed, detected once now and kept (S18):
     // after a package upgrade the running exe may no longer exist. The last
     // update check is loaded with it, so `status` has its facts before the
@@ -671,6 +711,7 @@ pub async fn run_serve(
         &ownership,
         &instance_id,
         autostarted,
+        from_task,
         http_addr.as_deref(),
         &shutdown_tx,
         stop,
@@ -1039,7 +1080,7 @@ pub async fn run_serve(
 
     if !daemon_flag {
         if !crate::logging::json_logs() && std::io::stderr().is_terminal() {
-            eprintln!("{BANNER}");
+            crystalline_core::say_err!("{BANNER}");
         }
         crate::logging::console_line(&format!(
             "crystalline {} serving on {} (pid {})",
@@ -1451,6 +1492,14 @@ pub async fn run_serve(
         _ = shared.wait_shutdown() => shared.shutdown_reason(),
     };
     shared.trigger_shutdown(reason);
+    // First of all: Windows ends the process a few seconds after a sign-out,
+    // and a note that is still open then counts as a bad end. The models that
+    // are on the card go on working, and no new one gets there.
+    crystalline_index::onnx::leave_card();
+    #[cfg(debug_assertions)]
+    if let Some(hold) = stop_hold() {
+        tokio::time::sleep(hold).await;
+    }
 
     // A share runs as a job of its own, so stopping HTTP no longer waits for
     // it: wait here, bounded, before the departure's deadline starts, so a
@@ -1848,6 +1897,9 @@ impl Departure {
 
     /// [`Departure::finish`] with the exit status `code`.
     pub(crate) fn finish_with(self, farewell: Option<&str>, code: i32) -> ! {
+        // Before the ownership goes: a successor reads what this writes. For
+        // the daemon the second time, which does nothing.
+        crystalline_index::onnx::leave_card();
         self.step("removing the record, the socket and the lock file");
         let mut slot = self
             .ownership
@@ -4357,6 +4409,7 @@ pub async fn run_embed_tick(
                 // Every tick, whatever the backlog: a model nobody used for
                 // ten minutes, or one the setting no longer names, goes.
                 engine.drop_idle_scorer();
+                crystalline_index::onnx::check_card_health();
                 // Once per tick, the next walk (this tick's, or the one the
                 // embed worker hands over to) retries the pairs a failed
                 // batch left, and only while the model is loaded anyway.
@@ -4539,7 +4592,30 @@ async fn wait_signal() -> &'static str {
             _ = int.recv() => "SIGINT",
         }
     }
-    #[cfg(not(unix))]
+    // A closed console window ends the process 5 s after its event, and so
+    // does the end of the session. Without a listener it ends at once.
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows as console;
+        macro_rules! listen {
+            ($event:ident) => {
+                async {
+                    match console::$event() {
+                        Ok(mut event) => event.recv().await,
+                        Err(_) => futures::future::pending().await,
+                    }
+                }
+            };
+        }
+        tokio::select! {
+            _ = listen!(ctrl_c) => "Ctrl+C",
+            _ = listen!(ctrl_break) => "Ctrl+Break",
+            _ = listen!(ctrl_close) => "console closed",
+            _ = listen!(ctrl_logoff) => "Windows sign-out",
+            _ = listen!(ctrl_shutdown) => "Windows shutdown or restart",
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
         "Ctrl+C"
@@ -8034,7 +8110,7 @@ mod tests {
     ];
 
     /// The output macros none of those three files may spell the token into.
-    /// `eprintln!` is in the list even though the startup banner prints the
+    /// `say_err!` is in the list even though the startup banner prints the
     /// token with it: the banner prints the strings [`setup_token_lines`]
     /// built, so no output macro anywhere needs the secret's own name, and
     /// under `--daemon` stderr IS the daemon log file.
@@ -8042,7 +8118,17 @@ mod tests {
     /// `eprintln!` sits ahead of `println!` because it ends in one: a scan for
     /// the shorter name matches inside the longer one, and this order is what
     /// makes a failure name the macro that is actually written there.
-    const OUTPUT_CALLS: [&str; 5] = ["tracing::", "log::", "eprintln!", "println!", "dbg!"];
+    const OUTPUT_CALLS: [&str; 9] = [
+        "tracing::",
+        "log::",
+        "say_err!",
+        "say_out!",
+        "say::err(",
+        "say::out(",
+        "eprintln!",
+        "println!",
+        "dbg!",
+    ];
 
     /// Security invariant 3, guarded at the source: the token is named in the
     /// startup output and nowhere else. The startup emission goes through
@@ -8131,6 +8217,48 @@ mod tests {
         assert_no_logged_token("rest/auth.rs", &served_source(auth));
     }
 
+    /// A daemon that left its console holds no standard handle any more. One
+    /// that is kept has a number Windows gives out again, so a print fails
+    /// with "access denied" or lands in another file (issue #268).
+    #[cfg(windows)]
+    #[test]
+    fn leaving_the_console_leaves_no_standard_handle_behind() {
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+        };
+        let all = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        // SAFETY: the calls only read and write this process's table of
+        // standard handles; the test's own ones are put back before anything
+        // is printed.
+        let (before, after) = unsafe {
+            let before = all.map(|which| GetStdHandle(which));
+            leave_console();
+            let after = all.map(|which| GetStdHandle(which));
+            for (which, handle) in all.into_iter().zip(before) {
+                SetStdHandle(which, handle);
+            }
+            (before, after)
+        };
+        assert!(before.iter().any(|h| !h.is_null()), "{before:?}");
+        assert!(after.iter().all(|h| h.is_null()), "{after:?}");
+    }
+
+    /// The guard finds the token in every way to print a line, also when the
+    /// name stands on another line than the call.
+    #[test]
+    fn the_guard_reads_every_output_call() {
+        for call in OUTPUT_CALLS {
+            let open = match call {
+                "tracing::" | "log::" => format!("{call}info!("),
+                call if call.ends_with('(') => call.to_string(),
+                call => format!("{call}("),
+            };
+            let source = format!("fn f() {{\n    {open}\n        \"{{token}}\"\n    );\n}}");
+            let caught = std::panic::catch_unwind(|| assert_no_logged_token("sample.rs", &source));
+            assert!(caught.is_err(), "the guard reads past {call}");
+        }
+    }
+
     /// The part of a source file that runs in a daemon: everything above its
     /// `#[cfg(test)]` module, with comment-only lines blanked out so the guard
     /// reads code rather than prose. A file with no test module is taken whole,
@@ -8189,9 +8317,11 @@ mod tests {
     /// the macro name through the balanced close of its argument list. `None`
     /// when it opens no argument list at all, which is a path
     /// (`tracing::Level::INFO`) rather than a call.
+    /// `say::err(` and `say::out(` are functions and are read like the macros.
     fn output_call(rest: &str) -> Option<&str> {
         let open = rest.find('(')?;
-        if !rest[..open].trim_end().ends_with('!') {
+        let name = rest[..open].trim_end();
+        if !name.ends_with('!') && !matches!(name, "say::err" | "say::out") {
             return None;
         }
         let mut depth = 0usize;

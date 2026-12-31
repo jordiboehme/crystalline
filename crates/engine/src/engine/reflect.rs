@@ -85,13 +85,16 @@ impl Item {
     }
 }
 
-fn secs_since_rfc3339(at: Option<&str>) -> Option<i64> {
+/// The age at `now` of what happened `at`. The caller reads the clock once
+/// for everything it orders by age, so equal times give equal ages.
+fn secs_since_rfc3339(at: Option<&str>, now: Stamp) -> Option<i64> {
     let at = time::parse_rfc3339(at?)?;
-    Some((time::now() - at.stamp()).num_seconds().max(0))
+    Some((now - at.stamp()).num_seconds().max(0))
 }
 
-fn secs_since_epoch(mtime: i64) -> i64 {
-    (time::now().unix_seconds() - mtime).max(0)
+/// [`secs_since_rfc3339`] for a time in seconds since the epoch.
+fn secs_since_epoch(mtime: i64, now: Stamp) -> i64 {
+    (now.unix_seconds() - mtime).max(0)
 }
 
 /// An item's version: a sha256 over `parts`, each closed by a NUL so two
@@ -756,6 +759,7 @@ impl Engine {
         stale: bool,
         mounts: Mounts,
     ) -> Result<Detected> {
+        let now = time::now();
         let full = detail == Detail::Full;
         let feedback = detail != Detail::Updates;
         let (rows, host_move, dismissals) = {
@@ -938,7 +942,7 @@ impl Engine {
             // Without a baseline file (a restore from the backup branch,
             // which does not carry them) the page stands for its baseline.
             let baseline = super::reflection::baseline_or_seed(baseline, Some(&row.content));
-            let row_age = secs_since_rfc3339(Some(&row.modified)).unwrap_or(0);
+            let row_age = secs_since_rfc3339(Some(&row.modified), now).unwrap_or(0);
             ages.insert(row.path.as_str(), row_age);
             if row.path == r::PACT_FILE {
                 let changes = if no_feedback {
@@ -1029,7 +1033,7 @@ impl Engine {
                 {
                     continue;
                 }
-                let age = secs_since_rfc3339(record.and_then(|rec| rec.changed_at.as_deref()))
+                let age = secs_since_rfc3339(record.and_then(|rec| rec.changed_at.as_deref()), now)
                     .unwrap_or(row_age);
                 let extra = if full {
                     let all = record.map(|rec| rec.sources.as_slice()).unwrap_or_default();
@@ -1165,7 +1169,7 @@ impl Engine {
                     let engram_age = || {
                         facts
                             .fact(src)
-                            .map_or(row_age, |f| secs_since_epoch(f.mtime))
+                            .map_or(row_age, |f| secs_since_epoch(f.mtime, now))
                     };
                     let (what, age) = match state {
                         "missing" => ("source_missing", row_age),
@@ -1375,7 +1379,7 @@ impl Engine {
         let assets = self.asset_list_in(AssetHome::Reflection, domain).await?;
         let mut referenced: HashSet<String> = HashSet::new();
         for row in &rows {
-            let row_age = secs_since_rfc3339(Some(&row.modified)).unwrap_or(0);
+            let row_age = secs_since_rfc3339(Some(&row.modified), now).unwrap_or(0);
             // A retired page's files still count as linked; it is asked to
             // fix none of them.
             let retired = view.retired.contains(&row.path);
@@ -1434,7 +1438,7 @@ impl Engine {
                 path: String::new(),
                 section: None,
                 heading: String::new(),
-                age_secs: secs_since_rfc3339(Some(&asset.modified)).unwrap_or(0),
+                age_secs: secs_since_rfc3339(Some(&asset.modified), now).unwrap_or(0),
                 extra: json!({ "asset": asset.path }),
                 basis: item_basis([asset.path.as_str()]),
             });
@@ -1452,7 +1456,7 @@ impl Engine {
                 path: String::new(),
                 section: None,
                 heading: String::new(),
-                age_secs: secs_since_rfc3339(Some(&host_move.at)).unwrap_or(0),
+                age_secs: secs_since_rfc3339(Some(&host_move.at), now).unwrap_or(0),
                 extra: json!({ "only_elsewhere": host_move.only_elsewhere }),
                 basis: item_basis([host_move.at.as_str()]),
             });
@@ -1549,7 +1553,7 @@ impl Engine {
             engrams.sort_by(|a, b| a.permalink.cmp(&b.permalink));
             let oldest = engrams
                 .iter()
-                .map(|f| secs_since_epoch(f.mtime))
+                .map(|f| secs_since_epoch(f.mtime, now))
                 .max()
                 .unwrap_or(0);
             // The version is the folder's set of engrams: an engram added,
@@ -1591,6 +1595,7 @@ impl Engine {
                 &mut dismissed,
                 &mut notes,
                 &mut gaps,
+                now,
             )
             .await?,
         );
@@ -1624,7 +1629,7 @@ impl Engine {
                 path: path.clone(),
                 section,
                 heading,
-                age_secs: secs_since_rfc3339(Some(thread.last_at())).unwrap_or(0),
+                age_secs: secs_since_rfc3339(Some(thread.last_at()), now).unwrap_or(0),
                 extra: thread_extra(thread),
                 basis: thread_basis(thread),
             });
@@ -2415,6 +2420,42 @@ fn reflection_files<'a>(
         crystalline_remote::reflections_backup::reflection_path(spec, repo_path)
             .map(|inner| (inner, bytes.as_slice()))
     })
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn ages_are_taken_from_one_instant() {
+        let now = time::parse_rfc3339("2026-12-30T12:00:00Z").unwrap().stamp();
+        let at = |secs| (now - time::seconds(secs)).rfc3339();
+        assert_eq!(secs_since_rfc3339(Some(&at(90)), now), Some(90));
+        assert_eq!(secs_since_rfc3339(Some(&at(-90)), now), Some(0));
+        assert_eq!(secs_since_rfc3339(Some("yesterday"), now), None);
+        assert_eq!(secs_since_rfc3339(None, now), None);
+        assert_eq!(secs_since_epoch(now.unix_seconds() - 90, now), 90);
+        assert_eq!(secs_since_epoch(now.unix_seconds() + 90, now), 0);
+    }
+
+    /// Two reads of the clock can give two items of the same time different
+    /// ages, and the age decides their order.
+    #[test]
+    fn the_detection_reads_the_clock_once() {
+        let source = include_str!("reflect.rs");
+        let from = source
+            .find("async fn detect_reflection_with_dismissed")
+            .unwrap();
+        let to = source.find("fn page_json").unwrap();
+        assert_eq!(source[from..to].matches("time::now()").count(), 1);
+        // What it calls gets the time from it.
+        for part in [
+            include_str!("reflect/covers.rs"),
+            include_str!("reflect/pages.rs"),
+        ] {
+            assert!(!part.contains("time::now()"));
+        }
+    }
 }
 
 #[cfg(test)]

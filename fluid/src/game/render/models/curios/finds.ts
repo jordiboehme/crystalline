@@ -2,37 +2,38 @@
  * The finds' recipes (2.6d): the treasure radar, the capsule case and the
  * reactor case. Colours and helpers stay in this file, which imports only
  * `common.ts` of the curio batches. Every readable mark comes from
- * `marks.ts` (C16) and is drawn with `pixelPanel`, one flat quad per run
- * 1.5 mm proud of its face (`MARK_PROUD`): a box per run would cost six
- * times the triangles, and the capsules' and the plaque's runs would not
- * fit the curio budget as boxes.
+ * `marks.ts` (C16) and is drawn with flat upright quads 1.5 mm proud of its
+ * face (`MARK_PROUD`), one for each of `pixelRects`' pieces: boxes would
+ * cost six times the triangles, and the capsules' and the plaque's marks
+ * would not fit the curio budget.
  *
  * - The treasure radar is a round white handheld the size of a pocket
- *   watch lying screen up: a two-tone body (a greyer lower rim under a
- *   white shell), a white bezel ring round a glowing green screen crossed
- *   by a five-by-five grid of darker green lines, and a round button on a
- *   short stem at its top edge (`-d`), like a stopwatch's crown. Four
- *   yellow-orange dots sit on grid crossings, one at the centre, and blink
- *   in groups 0 to 3 of the `status` bank, each on a steady dim orange
- *   base (`s.signal`) that it never shows darker than, so a dot at the
- *   strobe's low reads dim orange, never dark; the screen is a steady
- *   `s.glow`. No text.
+ *   watch lying screen up: a greyer lower half under a white shell whose
+ *   bezel rises round a glowing green screen, crossed by a fine dark grid
+ *   of seven lines each way, and a round button on a short stem at its top
+ *   edge (`-d`), like a stopwatch's crown. A red triangle marks the middle.
+ *   Four round yellow-orange dots stand round it and blink in groups 0 to 3
+ *   of the `status` bank, each on a steady dim orange base (`s.signal`)
+ *   that it never shows darker than; the screen is a steady `s.glow`. No
+ *   text.
  * - The capsule case is a light grey tray with a dark foam top and a small
  *   latch at its front, its lid standing open upright at the back on a
  *   hinge barrel: grey outside, white inside, with a whiter label field
  *   carrying the maker's round C over its word (`CAPSULE_LOGO`,
  *   `MARKS.capsuleWord`) in dark blue. Five pill-shaped capsules stand in
  *   a row in the foam, each its own colour (`CAPSULE_TINTS`) over a white
- *   base ring, a small dark push button on top, and on a flat front facet
+ *   foot with a dark seam between them, a small dark push button on its
+ *   domed top, and on a flat front facet
  *   a small round C over its number (`MARKS.capsuleNumbers`). No glow.
  * - The reactor case is a black plinth with a brass plaque over its whole
  *   front carrying `MARKS.reactorPlaque` in dark letters, cut into three
  *   lines at its spaces (`PLAQUE_LINES`) so it reads from a close view. On
  *   the plinth a black post holds the palm-sized reactor upright, facing
- *   `+d`: a deep dark housing, a grey metal ring, ten glowing wedge
- *   segments round a bright blue-white core disc. The core breathes in
+ *   `+d`: a deep dark housing, a steel ring, ten glowing wedge
+ *   segments with ten copper coils between them, and a blue-white core in
+ *   a steel collar; a steel plate with three bolts closes its back. The core breathes in
  *   group 0 and the segments in group 1 of the `breathe` bank. A lattice
- *   of twelve thin pale bars draws the glass box round it, since the
+ *   of twelve thin pale green bars draws the glass box round it, since the
  *   renderer draws no translucent surface.
  */
 
@@ -41,9 +42,18 @@ import type { Surface } from "../../geometry";
 import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
 import { discOutline, yawed, type KitAt } from "../common";
-import { MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
+import { MARK_PROUD, textRows } from "../heroes/pixels";
 import { CAPSULE_LOGO, MARK_BLUE, MARKS } from "../marks";
-import { curioHalf, type CurioRecipe } from "./common";
+import {
+  curioHalf,
+  flatFace,
+  facetTint,
+  leaf,
+  pixelRects,
+  smoothLathe,
+  type CurioRecipe,
+  type Point,
+} from "./common";
 
 /** Every curio in this file is built in this frame, at the origin. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
@@ -79,11 +89,15 @@ function cylinderAlongD(
 /** The radar's shell: a clean white. */
 const RADAR_WHITE: Rgb = [0.92, 0.92, 0.9];
 /** The radar's lower rim: the same white in shade, so the shell reads as two halves. */
-const RADAR_RIM: Rgb = [0.74, 0.75, 0.74];
+const RADAR_RIM: Rgb = [0.58, 0.59, 0.58];
 /** The screen's glowing green. */
-const RADAR_SCREEN: Rgb = [0.15, 0.55, 0.25];
-/** The grid lines: a darker green over the screen. */
-const RADAR_GRID: Rgb = [0.04, 0.26, 0.1];
+const RADAR_SCREEN: Rgb = [0.17, 0.64, 0.24];
+/** The grid lines: a near black green over the screen. */
+const RADAR_GRID: Rgb = [0.01, 0.07, 0.03];
+/** The marker in the middle: a red. */
+export const RADAR_MARKER: Rgb = [0.85, 0.05, 0.04];
+/** The crown's stem and cap: a mid grey. */
+const RADAR_STEEL: Rgb = [0.5, 0.51, 0.52];
 /**
  * A dot's steady base: a dim orange `s.signal` under each blinking dot,
  * a little wider than the dot, so the dot never reads dark.
@@ -102,140 +116,127 @@ const RADAR_DOT: Rgb = [3.4, 1.6, 0.2];
 const RADAR_D = 0.005;
 /** The body's radius and the screen's. */
 const RADAR_R = 0.04;
-const SCREEN_R = 0.032;
-/** The shell's top, the screen's top and the grid's top. */
-const SHELL_TOP = 0.022;
-const SCREEN_TOP = 0.0235;
-const GRID_TOP = 0.0245;
-/** The grid's line spacing and width: five lines each way. */
-const GRID_STEP = 0.011;
-const GRID_W = 0.0014;
-/** A dot's side, its bottom (sunk in its base) and its top. */
-const DOT = 0.0065;
-const DOT_BOTTOM = 0.025;
-const DOT_TOP = 0.0266;
-/** A dot's base: its side and its top, under the dot's top so no face is shared. */
-const DOT_BASE_SIDE = 0.0075;
-const DOT_BASE_TOP = 0.0255;
-/** The dots, `[a, d]` from the screen's centre in grid steps, the first at the centre. */
+const SCREEN_R = 0.0325;
+/** Facets round the radar. */
+const RADAR_SIDES = 24;
+/** The bezel's highest edge: its radius, and its top, the curio's top. */
+const BEZEL_R = 0.0355;
+const RADAR_TOP = 0.03;
+/** The screen's top, sunk in the bezel, and the grid's height over it. */
+const SCREEN_TOP = 0.025;
+const GRID_TOP = 0.0255;
+/** The grid's line spacing and width: seven lines each way. */
+const GRID_STEP = 0.0086;
+const GRID_W = 0.0011;
+/** A dot's radius, its bottom (sunk in its base) and its top. */
+const DOT_R = 0.0024;
+const DOT_BOTTOM = 0.0262;
+const DOT_TOP = 0.0276;
+/** A dot's base: its radius and its top, under the dot's top so no face is shared. */
+const DOT_BASE_R = 0.0031;
+const DOT_BASE_TOP = 0.0267;
+/** The middle marker's height. */
+const MARKER_H = 0.0262;
+/** The dots, `[a, d]` from the screen's centre in metres. */
 const DOTS: readonly (readonly [number, number])[] = [
-  [0, 0],
-  [1, -1],
-  [-2, 1],
-  [1, 2],
+  [0.0125, -0.0165],
+  [-0.0185, -0.006],
+  [0.019, 0.0105],
+  [-0.0085, 0.0195],
 ];
 
 const treasureRadar: CurioRecipe = ({ k, kitAt, s }) => {
-  const white = s.tinted(RADAR_WHITE);
-  // The shell: a greyer lower rim, then the white upper half.
-  k.lathe(
-    0,
-    RADAR_D,
+  const white = facetTint(s, RADAR_WHITE);
+  const rim = facetTint(s, RADAR_RIM);
+  const round = (
+    points: readonly (readonly [number, number])[],
+    c: Surface,
+  ) => {
+    smoothLathe(kitAt, 0, RADAR_D, points, RADAR_SIDES, c);
+  };
+  // The shell: a greyer lower half, a groove, the white upper half and the
+  // bezel that rises round the screen, its top the curio's top.
+  round(
     [
       [0, 0],
-      [RADAR_R - 0.004, 0],
-      [RADAR_R, 0.004],
-      [RADAR_R, 0.009],
+      [RADAR_R - 0.007, 0],
+      [RADAR_R - 0.001, 0.005],
+      [RADAR_R - 0.001, 0.0095],
+      [RADAR_R - 0.0025, 0.0105],
     ],
-    16,
-    s.tinted(RADAR_RIM),
+    rim,
   );
-  k.lathe(
-    0,
-    RADAR_D,
+  round(
     [
-      [RADAR_R, 0.009],
-      [RADAR_R, 0.019],
-      [RADAR_R - 0.003, SHELL_TOP],
-      [0, SHELL_TOP],
+      [RADAR_R - 0.0025, 0.0105],
+      [RADAR_R, 0.0115],
+      [RADAR_R, 0.018],
+      [RADAR_R - 0.0025, 0.025],
+      [BEZEL_R, RADAR_TOP],
+      [SCREEN_R, RADAR_TOP - 0.0015],
+      [SCREEN_R, SCREEN_TOP - 0.001],
     ],
-    16,
     white,
   );
-  // The screen, glowing, and its grid.
+  // The screen, glowing, and its fine grid.
   k.cylinder(
     0,
     RADAR_D,
-    SHELL_TOP,
+    SCREEN_TOP - 0.004,
     SCREEN_TOP,
-    SCREEN_R,
-    16,
+    SCREEN_R + 0.0005,
+    RADAR_SIDES,
     s.glow(RADAR_SCREEN),
   );
-  const grid = s.tinted(RADAR_GRID);
+  const line = leaf(kitAt, GRID_TOP, facetTint(s, RADAR_GRID));
   const w = GRID_W / 2;
-  for (let i = -2; i <= 2; i++) {
+  for (let i = -3; i <= 3; i++) {
     const o = i * GRID_STEP;
-    const half = Math.sqrt(SCREEN_R * SCREEN_R - o * o) - 0.001;
-    k.box(
-      o - w,
-      o + w,
-      RADAR_D - half,
-      RADAR_D + half,
-      SCREEN_TOP,
-      GRID_TOP,
-      grid,
-    );
-    k.box(
-      -half,
-      half,
-      RADAR_D + o - w,
-      RADAR_D + o + w,
-      SCREEN_TOP,
-      GRID_TOP,
-      grid,
-    );
+    const half = Math.sqrt(SCREEN_R * SCREEN_R - o * o) - 0.0008;
+    line(o - w, o + w, RADAR_D - half, RADAR_D + half);
+    line(-half, half, RADAR_D + o - w, RADAR_D + o + w);
   }
-  // The dots on grid crossings, each its own status group, each on its
-  // steady dim orange base.
-  const c = DOT / 2;
-  const cb = DOT_BASE_SIDE / 2;
-  DOTS.forEach(([ga, gd], i) => {
-    const a = ga * GRID_STEP;
-    const d = RADAR_D + gd * GRID_STEP;
-    k.box(
-      a - cb,
-      a + cb,
-      d - cb,
-      d + cb,
+  // Where the holder stands: a red triangle in the middle.
+  flatFace(
+    kitAt,
+    [
+      [0, RADAR_D - 0.0042, MARKER_H],
+      [0.0038, RADAR_D + 0.003, MARKER_H],
+      [-0.0038, RADAR_D + 0.003, MARKER_H],
+    ],
+    [0, RADAR_D, 0],
+    facetTint(s, RADAR_MARKER),
+  );
+  // The dots, each its own status group, each on its steady dim orange base.
+  DOTS.forEach(([a, z], i) => {
+    const d = RADAR_D + z;
+    k.cylinder(
+      a,
+      d,
       SCREEN_TOP,
       DOT_BASE_TOP,
+      DOT_BASE_R,
+      8,
       s.signal(DOT_BASE),
     );
-    k.box(
-      a - c,
-      a + c,
-      d - c,
-      d + c,
-      DOT_BOTTOM,
-      DOT_TOP,
-      s.blink(RADAR_DOT, i),
-    );
+    k.cylinder(a, d, DOT_BOTTOM, DOT_TOP, DOT_R, 8, s.blink(RADAR_DOT, i));
   });
-  // The bezel ring round the screen, its top the curio's top.
-  k.ring(0, RADAR_D, 0.026, 0.035, 0.004, 6, 16, white, "up");
-  // The crown at the top edge: a short stem and a round button.
+  // The crown at the top edge: a stem in a collar, and a round button.
   const back = RADAR_D - RADAR_R;
-  cylinderAlongD(
-    kitAt,
-    0,
-    0.011,
-    back + 0.002,
-    back - 0.006,
-    0.0038,
-    8,
-    s.tinted(RADAR_RIM),
-  );
-  cylinderAlongD(
-    kitAt,
-    0,
-    0.011,
-    back - 0.006,
-    back - 0.015,
-    0.0068,
-    10,
-    white,
-  );
+  const along = (
+    d0: number,
+    d1: number,
+    r: number,
+    sides: number,
+    c: Surface,
+  ) => {
+    cylinderAlongD(kitAt, 0, 0.0145, back - d0, back - d1, r, sides, c);
+  };
+  const steel = s.tinted(RADAR_STEEL);
+  along(-0.003, 0.0015, 0.0085, 10, s.tinted(RADAR_WHITE));
+  along(0.0015, 0.0065, 0.0042, 8, steel);
+  along(0.0065, 0.0125, 0.0085, 12, s.tinted(RADAR_WHITE));
+  along(0.0125, 0.0148, 0.0062, 12, steel);
 };
 
 // --- Capsule case ------------------------------------------------------------
@@ -270,24 +271,30 @@ const RING_WHITE: Rgb = [0.97, 0.97, 0.95];
 const CAPSULE_AS: readonly number[] = [-0.068, -0.034, 0, 0.034, 0.068];
 const CAPSULE_D = 0.005;
 /** The capsule's radius at its widest, and its facets. */
-const CAPSULE_R = 0.013;
-const CAPSULE_SIDES = 8;
-/** The capsule's profile, `[r, h]`, bottom to top: a pill with a domed top. */
-const CAPSULE_PROFILE: readonly (readonly [number, number])[] = [
-  [0, 0.03],
-  [0.012, 0.033],
-  [CAPSULE_R, 0.045],
-  [CAPSULE_R, 0.085],
-  [0.012, 0.095],
-  [0, 0.098],
+const CAPSULE_R = 0.0135;
+const CAPSULE_SIDES = 10;
+/** The height where a capsule's white foot ends and its colour starts. */
+const CAPSULE_SEAM = 0.054;
+/** A capsule's white foot and its coloured, domed top, `[r, h]`, bottom to top. */
+const CAPSULE_FOOT: readonly (readonly [number, number])[] = [
+  [0.0095, 0.034],
+  [CAPSULE_R, 0.0405],
+  [CAPSULE_R, CAPSULE_SEAM],
+];
+const CAPSULE_TOP: readonly (readonly [number, number])[] = [
+  [CAPSULE_R, CAPSULE_SEAM],
+  [CAPSULE_R, 0.0855],
+  [0.0112, 0.0925],
+  [0.0065, 0.0965],
+  [0, 0.0975],
 ];
 /** The depth of a capsule's flat front facet: the lathe is turned half a facet so a face, not an edge, looks at `+d`. */
 const CAPSULE_FACE = CAPSULE_D + CAPSULE_R * Math.cos(Math.PI / CAPSULE_SIDES);
 /** A capsule's mark: the round C's pixel and top, the number's pixel and top. */
-const CAP_LOGO_PX = 0.0008;
-const CAP_LOGO_TOP = 0.09;
+const CAP_LOGO_PX = 0.0007;
+const CAP_LOGO_TOP = 0.0835;
 const CAP_NUM_PX = 0.0018;
-const CAP_NUM_TOP = 0.078;
+const CAP_NUM_TOP = 0.0722;
 /** The lid's mark: the round C's pixel and top, the word's pixel and top. */
 const LID_LOGO_PX = 0.0045;
 const LID_LOGO_TOP = 0.1495;
@@ -308,9 +315,16 @@ function markAt(
   d: number,
   s: Surface,
 ): void {
-  pixelPanel(k, rows, a - widthOf(rows, px) / 2, h1, px, d, (ch) =>
-    ch === "." ? null : s,
-  );
+  const left = a - widthOf(rows, px) / 2;
+  for (const c of pixelRects(rows.map((r) => r.replace(/[^.]/g, "#"))))
+    k.panel(
+      left + c.col * px,
+      left + (c.col + c.len) * px,
+      d,
+      h1 - (c.row + c.rows) * px,
+      h1 - c.row * px,
+      s,
+    );
 }
 
 const capsuleCase: CurioRecipe = ({ k, kitAt, s }) => {
@@ -336,18 +350,20 @@ const capsuleCase: CurioRecipe = ({ k, kitAt, s }) => {
   CAPSULE_AS.forEach((a, i) => {
     const tint = CAPSULE_TINTS[i] ?? RING_WHITE;
     const kc = kitAt(yawed(ORIGIN, a, CAPSULE_D, Math.PI / CAPSULE_SIDES));
-    kc.lathe(0, 0, CAPSULE_PROFILE, CAPSULE_SIDES, s.tinted(tint));
+    kc.lathe(0, 0, CAPSULE_FOOT, CAPSULE_SIDES, s.tinted(RING_WHITE));
+    kc.lathe(0, 0, CAPSULE_TOP, CAPSULE_SIDES, s.tinted(tint));
+    // The dark seam between the two halves.
     kc.lathe(
       0,
       0,
       [
-        [CAPSULE_R + 0.0002, 0.03],
-        [CAPSULE_R + 0.0002, 0.05],
+        [CAPSULE_R + 0.0004, CAPSULE_SEAM - 0.0012],
+        [CAPSULE_R + 0.0004, CAPSULE_SEAM + 0.0012],
       ],
       CAPSULE_SIDES,
-      s.tinted(RING_WHITE),
+      dark,
     );
-    k.cylinder(a, CAPSULE_D, 0.095, 0.102, 0.004, 8, dark);
+    k.cylinder(a, CAPSULE_D, 0.0955, 0.1015, 0.0045, 8, dark);
     const front = CAPSULE_FACE + MARK_PROUD;
     markAt(k, CAPSULE_LOGO, a, CAP_LOGO_TOP, CAP_LOGO_PX, front, blue);
     markAt(
@@ -393,15 +409,18 @@ const capsuleCase: CurioRecipe = ({ k, kitAt, s }) => {
 const CASING: Rgb = [0.05, 0.05, 0.05];
 /** The plinth's top slab and the reactor's housing: black a shade lighter, so the edges read. */
 const CASING_TOP: Rgb = [0.11, 0.11, 0.12];
-/** The reactor's ring: a dark grey metal. */
-const REACTOR_RING: Rgb = [0.42, 0.43, 0.46];
-/** The core's bright blue-white. */
-const CORE: Rgb = [0.55, 0.8, 0.98];
-/** The segments: the core's blue, a little deeper. */
-const SEGMENT: Rgb = [0.4, 0.7, 0.95];
+/** The reactor's rings: a bright steel. */
+const REACTOR_RING: Rgb = [0.7, 0.72, 0.76];
+/** The coils' copper, and the dark gaps between their turns. */
+export const COPPER: Rgb = [0.78, 0.4, 0.2];
+const COPPER_GAP: Rgb = [0.3, 0.13, 0.06];
+/** The core's blue-white, below what burns out to plain white. */
+const CORE: Rgb = [0.34, 0.66, 0.84];
+/** The segments: the core's blue, deeper. */
+const SEGMENT: Rgb = [0.16, 0.5, 0.74];
 
 /** The glass lattice's pale tint: found by the tests, so no other part shares it. */
-export const GLASS_EDGE: Rgb = [0.8, 0.88, 0.92];
+export const GLASS_EDGE: Rgb = [0.62, 0.86, 0.8];
 /** The plaque's pale brass: found by the tests, so no other part shares it. */
 export const PLAQUE: Rgb = [0.75, 0.65, 0.4];
 /** The plaque's letters: a dark engraved brown on the brass. */
@@ -421,10 +440,13 @@ const PLAQUE_PX = 0.0033;
 const LINE_GAP = 1;
 /** The reactor's centre height and its ring's radius and tube. */
 const REACTOR_H = 0.14;
-const RING_R = 0.038;
-const RING_TUBE = 0.009;
+const RING_R = 0.0445;
+const RING_TUBE = 0.0065;
+/** The coils round the light: how many, and the band `[r0, r1]` they stand on. */
+const COILS = 10;
+const COIL_R = [0.0195, 0.0405] as const;
 /** The reactor's round housing behind its ring: its radius and its back, so it reads as deep as the original from the side. */
-const HOUSING_R = 0.042;
+const HOUSING_R = 0.047;
 const HOUSING_BACK = -0.024;
 /** The glass box's half width and its bars' side. */
 const GLASS_HALF = 0.075;
@@ -471,7 +493,7 @@ export const PLAQUE_LINES: readonly (readonly string[])[] = (() => {
   );
 })();
 
-const reactorCase: CurioRecipe = ({ k, s }) => {
+const reactorCase: CurioRecipe = ({ k, kitAt, s }) => {
   const { hw, hd, top } = curioHalf("reactor-case", 0);
   const casing = s.tinted(CASING);
   const casingTop = s.tinted(CASING_TOP);
@@ -528,31 +550,75 @@ const reactorCase: CurioRecipe = ({ k, s }) => {
     REACTOR_H,
     RING_R,
     RING_TUBE,
-    6,
+    5,
     16,
     s.tinted(REACTOR_RING),
     "inward",
   );
-  const segments = 10;
-  const step = (2 * Math.PI) / segments;
-  for (let i = 0; i < segments; i++) {
-    const t0 = i * step + step * 0.12;
-    const t1 = (i + 1) * step - step * 0.12;
-    const at = (r: number, t: number) =>
-      [r * Math.cos(t), REACTOR_H + r * Math.sin(t)] as const;
+  // Ten lit segments, and over the gaps between them ten copper coils,
+  // each with the dark gaps between its turns.
+  const step = (2 * Math.PI) / COILS;
+  const at = (r: number, t: number): [number, number] => [
+    r * Math.cos(t),
+    REACTOR_H + r * Math.sin(t),
+  ];
+  const wedge = (r0: number, r1: number, t0: number, t1: number) => [
+    at(r0, t0),
+    at(r1, t0),
+    at(r1, t1),
+    at(r0, t1),
+  ];
+  const [r0, r1] = COIL_R;
+  const gap = facetTint(s, COPPER_GAP);
+  for (let i = 0; i < COILS; i++) {
+    const t0 = (i + 0.25) * step;
     k.extrude(
-      [at(0.0225, t0), at(0.0305, t0), at(0.0305, t1), at(0.0225, t1)],
+      wedge(0.023, 0.0375, t0 - 0.02, t0 + step * 0.5 + 0.02),
       0.004,
-      0.01,
+      0.008,
       s.blink(SEGMENT, 1),
     );
+    const c0 = (i + 0.75) * step;
+    const c1 = c0 + step * 0.5;
+    k.extrude(wedge(r0, r1, c0, c1), 0.004, 0.0125, s.tinted(COPPER));
+    for (const f of [0.3, 0.62]) {
+      const r = r0 + f * (r1 - r0);
+      flatFace(
+        kitAt,
+        wedge(r, r + 0.0018, c0, c1).map(([a, h]): Point => [a, 0.013, h]),
+        [0, 0, REACTOR_H],
+        gap,
+      );
+    }
   }
+  // The core in its steel collar.
+  const steel = s.tinted(REACTOR_RING);
+  k.extrude(discOutline(0, REACTOR_H, 0.0185, 14), 0.004, 0.0115, steel);
   k.extrude(
-    discOutline(0, REACTOR_H, 0.018, 12),
-    0.004,
-    0.012,
+    discOutline(0, REACTOR_H, 0.0145, 14),
+    0.0115,
+    0.0135,
     s.blink(CORE, 0),
   );
+  // The back: a steel plate with a dark hub and three bolts.
+  const rear = kitAt(yawed(ORIGIN, 0, 0, Math.PI));
+  const back = -HOUSING_BACK;
+  rear.extrude(discOutline(0, REACTOR_H, 0.034, 16), back, back + 0.003, steel);
+  rear.extrude(
+    discOutline(0, REACTOR_H, 0.015, 10),
+    back + 0.003,
+    back + 0.006,
+    casingTop,
+  );
+  for (let i = 0; i < 3; i++) {
+    const [a, h] = at(0.025, Math.PI / 2 + (i * 2 * Math.PI) / 3);
+    rear.extrude(
+      discOutline(a, h, 0.0035, 5),
+      back + 0.003,
+      back + 0.005,
+      casing,
+    );
+  }
   // The glass box: twelve thin pale bars on its edges.
   const glass = s.tinted(GLASS_EDGE);
   const g = GLASS_HALF;

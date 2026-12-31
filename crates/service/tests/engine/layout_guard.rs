@@ -188,6 +188,9 @@ pub(crate) fn fn_bodies() -> Vec<(String, String, String)> {
 #[test]
 fn every_domain_walk_asks_the_layout() {
     let allowed: &[(&str, &str)] = &[
+        // Goes through the GPU add-on's own folder in the state folder, to see
+        // whether a program still holds one of its files.
+        ("core/src/addon.rs", "file_in_use"),
         // Walks a folder that is about to be imported, before it is a domain.
         ("core/src/import.rs", "collect_entries"),
         // Lists every file under `reflections/`, hidden ones included, for
@@ -210,6 +213,13 @@ fn every_domain_walk_asks_the_layout() {
         (
             "remote/src/changes.rs",
             "the_walk_keeps_the_os_code_the_4395_check_reads",
+        ),
+        // Helpers of the `#[cfg(test)]` unit tests of the batched walk, over a
+        // temporary folder: the order of the entries is what they are after.
+        ("remote/src/changes.rs", "in_walk_order"),
+        (
+            "remote/src/changes.rs",
+            "the_stats_of_a_batched_walk_come_in_the_order_of_its_entries",
         ),
         // Lists every file of a Reflection folder that is about to be copied
         // and replaced, hidden and stray ones included: whatever the layout

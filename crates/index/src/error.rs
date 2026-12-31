@@ -251,6 +251,13 @@ pub enum IndexError {
     /// where a checkpoint that fails to build is not.
     #[error("contradiction model error: {0}")]
     NliFetch(String),
+    /// A model was refused on the device it was built for, with the reason
+    /// for the report. Only a candidate of the loader, from its build or its
+    /// warm-up, may return it: the loader takes it and goes on to the next way
+    /// to run the model. From candle on the CPU, the last way, it would reach
+    /// a person as an error.
+    #[error("model refused: {0}")]
+    Device(crate::device::CpuReason),
     /// A remote embedding endpoint returned an error or was unreachable.
     #[error("remote embedding error: {0}")]
     Remote(String),

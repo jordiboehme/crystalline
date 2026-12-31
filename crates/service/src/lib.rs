@@ -9,6 +9,10 @@
 //! the index) or in-process (a brief standalone open). The MCP tools, the ctl
 //! commands and the CLI data commands all funnel through that one engine.
 
+// A failed print is a panic, and these crates run in the daemon: use
+// `crystalline_core::say_err!` or a log line.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub(crate) mod agent_gate;
 pub(crate) mod automation_ctl;
 pub use automation_ctl::SKIP_RESTORE_COMMAND;
@@ -81,13 +85,13 @@ pub use claim::{
 };
 pub use client::{
     ROUTING_READ_ONLY_KEY, VirtualRouting, adopt_domain_names_direct, collect_orphaned_domains,
-    config_for_hint, config_for_report, configure, ctl_if_running, ctl_if_running_passive,
-    ctl_required, ctl_routed, ctl_routed_waiting, discard_rename_journal, domain_export,
-    domain_export_from_copy, domain_import, domain_remove, domain_rename, domain_review,
-    machine_rename_owner, name_report, origin_add, origin_changes, origin_discard, origin_resolve,
-    origin_share, origin_status, origin_update, origin_withdraw, register_in_document, run_mcp,
-    run_tool, scaffold_virtual_manifest, served_skills, skill_sightings, tags_retag, use_daemon,
-    virtual_routing_bullets,
+    config_for_hint, config_for_report, config_with_document, configure, ctl_if_running,
+    ctl_if_running_passive, ctl_required, ctl_routed, ctl_routed_waiting, discard_rename_journal,
+    domain_export, domain_export_from_copy, domain_import, domain_remove, domain_rename,
+    domain_review, machine_rename_owner, name_report, origin_add, origin_changes, origin_discard,
+    origin_resolve, origin_share, origin_status, origin_update, origin_withdraw,
+    register_in_document, run_mcp, run_tool, scaffold_virtual_manifest, served_skills,
+    skill_sightings, tags_retag, use_daemon, virtual_routing_bullets, virtual_routing_from_daemon,
 };
 pub use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 pub use crystalline_engine::config_read::load_yaml_without_values;
@@ -115,7 +119,7 @@ pub use crystalline_identity::scope::{
 };
 pub use crystalline_remote::ops::DiscardTarget;
 pub use daemon::EXIT_FENCED;
-pub use daemon::run_serve;
+pub use daemon::{begin_task_start, run_serve};
 pub use instance::{EXIT_LOCK_HELD, HttpBinding, LockHeld, ServeIntent, StartMode};
 pub use mcp::McpServer;
 pub use mcp_gate::{

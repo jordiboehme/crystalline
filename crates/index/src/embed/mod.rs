@@ -16,9 +16,10 @@ mod remote;
 #[cfg(feature = "bedrock-embeddings")]
 mod bedrock;
 #[cfg(feature = "local-embeddings")]
-mod local;
+pub(crate) mod local;
 #[cfg(feature = "local-embeddings")]
 mod modernbert;
+pub(crate) mod onnx_file;
 
 use std::path::PathBuf;
 
@@ -36,9 +37,15 @@ pub use chunk::{
     chunk_reflection, estimate_tokens, fingerprint,
 };
 pub use models::{
-    Architecture, LOCAL_MODELS, LocalModel, SnapshotChoice, cached_model_dirs, choose_snapshot,
-    hub_dir_name, line_similarity_floor, local_model, lookup_local_model, older_snapshot_warning,
-    prune_model_cache, remove_stale_model_lock_dirs, retire_older_snapshots, stale_model_lock_dirs,
+    Architecture, LOCAL_MODELS, LocalModel, OnnxFile, SnapshotChoice, cached_model_dirs,
+    choose_snapshot, hub_dir_name, line_similarity_floor, local_model, lookup_local_model,
+    older_snapshot_warning, prune_model_cache, remove_stale_model_lock_dirs,
+    retire_older_snapshots, stale_model_lock_dirs,
+};
+
+pub use onnx_file::{
+    AddOnModel, OnnxFileCheck, OnnxFileState, OnnxFilesLock, check_onnx_file, download_onnx_file,
+    lock_onnx_files, onnx_files_in_cache, remove_onnx_file, replace_onnx_file, settle_new_files,
 };
 
 /// How many chunks are embedded per provider call.
@@ -410,6 +417,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         }
     }
 
@@ -422,6 +430,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         }
     }
 
@@ -463,6 +472,7 @@ mod tests {
             region: Some("us-west-2".into()),
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         let err = provider_from_config(&cfg)
             .await
@@ -482,6 +492,7 @@ mod tests {
             region: Some("us-west-2".into()),
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@1024");
         cfg.dimensions = Some(512);

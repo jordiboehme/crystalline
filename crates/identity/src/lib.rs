@@ -4,6 +4,10 @@
 //! people use this server ([`usage`]). No HTTP surface and no engine live
 //! here; the engine and the JSON API both read these types.
 
+// A failed print is a panic, and these crates run in the daemon: use
+// `crystalline_core::say_err!` or a log line.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub mod account_match;
 pub mod auth_store;
 pub mod join;

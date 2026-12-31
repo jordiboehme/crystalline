@@ -30,20 +30,20 @@
  *   so the cargo gathers along the other walls and between the pads.
  * - **The pad stencils** (C17) are laid by `placeDecals` itself, so every
  *   pass that re-runs the decals keeps them.
- * - **The pad hero seam** (C18): `withPadHeroes` stands a given list of
- *   heroes in the hangar and re-runs the dressing, the curios and the
+ * - **The hero seam** (C18): `withHallHeroes` stands a given list of
+ *   heroes in a hangar or a deck hub and re-runs the dressing, the curios and the
  *   decals round them, as `withHeroes` does for an engram room.
- *   `hangarHeroes` is what the hangar heroes will be; it is empty until the
- *   prop round builds them. `generateDeck` ends a hangar with
- *   `withPadHeroes(room, [...room.heroes, ...hangarHeroes(room)])`, which
- *   changes nothing while the list is empty.
+ *   `hangarHeroes` draws them (0.43.0): each pad takes a ship at
+ *   `PAD_SHARE`, no kind twice, and one figure hangs over the aisle between
+ *   the pads in every hangar. `generateDeck` ends a hangar with
+ *   `withHallHeroes(room, [...room.heroes, ...hangarHeroes(room)])`.
  *
  * The generator side: it imports the seed, the folder helpers, the layout,
  * the passes it re-runs and the leaf `hangarShape.ts`; never `deck.ts` at
  * run time (which imports this module) and never the session's modules.
  */
 
-import { seedFor } from "../core/seed";
+import { createRng, seedFor } from "../core/seed";
 import { curioDraws, placeCurios } from "./curios";
 import { placeDecals } from "./decals";
 import { dressRoom } from "./dress";
@@ -51,8 +51,15 @@ import { folderSlug } from "./folders";
 import { gantryLegEdges } from "./hangarShape";
 import { HERO_ORDER } from "./heroes";
 import { wallSlots } from "./layout";
-import { NO_NEAR, edgeKey } from "./sites";
-import type { HangarSpec, Hero, RoomSpec, Side, WallSlot } from "./types";
+import { NO_NEAR, NO_RESERVE, edgeKey, type Reserved } from "./sites";
+import type {
+  HangarSpec,
+  Hero,
+  HeroKind,
+  RoomSpec,
+  Side,
+  WallSlot,
+} from "./types";
 
 /** One folder in this many is a hangar (M3 C13). */
 export const HANGAR_EVERY = 5;
@@ -159,14 +166,72 @@ export function hangarLayout(input: { rows: number; seed: number }): {
   };
 }
 
+/** Chance a pad carries a ship, each pad by its own draw. */
+export const PAD_SHARE = 2 / 3;
+
+/** The ships that land on the pads. */
+export type ShipKind = Extract<HeroKind, "sphere-ship" | "recruit-fighter">;
+
 /**
- * The heroes a hangar's pads carry (M3 C18): none until the prop round
- * builds the hangar heroes, which plug in here and stand through
- * `withPadHeroes`.
+ * A hangar's heroes with `ships[i]` on pad `i` (null for a free pad): each
+ * ship at its pad's centre, the fighter's nose to the entrance (south), where
+ * its canopy and its wings show, the sphere's hatch to the aisle between the
+ * pads, then the hanging figure at the hall's centre line, midway between the
+ * gantries, facing the entrance.
+ * Empty for a room that is no hangar. The canned hangar stands both ships
+ * through it.
+ */
+export function padHeroes(
+  room: RoomSpec,
+  ships: readonly (ShipKind | null)[],
+): Hero[] {
+  const hangar = room.hangar;
+  if (hangar === undefined) return [];
+  const middle = room.width / 2;
+  const out: Hero[] = [];
+  hangar.pads.forEach((pad, i) => {
+    const kind = ships[i] ?? null;
+    if (kind === null) return;
+    const x = (pad.x0 + pad.x1) / 2;
+    out.push({
+      kind,
+      variant: 0,
+      x,
+      y: (pad.y0 + pad.y1) / 2,
+      turn: kind === "recruit-fighter" ? 2 : x < middle ? 1 : 3,
+      seed: seedFor(room.seed, "pad-heroes", i),
+    });
+  });
+  const rows = hangar.gantries.map((g) => g.y + 0.5);
+  out.push({
+    kind: "hanging-eye",
+    variant: 0,
+    x: middle,
+    y: (Math.min(...rows) + Math.max(...rows)) / 2,
+    turn: 2,
+    seed: seedFor(room.seed, "pad-heroes", "hanging"),
+  });
+  return out;
+}
+
+/**
+ * The heroes a generated hangar gets beside its own (M3 C18): from one
+ * stream, `seedFor(room.seed, "pad-heroes", "draw")`, always in this order,
+ * the west pad's chance and the east pad's (`PAD_SHARE`), then one roll for
+ * the ship that is dealt first. The taken pads get the ships in that order,
+ * so no ship stands twice. The hanging figure is in every hangar.
  */
 export function hangarHeroes(room: RoomSpec): Hero[] {
-  void room;
-  return [];
+  const rng = createRng(seedFor(room.seed, "pad-heroes", "draw"));
+  const taken = [rng.chance(PAD_SHARE), rng.chance(PAD_SHARE)];
+  const deal: ShipKind[] =
+    rng.next() < 0.5
+      ? ["sphere-ship", "recruit-fighter"]
+      : ["recruit-fighter", "sphere-ship"];
+  return padHeroes(
+    room,
+    taken.map((take) => (take ? (deal.shift() ?? null) : null)),
+  );
 }
 
 /**
@@ -180,15 +245,20 @@ export function hangarHeroes(room: RoomSpec): Hero[] {
  * laid afresh, the pad stencils among them. Nothing else of the room
  * moves. The heroes are taken as given, so a caller that stands heroes on
  * the pads hands the room's own heroes with them (`[...room.heroes,
- * ...hangarHeroes(room)]`). `withPadHeroes(room, room.heroes)` is `room`
- * again.
+ * ...hangarHeroes(room)]`). `withHallHeroes(room, room.heroes)` is `room`
+ * again. `reserved` is what the room was furnished with: a deck hub hands
+ * its centre lane, so no prop is laid into it.
  */
-export function withPadHeroes(
+export function withHallHeroes(
   room: RoomSpec,
   heroes: readonly Hero[],
+  reserved: Reserved = NO_RESERVE,
 ): RoomSpec {
   const standing: RoomSpec = { ...room, heroes: [...heroes].sort(HERO_ORDER) };
-  const dressed: RoomSpec = { ...standing, props: dressRoom(standing) };
+  const dressed: RoomSpec = {
+    ...standing,
+    props: dressRoom(standing, reserved),
+  };
   const placed: RoomSpec = {
     ...dressed,
     curios: placeCurios(dressed, curioDraws(dressed), NO_NEAR),

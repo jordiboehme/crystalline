@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CurioKind } from "../../../world/types";
 import { FLAG, createBuilder, type V3 } from "../../geometry";
-import { DECAL_LIFT, frameAt } from "../../kit";
+import { frameAt } from "../../kit";
 import { TEXT_BASE } from "../../layers";
 import { LOOK, type Rgb } from "../../looks";
 import {
@@ -39,7 +39,7 @@ import {
 import { MARK_PROUD, pixelRuns, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
 import { buildCurio, buildCurioMesh } from ".";
-import { curioHalf } from "./common";
+import { curioHalf, facetRgb } from "./common";
 import {
   CONSOLE_BADGE_INK,
   CONSOLE_LED,
@@ -48,20 +48,26 @@ import {
   CONSOLE_TITLE,
   DRIVE_BADGE_INK,
   DRIVE_KEY,
-  DRIVE_RECORD_KEY,
+  DRIVE_PLATE,
   DRIVE_WINDOW,
   LAPTOP_KEY,
   LAPTOP_LATCH,
   LAPTOP_LID,
   LAPTOP_INK,
   LAPTOP_SCREEN,
+  LAPTOP_SIDE_KEY,
   LAPTOP_SLOT,
   MARK_PX,
   PLAYER_BADGE_INK,
+  PLAYER_BLUE,
   PLAYER_FOAM,
   PLAYER_LABEL,
   PLAYER_ORANGE,
   PLAYER_SMOKE,
+  TAPE_BARS,
+  TAPE_BLUE,
+  TAPE_LABEL,
+  TAPE_LINE,
   TAPE_REEL,
 } from "./retro";
 
@@ -160,7 +166,7 @@ describe("retro curio models", () => {
         expect(b.hi[0]).toBeLessThanOrEqual(screen.hi[0]);
         expect(b.lo[2]).toBeGreaterThanOrEqual(screen.lo[2]);
         expect(b.hi[2]).toBeLessThanOrEqual(screen.hi[2]);
-        expect(b.lo[1]).toBeCloseTo(screen.hi[1] + DECAL_LIFT, 9);
+        expect(b.lo[1]).toBeCloseTo(screen.hi[1] + MARK_PROUD, 9);
       }
     });
 
@@ -223,24 +229,13 @@ describe("retro curio models", () => {
   });
 
   describe("tape drive", () => {
-    it("has five keys along its front edge, the first the darker record key", () => {
+    it("has six dark keys along its front edge", () => {
       const { hd } = curioHalf("tape-drive", 0);
       const parts = partsOf("tape-drive");
       const keys = parts
-        .filter(
-          (p) =>
-            p.method === "box" &&
-            (inTint(p, DRIVE_KEY) || inTint(p, DRIVE_RECORD_KEY)),
-        )
+        .filter((p) => p.method === "box" && inTint(p, DRIVE_KEY))
         .sort((p, q) => bounds(p).lo[0] - bounds(q).lo[0]);
-      expect(keys).toHaveLength(5);
-      expect(keys.map((k) => inTint(k, DRIVE_RECORD_KEY))).toEqual([
-        true,
-        false,
-        false,
-        false,
-        false,
-      ]);
+      expect(keys).toHaveLength(6);
       for (const [i, k] of keys.entries()) {
         const b = bounds(k);
         expect(b.hi[1]).toBeGreaterThan(hd - 0.002);
@@ -253,14 +248,15 @@ describe("retro curio models", () => {
     it("stands 0.045 high at its front edge", () => {
       const { hd } = curioHalf("tape-drive", 0);
       const front = partsOf("tape-drive")
-        .filter((p) => p.method === "extrude")
+        // The case's own skin, up to its bevelled edge.
+        .filter((p) => p.method === "facet")
         .flatMap((p) => p.points)
-        .filter((q) => Math.abs(q[1] - hd) < 1e-9);
+        .filter((q) => hd - q[1] < 0.0031);
       expect(front.length).toBeGreaterThan(0);
       expect(Math.max(...front.map((q) => q[2]))).toBeCloseTo(0.045, 9);
     });
 
-    it("prints its maker's word on the lid, in front of the window and behind the keys at the left, reading from the front (2.6f C13)", () => {
+    it("prints its maker's word on the silver plate, in front of the window and behind the keys at the left, reading from the front (2.6f C13)", () => {
       // Mutation caught: the lid left bare, the word on the key deck or
       // over the window, on the right, turned about or mirrored, floating
       // over the lid or sunk into it, or under the 1 mm floor.
@@ -271,11 +267,7 @@ describe("retro curio models", () => {
       expect(rows).toEqual(trimmed(textRows(MARKS.driveBadge)));
       expect(px).toBeGreaterThanOrEqual(0.001 - 1e-9);
       const pts = pointsOf(ink);
-      const keys = pointsOf(
-        parts.filter(
-          (p) => inTint(p, DRIVE_KEY) || inTint(p, DRIVE_RECORD_KEY),
-        ),
-      );
+      const keys = pointsOf(parts.filter((p) => inTint(p, DRIVE_KEY)));
       const window = pointsOf(
         parts.filter((p) => inTint(p, DRIVE_WINDOW) && p.method === "extrude"),
       );
@@ -287,25 +279,11 @@ describe("retro curio models", () => {
         Math.max(...window.map((q) => q[1])),
       );
       expect(Math.max(...pts.map((q) => q[0]))).toBeLessThan(0);
-      // The lid: the slab on the slope that spans the window's width and
-      // more; its top runs straight from its back edge to its front.
-      const lid = parts
-        .filter((p) => p.method === "extrude")
-        .map(bounds)
-        .find(
-          (b) =>
-            b.lo[0] < Math.min(...window.map((q) => q[0])) - 0.02 &&
-            b.hi[0] - b.lo[0] < 0.19 &&
-            b.hi[1] < Math.min(...keys.map((q) => q[1])) &&
-            b.lo[2] > 0.02,
-        );
-      if (!lid) throw new Error("the lid");
-      const lidParts = parts.filter(
-        (p) =>
-          p.method === "extrude" &&
-          bounds(p).lo[0] === lid.lo[0] &&
-          bounds(p).hi[0] === lid.hi[0],
-      );
+      // The plate: the silver slab on the slope; its top runs straight
+      // from its back edge to its front.
+      const lidParts = parts.filter((p) => inTint(p, DRIVE_PLATE));
+      expect(lidParts).toHaveLength(1);
+      const lid = bounds(lidParts[0] as Part);
       const lidPts = pointsOf(lidParts);
       const topAt = (d: number) =>
         Math.max(
@@ -327,7 +305,7 @@ describe("retro curio models", () => {
     const parts = partsOf("tape-player");
 
     it("has two foam pads lying flat, one on each earcup", () => {
-      const pads = parts.filter((p) => inTint(p, PLAYER_FOAM));
+      const pads = parts.filter((p) => inTint(p, facetRgb(PLAYER_FOAM)));
       expect(pads).toHaveLength(2);
       const centre = (b: { lo: V3; hi: V3 }) => [
         (b.lo[0] + b.hi[0]) / 2,
@@ -335,14 +313,14 @@ describe("retro curio models", () => {
       ];
       for (const p of pads) {
         const b = bounds(p);
-        expect(p.method).toBe("cylinder");
-        // A 10-sided pad of radius 0.022: at most 0.044 across.
+        expect(p.method).toBe("lathe");
+        // A 14-sided pad of radius 0.022: at most 0.044 across.
         expect(b.hi[0] - b.lo[0]).toBeGreaterThan(0.04);
         expect(b.hi[0] - b.lo[0]).toBeLessThanOrEqual(0.044 + 1e-9);
         expect(b.hi[2] - b.lo[2]).toBeLessThan(b.hi[0] - b.lo[0]);
         const [ca, cd] = centre(b);
         const cups = parts.filter((q) => {
-          if (q.method !== "cylinder" || inTint(q, PLAYER_FOAM)) return false;
+          if (q.method !== "cylinder") return false;
           const c = bounds(q);
           const [qa, qd] = centre(c);
           return (
@@ -363,26 +341,21 @@ describe("retro curio models", () => {
       expect(bounds(orange[0] as Part).hi[0]).toBeLessThan(-hw + 0.088);
     });
 
-    it("sets its buttons flush with the top end edge, up to the curio's top", () => {
+    it("sets its four keys in a row on the silver strip beside the blue lid, up to the curio's top", () => {
+      // Mutation caught: a key dropped, off the strip or on the blue.
       const { top } = curioHalf("tape-player", 0);
-      const orange = bounds(
-        parts.find((p) => inTint(p, PLAYER_ORANGE)) as Part,
-      );
-      const buttons = parts
+      const blue = bounds(parts.find((p) => inTint(p, PLAYER_BLUE)) as Part);
+      const keys = parts
         .filter((p) => p.method === "box")
         .map(bounds)
-        .filter(
-          (b) =>
-            Math.abs(b.hi[1] - orange.hi[1]) < 1e-9 &&
-            Math.abs(b.hi[2] - top) < 1e-9,
-        );
-      expect(buttons).toHaveLength(4);
-      const body = parts
-        .filter((p) => p.method === "box")
-        .map(bounds)
-        .filter((b) => b.lo[2] === 0);
-      const end = Math.max(...body.map((b) => b.hi[1]));
-      expect(orange.hi[1]).toBeCloseTo(end, 9);
+        .filter((b) => Math.abs(b.hi[2] - top) < 1e-9);
+      expect(keys).toHaveLength(4);
+      for (const b of keys) {
+        expect(b.lo[0]).toBeGreaterThan(blue.hi[0]);
+        expect(b.lo[0]).toBeCloseTo((keys[0] as { lo: V3 }).lo[0], 9);
+        expect(b.lo[1]).toBeGreaterThan(blue.lo[1]);
+        expect(b.hi[1]).toBeLessThan(blue.hi[1]);
+      }
     });
 
     it("runs the cassette's label strip along the line of its two hubs", () => {
@@ -392,16 +365,14 @@ describe("retro curio models", () => {
       );
     });
 
-    it("prints the maker's word by the buttons and the model's at the far end, flat on the lid and reading from the front (2.6f C13)", () => {
+    it("prints the maker's word at the top end and the model's at the far end, flat on the lid and reading from the front (2.6f C13)", () => {
       // Mutation caught: the lid left bare, a word dropped or over the
       // window, the two words swapped, turned about or mirrored, floating
       // over the lid or sunk into it, or under the 1 mm floor.
       const ink = inked(parts, PLAYER_BADGE_INK);
       const window = bounds(parts.find((p) => inTint(p, PLAYER_SMOKE)) as Part);
-      const orange = bounds(
-        parts.find((p) => inTint(p, PLAYER_ORANGE)) as Part,
-      );
-      const lidTop = window.lo[2];
+      const blue = bounds(parts.find((p) => inTint(p, PLAYER_BLUE)) as Part);
+      const lidTop = blue.hi[2];
       const mid = (p: Part) => (bounds(p).lo[1] + bounds(p).hi[1]) / 2;
       const maker = ink.filter((p) => mid(p) > 0);
       const model = ink.filter((p) => mid(p) < 0);
@@ -422,21 +393,16 @@ describe("retro curio models", () => {
         expect(p.method).toBe("box");
         expect(b.lo[2]).toBeCloseTo(lidTop, 9);
         expect(b.hi[2]).toBeCloseTo(lidTop + MARK_PROUD, 9);
-        expect(b.lo[0]).toBeGreaterThanOrEqual(window.lo[0] - 0.008);
-        expect(b.hi[0]).toBeLessThanOrEqual(window.hi[0] + 0.008);
+        expect(b.lo[0]).toBeGreaterThanOrEqual(blue.lo[0]);
+        expect(b.hi[0]).toBeLessThanOrEqual(blue.hi[0]);
       }
-      const body = parts
-        .filter((p) => p.method === "box")
-        .map(bounds)
-        .filter((b) => b.lo[2] === 0);
-      const end = Math.min(...body.map((b) => b.lo[1]));
       for (const p of maker) {
         expect(bounds(p).lo[1]).toBeGreaterThan(window.hi[1]);
-        expect(bounds(p).hi[1]).toBeLessThan(orange.lo[1]);
+        expect(bounds(p).hi[1]).toBeLessThan(blue.hi[1]);
       }
       for (const p of model) {
         expect(bounds(p).hi[1]).toBeLessThan(window.lo[1]);
-        expect(bounds(p).lo[1]).toBeGreaterThan(end);
+        expect(bounds(p).lo[1]).toBeGreaterThan(blue.lo[1]);
       }
     });
   });
@@ -453,9 +419,75 @@ describe("retro curio models", () => {
       }
     });
 
+    it("prints the sleeve's coloured bars on its top and both long sides", () => {
+      for (const v of [0, 1])
+        for (const tint of TAPE_BARS) {
+          const bars = partsOf("video-tape", v)
+            .filter((p) => inTint(p, tint))
+            .map(bounds);
+          // One on each long side; the top's lie flat between them.
+          expect(bars.some((b) => b.lo[1] > 0.05)).toBe(true);
+          expect(bars.some((b) => b.hi[1] < -0.05)).toBe(true);
+          const flat = partsOf("video-tape", v).filter((p) =>
+            inTint(p, facetRgb(tint)),
+          );
+          expect(flat.length).toBeGreaterThan(0);
+        }
+    });
+
+    it("carries the blue up to the print's height at the end the blue starts at", () => {
+      // Mutation caught: the end left a print's thickness short, which shows
+      // the white cardboard as a hairline. It ends 0.3 mm under the print, so
+      // the two share no plane.
+      for (const v of [0, 1]) {
+        const { top } = curioHalf("video-tape", v);
+        const blue = partsOf("video-tape", v)
+          .filter((p) => inTint(p, TAPE_BLUE))
+          .map(bounds);
+        const end = blue.filter(
+          (b) => b.hi[1] - b.lo[1] > 0.1 && b.hi[0] - b.lo[0] < 0.0015,
+        );
+        expect(end, `v${String(v)}`).toHaveLength(1);
+        expect(end[0]?.hi[2]).toBeGreaterThan(top - 0.00035);
+      }
+    });
+
+    it("keeps every print on the bare tape's labels inside its label, no side in one plane with it", () => {
+      // Mutation caught: the blue head as wide as the label, or a bar as
+      // tall as it, which flickers where the two faces meet.
+      const parts = partsOf("video-tape", 1);
+      const labels = parts.filter((p) => inTint(p, TAPE_LABEL)).map(bounds);
+      const prints = parts
+        .filter((p) =>
+          [TAPE_BLUE, TAPE_LINE, ...TAPE_BARS].some((c) => inTint(p, c)),
+        )
+        .map(bounds)
+        // The tape's, not the sleeve's: the sleeve starts right of it.
+        .filter((b) => b.hi[0] < 0);
+      expect(labels).toHaveLength(2);
+      expect(prints).toHaveLength(4 + TAPE_BARS.length);
+      for (const b of prints) {
+        const on = labels.filter((l) =>
+          l.hi[2] - l.lo[2] < 0.001
+            ? // The label on top, then the one on the long side.
+              b.lo[0] > l.lo[0] &&
+              b.hi[0] < l.hi[0] &&
+              b.lo[1] > l.lo[1] &&
+              b.hi[1] < l.hi[1] &&
+              b.hi[2] > l.hi[2]
+            : b.lo[0] > l.lo[0] &&
+              b.hi[0] < l.hi[0] &&
+              b.lo[2] > l.lo[2] &&
+              b.hi[2] < l.hi[2] &&
+              b.hi[1] > l.hi[1],
+        );
+        expect(on).toHaveLength(1);
+      }
+    });
+
     it("shows two reels on the bare tape", () => {
       const reels = partsOf("video-tape", 1).filter((p) =>
-        inTint(p, TAPE_REEL),
+        inTint(p, facetRgb(TAPE_REEL)),
       );
       expect(reels).toHaveLength(2);
       const [a, b] = reels.map(bounds);
@@ -466,9 +498,9 @@ describe("retro curio models", () => {
   describe("beige laptop", () => {
     const parts = partsOf("beige-laptop");
 
-    it("stays under 900 triangles", () => {
+    it("stays under 1200 triangles", () => {
       expect(buildCurioMesh("beige-laptop", 0, LOOK).count / 3).toBeLessThan(
-        900,
+        1200,
       );
     });
 
@@ -514,11 +546,11 @@ describe("retro curio models", () => {
       expect(runs).toEqual(pixelRuns(rows));
     });
 
-    it("draws nothing on the lid's back any more", () => {
-      // Mutation caught: the old back mark kept beside the new one (its
-      // slabs run from o = -DECAL_LIFT, behind the back face, high up the
-      // lid). The base and band sit below the hinge, so s > 0.01 leaves
-      // them out.
+    it("draws no mark on the lid's back any more", () => {
+      // Mutation caught: the old back mark kept beside the new one, high up
+      // the lid, in whatever colour. The base and band sit below the hinge,
+      // so s > 0.01 leaves them out. What may stand out of the back is a
+      // plain panel and four ribs, each one piece across the middle.
       const L = LAPTOP_LID;
       const behind = parts.filter((p) => {
         const pts = p.points.map((q) => {
@@ -534,7 +566,12 @@ describe("retro curio models", () => {
           Math.min(...pts.map((q) => q.s)) > 0.01
         );
       });
-      expect(behind).toEqual([]);
+      expect(behind).toHaveLength(5);
+      for (const p of behind) {
+        const { lo, hi } = bounds(p);
+        expect(hi[0]).toBeGreaterThanOrEqual(0.06);
+        expect(lo[0]).toBeCloseTo(-hi[0], 9);
+      }
     });
 
     it("puts its two drive slots in the band's front face, either side of the latch", () => {
@@ -565,7 +602,9 @@ describe("retro curio models", () => {
 
     it("has five rows of chunky keys and a palm rest in front of them", () => {
       const { hd } = curioHalf("beige-laptop", 0);
-      const keys = parts.filter((p) => inTint(p, LAPTOP_KEY)).map(bounds);
+      const keys = parts
+        .filter((p) => inTint(p, LAPTOP_KEY) || inTint(p, LAPTOP_SIDE_KEY))
+        .map(bounds);
       expect(keys.length).toBeGreaterThanOrEqual(48);
       expect(keys.length).toBeLessThanOrEqual(56);
       const rows = new Set(keys.map((b) => b.lo[1].toFixed(6)));

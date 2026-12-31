@@ -203,6 +203,7 @@ pub(crate) async fn start_on_postgres(
     _ownership: &HeldOwnership,
     _instance_id: &str,
     _autostarted: bool,
+    _from_task: bool,
     _http_addr: Option<&str>,
     _shutdown: &watch::Sender<bool>,
     stop: StopFuture,
@@ -655,9 +656,13 @@ mod pg {
     /// point leaves the same way: the lock released when held, the record
     /// removed, `farewell` on the console and exit 0.
     ///
-    /// An `autostarted` daemon never waits: it tries the lock before it
-    /// binds or publishes anything, so no client attaches to it, and when
-    /// the lock is held it logs who owns the database and fails with
+    /// An `autostarted` daemon never waits as a standby: it tries the lock
+    /// before it binds or publishes anything, so no client attaches to it,
+    /// tries again for a bounded time while the holder has not announced
+    /// itself ([`crate::claim::AnnounceWait`], cut to
+    /// [`crate::instance::AUTOSTART_ANNOUNCE_WAIT`] unless the Windows
+    /// sign-in task started it, `from_task`), and when the lock is
+    /// held otherwise it logs who owns the database and fails with
     /// [`crate::instance::LockHeld`], which exits with
     /// [`crate::instance::EXIT_LOCK_HELD`].
     #[allow(
@@ -669,6 +674,7 @@ mod pg {
         ownership: &HeldOwnership,
         instance_id: &str,
         autostarted: bool,
+        from_task: bool,
         http_addr: Option<&str>,
         shutdown: &watch::Sender<bool>,
         mut stop: StopFuture,
@@ -690,16 +696,30 @@ mod pg {
             version: crystalline_core::VERSION.to_string(),
         };
         let owner = Arc::new(PgOwner::start(target, me).map_err(|e| anyhow::anyhow!("{e}"))?);
-        // An autostarted daemon tries the lock first and never waits: a
-        // client spawned it to serve, and a standby would serve it nothing.
+        let leaving = Leaving {
+            owner: owner.clone(),
+            ownership: ownership.clone(),
+            farewell,
+        };
+        // An autostarted daemon tries the lock first and is never a standby:
+        // a client spawned it to serve, and a standby would serve it nothing.
         let first = if autostarted {
-            match owner.try_acquire().await {
-                Ok(Acquired::Busy(row)) => {
+            let mut wait = crate::claim::AnnounceWait::for_autostart(from_task);
+            loop {
+                let row = match owner.try_acquire().await {
+                    Ok(Acquired::Busy(row)) => row,
+                    attempt => break Some(attempt),
+                };
+                let again = current_owner(row.as_ref()).is_none()
+                    && tokio::select! {
+                        again = wait.again(&described) => again,
+                        reason = &mut stop => leaving.leave("start", reason).await,
+                    };
+                if !again {
                     let message = crate::claim::pg::not_served_here(&described, row.as_ref());
                     tracing::error!("{message}");
                     return Err(anyhow::Error::new(crate::instance::LockHeld { message }));
                 }
-                attempt => Some(attempt),
             }
         } else {
             None
@@ -744,11 +764,6 @@ mod pg {
         };
         let ctl = tokio::spawn(standby_ctl(listener, view, shutdown.clone(), handover_rx));
 
-        let leaving = Leaving {
-            owner: owner.clone(),
-            ownership: ownership.clone(),
-            farewell,
-        };
         let attempt = match first {
             Some(attempt) => attempt,
             None => owner.try_acquire().await,
@@ -929,6 +944,8 @@ mod pg {
             );
             std::thread::sleep(hold);
         }
+        // The next start is a healthy one, so no bad end of the card.
+        crystalline_index::onnx::leave_card();
         crate::daemon::exit_with(crate::daemon::EXIT_FENCED);
     }
 
@@ -957,6 +974,8 @@ mod pg {
         /// never writing over a row this instance has not announced.
         async fn leave(self, phase: &str, reason: &str) -> ! {
             tracing::info!("{phase}: stopping ({reason})");
+            // The start beside this may have loaded a model already.
+            crystalline_index::onnx::leave_card();
             match tokio::time::timeout(RELEASE_WAIT, self.owner.release()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {

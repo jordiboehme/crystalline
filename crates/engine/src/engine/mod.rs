@@ -1036,6 +1036,23 @@ struct RoomScreenGate {
     release: std::sync::Arc<tokio::sync::Notify>,
 }
 
+/// The local changes a walk of a team domain's folder counted, for the
+/// daemon's status. `origin_status` (also behind Fluid's sync card), the
+/// change list, one change of it, a discard and the check of an automation run
+/// note one. A share, its preview, the plan of the team marker and
+/// `unshared_work_by` note none: a share compares with another base and may
+/// take selected files only.
+struct WalkCount {
+    /// The folder that was walked: a count of another one says nothing.
+    root: PathBuf,
+    changes: usize,
+    /// When the walk began, which tells the later of two walks; a wall clock
+    /// can be set back.
+    began: Instant,
+    /// The same moment for people.
+    at: Stamp,
+}
+
 /// The shared service engine.
 pub struct Engine {
     store: Arc<StoreLock<dyn Store>>,
@@ -1414,6 +1431,11 @@ pub struct Engine {
     // `report_walks_of`.
     digest_memories:
         std::sync::Mutex<HashMap<String, Arc<crystalline_remote::digests::DigestMemory>>>,
+    // The local changes the last `origin_status`, change list, discard or
+    // automation check of each team domain counted, by domain name; a share
+    // leaves none (see `WalkCount`). In memory only. The daemon's status shows
+    // them instead of walking the folder itself. See `note_walk_count`.
+    walk_counts: std::sync::Mutex<HashMap<String, WalkCount>>,
     // Per-domain lock serializing `origin_add`, `origin_update` and
     // `origin_status` against each other for one domain, so a connect and a
     // pull racing on the same domain never interleave. Created lazily, one
@@ -1506,6 +1528,7 @@ pub struct Engine {
     host_renew_failures: FailureWatch,
     pub(crate) coedit_save_failures: FailureWatch,
     team_record_failures: FailureWatch,
+    origin_state_failures: FailureWatch,
     // The engram files the syncs could not read, by domain and path, so a
     // broken file warns once while it stays broken, not on every sync
     // (`SyncReport::log_failed`).
@@ -2896,6 +2919,7 @@ impl Engine {
         provider: Option<Arc<dyn EmbeddingProvider>>,
         config_path: Option<PathBuf>,
     ) -> Engine {
+        take_acceleration(&config);
         let model_id = configured_model_id(config.embeddings.as_ref());
         let provider_name = configured_provider(&config);
         let chunk_params = ChunkParams::for_model(model_id.clone());
@@ -3032,6 +3056,7 @@ impl Engine {
             last_synced: std::sync::Mutex::new(HashMap::new()),
             index_memos: std::sync::Mutex::new(HashMap::new()),
             digest_memories: std::sync::Mutex::new(HashMap::new()),
+            walk_counts: std::sync::Mutex::new(HashMap::new()),
             reparsing: std::sync::Mutex::new(HashSet::new()),
             reparse_waits: std::sync::Mutex::new(HashMap::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
@@ -3063,6 +3088,7 @@ impl Engine {
             host_renew_failures: FailureWatch::new("host lock renewal"),
             coedit_save_failures: FailureWatch::new("co-editing save"),
             team_record_failures: FailureWatch::new("team record read"),
+            origin_state_failures: FailureWatch::new("origin state read"),
             unreadable_engrams: Default::default(),
             backup_held: Default::default(),
             backup_archived_logged: Default::default(),
@@ -3523,9 +3549,11 @@ impl Engine {
         }
     }
 
-    /// Hold the reparse of the next file domain a sync compares after a
-    /// parser change, before its first batch: it signals `entered` there and
-    /// waits for `release`. Lets a test see what goes on beside a reparse.
+    /// Hold the reparse of the next file domain a sync or a reindex compares
+    /// after a parser change, before its first batch: it signals `entered`
+    /// there and waits for `release`. The domain counts as being compared
+    /// then, so another sync leaves it alone. Lets a test see what goes on
+    /// beside a reparse.
     /// Armed for one domain and consumed by it, and compiled out of a
     /// released binary like the seams above.
     #[cfg(any(test, feature = "testing"))]
@@ -4622,6 +4650,18 @@ impl Engine {
         }
     }
 
+    /// The same for the count of `old`'s last walk, but once the
+    /// configuration holds `new`: until then a walk that ends can still note
+    /// one under `old`, and none after it (`note_walk_count`).
+    pub(crate) fn rekey_walk_count(&self, old: &str, new: &str) {
+        let mut counts = self.walk_counts.lock().unwrap();
+        if let Some(count) = counts.remove(old)
+            && counts.get(new).is_none_or(|kept| kept.began <= count.began)
+        {
+            counts.insert(new.to_string(), count);
+        }
+    }
+
     /// The memo and lock of `domain`'s index refresh, made on first use.
     pub(crate) fn index_memo(
         &self,
@@ -5276,6 +5316,7 @@ impl Engine {
         self.persisted = Some(persisted);
         let effective = self.effective_of(&self.file_config.read().unwrap())?;
         self.skills_serve = effective.skills_serve();
+        take_acceleration(&effective);
         *self.config.write().unwrap() = effective;
         Ok(self)
     }
@@ -5292,6 +5333,7 @@ impl Engine {
             self.overlay.apply(&file)
         });
         self.skills_serve = effective.skills_serve();
+        take_acceleration(&effective);
         *self.config.write().unwrap() = effective;
     }
 
@@ -9548,9 +9590,9 @@ impl Engine {
     /// registered domain (a domain registered after start included), and
     /// the names of the domains an environment variable defines. The
     /// database block is left out: a routing block never needs it, and a
-    /// Postgres url can carry a password. For `crystalline prompt system`
-    /// run inside an app package, whose own read of the config file can
-    /// open the package's private copy.
+    /// Postgres url can carry a password. For `crystalline prompt system`,
+    /// whose own read of the config file misses what a database holds and,
+    /// inside an app package, can open the package's private copy.
     pub fn routing_config(&self) -> (GlobalConfig, Vec<String>) {
         let mut cfg = self.reread_config().unwrap_or_else(|_| self.config());
         cfg.domains = self.registered_domain_entries();
@@ -9874,12 +9916,16 @@ impl Engine {
         self.host_renew_failures.forget(name);
         self.coedit_save_failures.forget(name);
         self.team_record_failures.forget(name);
+        self.origin_state_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
         self.reparse_waits.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
         self.digest_memories.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);
         self.discovered_domains.write().unwrap().remove(name);
+        // Once no registration is left, so that a walk that ends now notes
+        // nothing after it (`note_walk_count`).
+        self.walk_counts.lock().unwrap().remove(name);
         self.mark_names_stale();
         if let Some(tx) = &self.watch_tx {
             let _ = tx.send(WatchEvent::Remove(name.to_string()));
@@ -11725,6 +11771,13 @@ pub async fn open_standalone_with_store(
     Ok(engine)
 }
 
+/// Takes `embeddings.acceleration` for the process. The engine calls it while
+/// it is built, once for each layer of the configuration, so a change of the
+/// setting on a running engine waits for the next start.
+fn take_acceleration(config: &GlobalConfig) {
+    crystalline_index::device::set_acceleration_setting(config.acceleration_off());
+}
+
 /// The name of the configured embedding provider, `local` without a block.
 fn configured_provider(config: &GlobalConfig) -> String {
     config
@@ -11749,6 +11802,7 @@ pub async fn build_provider(config: &GlobalConfig) -> Option<Arc<dyn EmbeddingPr
                 region: None,
                 dimensions: None,
                 background_requests_per_minute: None,
+                acceleration: Default::default(),
             });
     match provider_from_config(&ecfg).await {
         Ok(p) => Some(Arc::from(p)),
@@ -14416,10 +14470,12 @@ fn json_to_yaml(v: &Value) -> YamlValue {
 struct DaemonReindexHooks<'a> {
     engine: &'a Engine,
     collab: bool,
-    /// The domains whose walk was not applied because another instance took
-    /// them over meanwhile, with the reason, for the run's answer.
+    /// The domains whose walk was not applied, because another instance took
+    /// them over meanwhile for example, and the ones whose reparse failed,
+    /// with the reason, for the run's answer.
     lost: std::sync::Mutex<Vec<Value>>,
-    /// The domains this run left out before walking them, with the reason.
+    /// The domains this run left out before walking them, and the ones whose
+    /// comparison it left to a running sync, with the reason.
     skipped: std::sync::Mutex<Vec<Value>>,
     /// [`Engine::walks_no_file_domain`]'s reason, when this engine walks none.
     anonymous: Option<String>,
@@ -14485,6 +14541,38 @@ impl ReindexHooks for DaemonReindexHooks<'_> {
         }
         self.engine.announce_report(name, report, None);
         self.engine.after_host_move_resolved(name, report);
+    }
+
+    /// The reparse of a sync, with its guards and its announcements: a domain
+    /// a sync compares right now is left to it and named as skipped, and what
+    /// this one leaves out is remembered. Never `None`, which would have the driver compare the
+    /// domain without them. A domain whose reparse failed is named in the
+    /// run's answer, and the run goes on. [`Engine::reindex`] holds the
+    /// takeover pass of every domain it walks.
+    async fn reparse(&self, name: &str, domain: DomainId, root: &Path) -> Option<SyncReport> {
+        let ran = self.engine.reparse_one_walked(name, domain, root, true);
+        let Some((report, end)) = ran.await else {
+            return Some(SyncReport::default());
+        };
+        match end {
+            sync::ReparseEnd::Done => {}
+            // A sync passes through here for a domain that is not behind too.
+            sync::ReparseEnd::Beside => {
+                let generation = self.engine.reader.parse_generation(domain).await;
+                if !generation.is_ok_and(|now| now >= crystalline_core::PARSE_GENERATION) {
+                    self.skipped.lock().unwrap().push(json!({
+                        "domain": name,
+                        "reason": "a sync still compares it after an update",
+                    }));
+                }
+            }
+            sync::ReparseEnd::Failed(why) => self
+                .lost
+                .lock()
+                .unwrap()
+                .push(json!({ "domain": name, "error": why })),
+        }
+        Some(report)
     }
 
     /// A walk of `name` was not applied: the run's answer names it, and when
@@ -15099,6 +15187,95 @@ mod lock_tests {
         assert_eq!(engine.unreadable_engrams.failing(), 1);
         engine.forget_domain("eng");
         assert_eq!(engine.unreadable_engrams.failing(), 0);
+    }
+
+    /// Of two walks that overlap, the one that began later has seen more, also
+    /// when the other one ends after it.
+    #[tokio::test]
+    async fn a_count_is_kept_for_the_registered_folder_and_the_latest_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = file_engine(&root).await;
+        let count = |name: &str| engine.last_walk_count(name, &root).map(|(n, _)| n);
+
+        let slow = Instant::now();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let quick = Instant::now();
+        engine.note_walk_count("eng", &root, quick, 2);
+        let (_, at) = engine.last_walk_count("eng", &root).unwrap();
+        engine.note_walk_count("eng", &root, slow, 1);
+        assert_eq!(engine.last_walk_count("eng", &root), Some((2, at)));
+
+        let later = Instant::now();
+        engine.note_walk_count("eng", &tmp.path().join("old"), later, 7);
+        engine.note_walk_count("gone", &root, later, 7);
+        assert_eq!(count("eng"), Some(2), "a walk of another folder");
+        assert_eq!(count("gone"), None, "no such domain");
+        engine.note_walk_count("eng", &root, later, 3);
+        assert_eq!(count("eng"), Some(3));
+    }
+
+    /// A domain whose saved origin state cannot be read is missing from the
+    /// status block. The log says so, once and not at every status. A domain
+    /// that has no state yet, or whose state is with another instance, is
+    /// missing too, but that is no failure, and no recovery either.
+    #[tokio::test]
+    async fn an_origin_state_the_status_cannot_read_is_logged_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut entry = DomainEntry::file(&root);
+        entry.origin = Some(crystalline_core::config::OriginConfig {
+            repo: "acme/kb".to_string(),
+            path: None,
+            branch: None,
+            poll_secs: None,
+        });
+        let mut config = GlobalConfig::default();
+        config.domains.insert("eng".to_string(), entry);
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let engine = Engine::new(Arc::new(StoreLock::new(store)), config, None, None)
+            .with_origins_dir(tmp.path().join("origins"))
+            .with_token_store_dir(tmp.path().join("token"));
+        let state_dir = engine.origin_state_dir("eng").unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        let logged = |level: &str| {
+            lines
+                .take()
+                .into_iter()
+                .filter(|l| l.contains(level) && l.contains("origin state read"))
+                .collect::<Vec<_>>()
+        };
+        let block = engine.origins_status_block().await;
+        assert_eq!(block["domains"], json!([]), "{block}");
+        assert_eq!(logged(""), Vec::<String>::new(), "there is no state yet");
+
+        std::fs::write(state_dir.join("state.json"), "not json").unwrap();
+        for expected in [1, 0, 0] {
+            let block = engine.origins_status_block().await;
+            assert_eq!(block["domains"], json!([]), "{block}");
+            let warned = logged("WARN");
+            assert_eq!(warned.len(), expected, "{warned:?}");
+            for line in warned {
+                assert!(
+                    line.contains("eng") && line.contains("state.json"),
+                    "{line}"
+                );
+            }
+        }
+
+        std::fs::remove_file(state_dir.join("state.json")).unwrap();
+        engine.origins_status_block().await;
+        assert_eq!(logged(""), Vec::<String>::new(), "nothing was read");
+
+        crystalline_remote::state::OriginState::new("acme/kb", "main")
+            .save(&state_dir)
+            .unwrap();
+        let block = engine.origins_status_block().await;
+        assert_eq!(block["domains"][0]["domain"], "eng", "{block}");
+        assert_eq!(logged("INFO").len(), 1, "it says that it can read again");
     }
 
     /// A heartbeat that finds its lock taken names who holds it now and

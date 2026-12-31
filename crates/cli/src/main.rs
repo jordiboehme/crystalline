@@ -16,12 +16,23 @@ use crystalline_core::config;
 use crystalline_core::text::plural;
 use crystalline_core::verify::{self, VerifyOptions};
 
+// A failed print to stderr must not stop a command between two writes
+// (issue #268), so these take the place of std's macros in every module
+// below: a line that cannot be written is dropped.
+macro_rules! eprintln {
+    ($($arg:tt)*) => { crystalline_core::say_err!($($arg)*) };
+}
+macro_rules! eprint {
+    ($($arg:tt)*) => { crystalline_core::say::err(format_args!($($arg)*)) };
+}
+
 mod agents;
 mod automation;
 mod cmd;
 mod desktop_bundle;
 mod desktop_state;
 mod doctor;
+mod gpu;
 mod harness_command;
 mod harness_files;
 mod hook;
@@ -254,6 +265,20 @@ enum Command {
     Model {
         #[command(subcommand)]
         command: ModelCommand,
+    },
+    /// Manage the optional GPU add-on (Windows on x64 processors only).
+    ///
+    /// The add-on is there to run the local models on a dedicated graphics
+    /// card, and faster on the CPU where no card fits. Crystalline works
+    /// without it, and whenever something about the add-on or the card is not
+    /// right the models run on the CPU.
+    /// `crystalline gpu status` says what is used and why.
+    ///
+    /// On every other system each of these commands says so in one line,
+    /// changes nothing and ends with exit code 2.
+    Gpu {
+        #[command(subcommand)]
+        command: GpuCommand,
     },
     /// Import a markdown knowledge base with YAML frontmatter into a domain.
     /// Pure file transformation: never touches the index, the socket or the
@@ -1632,6 +1657,135 @@ enum ModelCommand {
 }
 
 #[derive(Subcommand, Debug)]
+enum GpuCommand {
+    /// Download and install the add-on and the model files it needs.
+    ///
+    /// Says first what it downloads and how much, then asks. The add-on comes
+    /// from the GitHub release of this version, the model files from Hugging
+    /// Face. Every file is checked before it is used. It needs no account and
+    /// sends nothing. When all is there already, nothing is downloaded.
+    ///
+    /// The file of the contradiction model is large, so it is part of this
+    /// only while `evolve.contradictions` is on. When you switch that on
+    /// later, run this command again.
+    ///
+    /// Windows keeps the files of a running program in use, so a running
+    /// Crystalline is stopped before the files change. It finishes a share
+    /// that runs first, and this command never ends it by force: if it does
+    /// not end within 90 seconds, the add-on stays as it was. At the end the
+    /// command says what the next start does with the add-on.
+    ///
+    /// Exit codes: 0 installed, or nothing to do; 1 failed or not confirmed;
+    /// 2 there is no add-on for this system.
+    Install {
+        /// Install the add-on from this zip instead of the network. It must
+        /// be the add-on of this version of Crystalline.
+        #[arg(long, value_name = "ZIP")]
+        from: Option<PathBuf>,
+        /// Install without asking.
+        #[arg(long)]
+        yes: bool,
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Remove the add-on and the model files it needs.
+    ///
+    /// Stops a running Crystalline first, because Windows keeps the files of
+    /// a running program in use. If it does not end within 90 seconds,
+    /// nothing is removed. When nothing is installed, nothing is stopped. The
+    /// models themselves stay, and so does everything in a model folder of
+    /// your own (CRYSTALLINE_MODELS_DIR). The models then run on the CPU.
+    ///
+    /// Exit codes: 0 removed, or nothing to remove; 1 failed; 2 there is no
+    /// add-on for this system.
+    Remove {
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Show the add-on, the graphics cards and what each model runs on.
+    ///
+    /// With `--json` the answer is one object. Its names stay the same from
+    /// version to version, new ones may be added:
+    ///
+    /// addon: version, state (not_installed, other_version, damaged, ready),
+    /// found (other installed versions), folder, files (name, state, problem;
+    /// state is ok, missing, wrong_size, wrong_content, foreign or
+    /// unreadable).
+    ///
+    /// model_file: model, state (ok, missing, wrong_content, unreadable,
+    /// older_model, none_for_this_model, no_card_for_this_model, not_needed),
+    /// path. This is the embedding model. contradiction_model_file: the same
+    /// for the contradiction model, or null while evolve.contradictions is off.
+    ///
+    /// vc_runtime: usable, version, needed, files (name, state, version;
+    /// state is ok, missing, too_old or unreadable), problem, installer.
+    ///
+    /// developer_mode: off, on or unreadable, which counts as on.
+    ///
+    /// telemetry_off: whether the telemetry of ONNX Runtime is off in this
+    /// process. switched_off: who switched the graphics card off, or null.
+    ///
+    /// earlier_runs: bad_ends (with the last run, when it left the card
+    /// open), open, card_allowed.
+    ///
+    /// cards: name, vendor, provider, dedicated, video_memory_mb,
+    /// high_performance_place (from 0), adapter (changes with a restart of
+    /// Windows). cards_not_listed: why there is no list, or null. The list
+    /// is made in a process of its own, so a driver that ends it is a reason
+    /// here and not the end of this command.
+    ///
+    /// choice: needed_memory_mb, card, reason (why there is no card), for the
+    /// embedding model. contradiction_choice: the same for the contradiction
+    /// model, or null while evolve.contradictions is off. It needs its memory
+    /// beside that of the embedding model.
+    ///
+    /// daemon: running, answers (false when it runs and does not say its
+    /// status within a few seconds), models (kind, model, device, card_check;
+    /// device is null while the model is not loaded).
+    ///
+    /// card_check: what the check of the model on the graphics card measured,
+    /// or null when it is not there. card, adapter, largest_difference (between the
+    /// results and the expected ones), took_ms, proven (whether the memory
+    /// use showed that it was this card), memory_rise (of every card: name,
+    /// adapter, software, local_mb in its own memory, non_local_mb in the
+    /// memory of the computer), measured when the first of the models that
+    /// are on the card now was loaded.
+    ///
+    /// Exit codes: 0 shown, whatever it says; 1 failed; 2 there is no add-on
+    /// for this system.
+    #[command(verbatim_doc_comment)]
+    Status {
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// List the graphics cards for `gpu status`, as one line of JSON. It
+    /// loads the add-on, so it is a process of its own.
+    #[command(name = "list-cards", hide = true)]
+    ListCards {
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Try the graphics card again after runs on it that ended badly.
+    ///
+    /// When Crystalline ends badly twice while a model is on the graphics
+    /// card, it leaves the card alone. This command forgets those runs, so
+    /// the card is no longer closed because of them. It stops a running
+    /// Crystalline first. When no bad run is noted, nothing is stopped.
+    ///
+    /// Exit codes: 0 done, or nothing to forget; 1 failed; 2 there is no
+    /// add-on for this system.
+    Retry {
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum DomainCommand {
     /// Scaffold a MANIFEST.md at a domain root. Does not touch the config.
     Init {
@@ -2519,7 +2673,21 @@ impl std::fmt::Display for ExitWith {
 impl std::error::Error for ExitWith {}
 
 fn main() -> std::process::ExitCode {
-    // SAFETY: the first thing the process does, before clap, the tracing
+    // The optional GPU add-on's DLLs read these when they load or later, and
+    // are refused without them. The first is the documented switch for the
+    // telemetry of ONNX Runtime. The second is an internal signal of its own
+    // tests: onnxruntime.dll writes three events to the tracing of Windows at
+    // each load, and the documented switch does not stop them. The CI job
+    // gpu-addon looks for both kinds of telemetry.
+    // SAFETY: the first statement of the program, so no other thread exists
+    // that could read or write the environment. `runtime` reads it back.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    unsafe {
+        use crystalline_index::onnx::guard::{TELEMETRY_SWITCH, TRACING_SWITCH};
+        std::env::set_var(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1);
+        std::env::set_var(TRACING_SWITCH.0, TRACING_SWITCH.1);
+    }
+    // SAFETY: still the start of the process, before clap, the tracing
     // subscriber, any tokio runtime or any other thread starts, so nothing
     // else can read or write the environment while it is written. The daemon,
     // the MCP bridge and headless runs are this same binary and pass here too.
@@ -2818,6 +2986,9 @@ fn run() -> anyhow::Result<()> {
                 )
             }
         },
+        Some(Command::Gpu { command }) => {
+            on_runtime(move || async move { gpu::run(command, cli.json).await })
+        }
         Some(Command::Import(ImportArgs {
             src,
             domain,
@@ -2917,6 +3088,9 @@ fn run() -> anyhow::Result<()> {
             // daemon a client spawned: no new start mode an old reader would
             // fail to parse.
             let autostarted = autostarted || from_task;
+            if from_task {
+                crystalline_service::begin_task_start();
+            }
             // Point this process's temp location at the daemon's own scratch
             // directory before the runtime starts. It has to happen here, on the
             // only thread this process has so far: setting an environment
@@ -2926,7 +3100,12 @@ fn run() -> anyhow::Result<()> {
             // other's startup sweep. A failure is not fatal: the daemon then
             // spills to the system temp directory exactly as it did before.
             if let Err(e) = crystalline_service::temp_store::point_at_state_dir() {
-                eprintln!("crystalline: could not claim a scratch directory: {e}");
+                let line = format!("crystalline: could not claim a scratch directory: {e}");
+                if from_task {
+                    tracing::warn!("{line}");
+                } else {
+                    eprintln!("{line}");
+                }
             }
             match on_runtime(move || {
                 crystalline_service::run_serve(
@@ -2945,6 +3124,13 @@ fn run() -> anyhow::Result<()> {
             }) {
                 Ok(()) => Ok(()),
                 Err(err) => {
+                    // The sign-in task has no reader for the line on stderr.
+                    // A daemon that already runs is normal for it.
+                    if from_task && err.is::<crystalline_service::LockHeld>() {
+                        tracing::info!("this daemon is not needed: {err:#}");
+                    } else if from_task {
+                        tracing::error!("the daemon ended with an error: {err:#}");
+                    }
                     // A lost index lock gets its own exit code so a unit file
                     // can stop restarting on it (RestartPreventExitStatus).
                     // Matched by type, never by message text. `serve` alone:
@@ -2957,6 +3143,10 @@ fn run() -> anyhow::Result<()> {
                     {
                         eprintln!("Error: {err}");
                         std::process::exit(crystalline_service::EXIT_LOCK_HELD);
+                    }
+                    // `main` logs the error again when the logs are JSON.
+                    if from_task && crystalline_service::logging::json_logs() {
+                        return Err(ExitWith(1).into());
                     }
                     Err(err)
                 }
@@ -3053,7 +3243,8 @@ fn run() -> anyhow::Result<()> {
 
 /// Whether the stderr update hint may follow this command: not with
 /// `--json`, and never after a command a program reads or one that says it
-/// already (`status`, `doctor`, `update`): the daemon, the MCP bridge,
+/// already (`status`, `doctor`, `update`), nor after `gpu`, whose own last
+/// line matters: the daemon, the MCP bridge,
 /// hooks, the routing prompt, `ctl`, `verify`, the health probe, install and
 /// the hidden helpers. The hint itself still needs a terminal on stderr
 /// ([`update::print_hint`]).
@@ -3070,6 +3261,7 @@ fn hints_after(command: Option<&Command>, json: bool) -> bool {
                     | Command::Doctor(_)
                     | Command::Healthcheck { .. }
                     | Command::Update { .. }
+                    | Command::Gpu { .. }
                     | Command::HoldLock { .. }
                     | Command::DesktopBundle { .. }
                     | Command::DaemonTask { .. }
@@ -3116,6 +3308,15 @@ fn packaged_setup_step(command: &Command) -> Option<&'static str> {
         Command::Model {
             command: ModelCommand::Download { .. },
         } => Some("model download"),
+        Command::Gpu {
+            command: GpuCommand::Install { .. },
+        } => Some("gpu install"),
+        Command::Gpu {
+            command: GpuCommand::Remove { .. },
+        } => Some("gpu remove"),
+        Command::Gpu {
+            command: GpuCommand::Retry { .. },
+        } => Some("gpu retry"),
         Command::Doctor(DoctorArgs {
             merge_desktop_state: false,
             discard_rename: true,
@@ -4056,7 +4257,7 @@ async fn reindex_dispatch(
             print_value(&data, json);
             print_embed_scheduled(&data, json);
             print_embed_paused(&data, json);
-            Ok(())
+            cmd::reindex_failure(&data).map_or(Ok(()), Err)
         }
         // An index that will not open is the one failure where this verb has
         // something to say that the shared wording cannot: `--full` opens
@@ -5571,6 +5772,11 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             // standing shared - which is the opposite of what was asked for.
             // `--private` requires `--owner` at the clap level, so the pair is
             // either both present or both absent.
+            // Settings that cannot be read stop the command here too: closing
+            // the domain looks its registration up in them.
+            if private {
+                crystalline_service::config_with_document(config.as_deref()).await?;
+            }
             // A team domain whose access a GitHub App decides drops the owner
             // anyway (the connect records the domain private itself), so the
             // account is not required to exist there.
@@ -5583,6 +5789,7 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
                 }
                 _ => None,
             };
+            let team = origin.is_some();
             // The chosen name comes back from the dispatch rather than the
             // caller's own `name`, which may be absent: a nameless add lands
             // on a name worked out from the folder, and that is the name
@@ -5623,7 +5830,9 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
                 } else {
                     println!("{line}");
                 }
-            } else if let Some(owner) = closing {
+            } else if let Some(owner) = closing
+                && team
+            {
                 // The dispatch refused `--private` on an adopted registration
                 // before it printed anything; a domain that reaches this
                 // point is new.
@@ -6090,7 +6299,8 @@ async fn mcp_dispatch(
 /// derive one from.
 ///
 /// `private_owner` is `--private`'s owner: an adopted registration is refused
-/// with it before anything is printed.
+/// with it before anything is printed, and a new file or virtual domain is
+/// closed here, before it is indexed. A team domain is closed by the caller.
 ///
 /// Answers the name registered, whether it was adopted, and whether the
 /// connect recorded who may read it (a team domain on an instance with a
@@ -6180,6 +6390,9 @@ async fn domain_add_dispatch(
         {
             return Err(refuse_private_on_adopted(&name, owner, json));
         }
+        if let Some(owner) = private_owner {
+            members::close_new_domain(&name, owner, config.as_deref(), json).await?;
+        }
         let scaffold = crystalline_service::scaffold_virtual_manifest(
             &name,
             &markdown,
@@ -6227,6 +6440,11 @@ async fn domain_add_dispatch(
         && adopted
     {
         return Err(refuse_private_on_adopted(&chosen_name, owner, json));
+    }
+    // Closed before it is indexed, so nobody else reads it meanwhile and an
+    // index that fails leaves it private.
+    if let Some(owner) = private_owner {
+        members::close_new_domain(&chosen_name, owner, config.as_deref(), json).await?;
     }
     if no_sync {
         cmd::print_domain_add_no_sync(&chosen_name, &abs, adopted, shadowed.as_deref(), json);
@@ -6319,8 +6537,13 @@ async fn domain_add_origin_dispatch(
     // name below rather than the caller's own `name`, since with none given
     // the engine derives one from the repository, and that derived name can
     // already be somebody's origin-less file domain (`origin_add` adopts it
-    // in place).
-    let snapshot = cmd::load(config.as_deref())?.file.domains;
+    // in place). With the settings in a database its registrations count,
+    // and a database that cannot be read stops the command here.
+    let snapshot = crystalline_service::config_with_document(config.as_deref())
+        .await?
+        .persisted_view()?
+        .into_owned()
+        .domains;
 
     let connect = |readers: Option<crystalline_service::params::Readers>| {
         crystalline_service::origin_add(
@@ -6594,7 +6817,7 @@ async fn domain_remove_dispatch(
     // uses it: the server's question is shown and answered first, as
     // `origin discard` asks before it discards. A name that also stands for
     // this machine's own domain asks which one is meant.
-    let place = match sources::removal_place(&name, config.as_deref(), picked.as_deref())? {
+    let place = match sources::removal_place(&name, config.as_deref(), picked.as_deref()).await? {
         sources::RemovalPlace::Here => picked,
         sources::RemovalPlace::Server(source) => Some(source),
         sources::RemovalPlace::Ambiguous {
@@ -7074,21 +7297,49 @@ fn run_prompt(
         .env_domains()
         .map(|(name, _)| name.clone())
         .collect();
-    // Inside Claude Desktop's app package this read of the config file can
-    // open the package's private copy, so the daemon's configuration is
-    // asked first; the local one is used only when no daemon answers, and
-    // the block then says so.
+    // The file is not the whole configuration when the settings live in a
+    // database, and inside Claude Desktop's app package it can be the
+    // package's private copy. The daemon has the real one, so it is asked.
+    // `config_known` is false when it does not answer: the block is then
+    // built from the file (inside a package it says so), and nothing below
+    // that installs or removes files runs. A domain or a decision that is
+    // missing in such a file says nothing about what the person decided. The
+    // file alone decides only when it names no database and nobody listens,
+    // or the daemon says its settings are in the file.
+    let packaged = crystalline_service::runs_in::PackageContext::here().is_packaged();
+    let in_database = loaded_config.mode == crystalline_service::overlay::ConfigMode::Document;
+    let mut config_known = !in_database;
+    let mut daemon_listens = false;
     let mut package_note = None;
-    if crystalline_service::runs_in::PackageContext::here().is_packaged()
-        && config_path.is_none()
-        && db.is_none()
-    {
-        match on_runtime_value(daemon_routing_config) {
-            Ok(Some((config, env))) => {
-                global = config;
-                env_domain_names = env;
+    if config_path.is_none() && db.is_none() {
+        let answer = if packaged {
+            on_runtime_value(|| daemon_routing_config(true))
+        } else {
+            on_runtime_value_current_thread(|| daemon_routing_config(false))
+        }
+        .flatten()
+        .unwrap_or(DaemonAnswer::Unknown);
+        daemon_listens = !matches!(answer, DaemonAnswer::Nobody);
+        match answer {
+            // With the settings in the file, the file is newer than what a
+            // daemon read from it. The daemon may still keep its settings in
+            // a database this process does not know of, because only the
+            // daemon has the variable that names it. A daemon that does not
+            // say where its settings are leaves that open.
+            DaemonAnswer::Config(daemon) => {
+                config_known = daemon.in_database.is_some();
+                if packaged || in_database || daemon.in_database == Some(true) {
+                    let database = global.database.take();
+                    global = daemon.config;
+                    global.database = database;
+                    env_domain_names = daemon.env_domains;
+                }
             }
-            Ok(None) | Err(_) => package_note = Some(PACKAGED_PROMPT_NOTE.to_string()),
+            DaemonAnswer::Nobody if !packaged => {}
+            DaemonAnswer::Nobody | DaemonAnswer::Unknown => {
+                config_known = false;
+                package_note = packaged.then(|| PACKAGED_PROMPT_NOTE.to_string());
+            }
         }
     }
     // Domains from connected servers: a local copy a server replaces leaves
@@ -7107,15 +7358,19 @@ fn run_prompt(
     // Best-effort, notice lines only.
     // A harness whose files this start held back while it moved to MCP
     // reads no MCP skills in this session; provisioning leaves its files.
+    // `skills.serve` and `skills.mcp.<harness>` decide this, so it waits for
+    // a start that knows them.
     let mut files_held_for = None;
-    if let Some(kind) = skill_delivery::session_harness(
-        std::io::stdin().is_terminal(),
-        harness.as_deref(),
-        session_start.as_ref().and_then(SessionStartPayload::source),
-        session_start
-            .as_ref()
-            .is_some_and(SessionStartPayload::has_cursor_version),
-    ) {
+    if config_known
+        && let Some(kind) = skill_delivery::session_harness(
+            std::io::stdin().is_terminal(),
+            harness.as_deref(),
+            session_start.as_ref().and_then(SessionStartPayload::source),
+            session_start
+                .as_ref()
+                .is_some_and(SessionStartPayload::has_cursor_version),
+        )
+    {
         let step = skill_delivery::session_start(kind, &global);
         reconcile_notices.extend(step.notices);
         files_held_for = step.files_held.then_some(kind);
@@ -7135,8 +7390,9 @@ fn run_prompt(
         .as_deref()
         .and_then(crystalline_core::harness::HarnessKind::from_id)
         .is_some();
-    let session_notices = crystalline_core::provision::receipt_path()
-        .ok()
+    let session_notices = config_known
+        .then(crystalline_core::provision::receipt_path)
+        .and_then(Result::ok)
         .zip(crystalline_core::provision::install_receipt_path().ok())
         .map(|(receipt, install_receipt)| {
             let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
@@ -7189,8 +7445,9 @@ fn run_prompt(
     reconcile_notices.extend(session_notices);
     // A connected domain the account has not decided on is named the same
     // way, from the server's cached hook status: session start never waits
-    // on a server.
-    if config_path.is_none()
+    // on a server. The names depend on this machine's own domains.
+    if config_known
+        && config_path.is_none()
         && db.is_none()
         && let Ok(dir) = crystalline_remote::remote_dir()
     {
@@ -7216,6 +7473,11 @@ fn run_prompt(
         let db_bullets = db.clone();
         let config_bullets = config_path.clone();
         on_runtime_value(move || async move {
+            // A daemon that listens is asked with a limit, as for its
+            // configuration: the hook must not hang on it.
+            if daemon_listens {
+                return crystalline_service::virtual_routing_from_daemon(SESSION_CONFIG_WAIT).await;
+            }
             crystalline_service::virtual_routing_bullets(
                 &global_bullets,
                 db_bullets.as_deref(),
@@ -7407,20 +7669,62 @@ const PACKAGED_PROMPT_NOTE: &str = "Note: this session runs inside Claude Deskto
 /// than the local read with its note.
 const PACKAGED_PROMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The configuration and env-defined domain names the daemon builds a
-/// routing block from (the `routing_config` ctl command), for a prompt run
-/// inside an app package. `None` when no daemon answered or the answer
-/// does not read.
-async fn daemon_routing_config() -> Option<(crystalline_core::config::GlobalConfig, Vec<String>)> {
-    let data = crystalline_service::ctl_routed_waiting(
-        serde_json::json!({ "v": 1, "cmd": "routing_config" }),
-        PACKAGED_PROMPT_WAIT,
-    )
-    .await
-    .ok()??;
-    let config = serde_json::from_value(data.get("config")?.clone()).ok()?;
-    let env = serde_json::from_value(data.get("env_domains")?.clone()).unwrap_or_default();
-    Some((config, env))
+/// How long session start waits for a running daemon's configuration outside
+/// an app package. Without an answer it changes no installed file.
+const SESSION_CONFIG_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// What the daemon answers to the `routing_config` ctl command.
+struct DaemonConfig {
+    /// The configuration in effect, without its database block.
+    config: crystalline_core::config::GlobalConfig,
+    /// The names of the domains an environment variable defines.
+    env_domains: Vec<String>,
+    /// Whether the daemon keeps its settings in a database. `None` from an
+    /// older daemon, which does not say.
+    in_database: Option<bool>,
+}
+
+/// What asking the daemon for its configuration gave.
+enum DaemonAnswer {
+    /// Nobody listens at the daemon's socket and nobody holds its lock.
+    Nobody,
+    /// Somebody is there and gave no usable answer: it does not listen yet,
+    /// it refused (a standby has not read the database), the wait ran out or
+    /// the answer does not read.
+    Unknown,
+    /// Its configuration.
+    Config(Box<DaemonConfig>),
+}
+
+/// The configuration the daemon works with, for `prompt system`. Inside an
+/// app package (`packaged`) the daemon is started when needed; elsewhere only
+/// one that already runs is asked, for at most [`SESSION_CONFIG_WAIT`]. This
+/// process never opens the database.
+async fn daemon_routing_config(packaged: bool) -> anyhow::Result<DaemonAnswer> {
+    let request = serde_json::json!({ "v": 1, "cmd": "routing_config" });
+    let data = if packaged {
+        crystalline_service::ctl_routed_waiting(request, PACKAGED_PROMPT_WAIT).await?
+    } else {
+        tokio::time::timeout(
+            SESSION_CONFIG_WAIT,
+            crystalline_service::ctl_if_running_passive(request),
+        )
+        .await??
+    };
+    let Some(data) = data else {
+        // A daemon takes its lock before it listens, and one that waits for
+        // the database holds it for longer: a held lock is no free place.
+        return Ok(if crystalline_service::instance::service_lock_is_free() {
+            DaemonAnswer::Nobody
+        } else {
+            DaemonAnswer::Unknown
+        });
+    };
+    Ok(DaemonAnswer::Config(Box::new(DaemonConfig {
+        config: serde_json::from_value(data["config"].clone())?,
+        env_domains: serde_json::from_value(data["env_domains"].clone()).unwrap_or_default(),
+        in_database: data["in_database"].as_bool(),
+    })))
 }
 
 /// The text block with each stale source's line after it, then the update
@@ -8734,6 +9038,34 @@ mod tests {
         assert!(
             result.is_err(),
             "the positional path and --path conflict and clap should refuse both at once"
+        );
+    }
+
+    /// ONNX Runtime and its graphics plug-in read the switches while they
+    /// load, so they must be there before anything can load them, and before a
+    /// second thread exists that could read the environment.
+    #[test]
+    fn main_switches_the_add_on_telemetry_off_before_anything_else() {
+        let source = include_str!("main.rs").replace("\r\n", "\n");
+        let (_, main) = source
+            .split_once("\nfn main() -> std::process::ExitCode {\n")
+            .expect("the program starts in main");
+        let code: Vec<&str> = main
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .take(6)
+            .collect();
+        assert_eq!(
+            code,
+            [
+                r#"#[cfg(all(windows, target_arch = "x86_64"))]"#,
+                "unsafe {",
+                "use crystalline_index::onnx::guard::{TELEMETRY_SWITCH, TRACING_SWITCH};",
+                "std::env::set_var(TELEMETRY_SWITCH.0, TELEMETRY_SWITCH.1);",
+                "std::env::set_var(TRACING_SWITCH.0, TRACING_SWITCH.1);",
+                "}",
+            ]
         );
     }
 }

@@ -1,7 +1,7 @@
 {
   "name": "fluid",
   "private": true,
-  "version": "0.42.1",
+  "version": "0.43.0",
   "type": "module",
   "packageManager": "pnpm@12.31.0",
   "engines": {

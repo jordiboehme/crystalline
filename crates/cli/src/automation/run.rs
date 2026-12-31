@@ -5,6 +5,8 @@
 //! hangs therefore never holds up a stop, and the lease stays fresh until
 //! the record answers.
 
+#![deny(clippy::print_stdout)]
+
 use super::*;
 use crystalline_core::automation::{
     ACCOUNT_NUMBER_DIGITS, ModelUsage, SUMMARY_MAX_BYTES, cap_summary, digit_runs, has_aws_address,
@@ -46,6 +48,13 @@ pub(super) struct RunOptions {
     pub(super) force: bool,
 }
 
+/// Print what a script reads. Unlike a progress line it must not get lost
+/// without a word.
+fn print_answer(text: std::fmt::Arguments<'_>) -> anyhow::Result<()> {
+    crystalline_core::say::data(text)
+        .map_err(|e| anyhow::anyhow!("the answer could not be written to stdout: {e}"))
+}
+
 /// The exit code of a recorded run: 2 when it failed, else 0. The agent's
 /// own code does not decide it, since `claude` exits 0 on an API error too.
 pub(super) fn exit_code(outcome: RunOutcome) -> u8 {
@@ -77,20 +86,20 @@ pub(super) async fn run_due(
         for d in domains_of(&answer) {
             let name = d["domain"].as_str().unwrap_or("?");
             if d["running"].is_object() {
-                println!("{name}: already running");
+                crystalline_core::say_out!("{name}: already running");
             } else if let Some(home) = d["runs_on"].as_str() {
-                println!("{name}: runs on {home}");
+                crystalline_core::say_out!("{name}: runs on {home}");
             } else if let Some(reason) = d["reason"].as_str() {
-                println!("{name}: {reason}");
+                crystalline_core::say_out!("{name}: {reason}");
             }
             // A connected server that did not answer made nothing due.
             for note in d["notes"].as_array().into_iter().flatten() {
                 if let Some(note) = note.as_str() {
-                    println!("{name}: {note}");
+                    crystalline_core::say_out!("{name}: {note}");
                 }
             }
         }
-        println!("Nothing is due.");
+        crystalline_core::say_out!("Nothing is due.");
         return Ok(EXIT_NOTHING);
     }
     let claude = find_claude()?;
@@ -167,8 +176,10 @@ pub(super) async fn run_one(
                 },
             ),
         );
-        println!("Would run the {lp} loop on {domain}:");
-        println!("  {}", words.join(" "));
+        print_answer(format_args!(
+            "Would run the {lp} loop on {domain}:\n  {}\n",
+            words.join(" ")
+        ))?;
         return Ok(Ran::Exited(0));
     }
     let take = client.verb(
@@ -182,7 +193,7 @@ pub(super) async fn run_one(
     let take = match take {
         Ok(take) => take,
         Err(e) if is_refusal(&e) && is_busy(&e) => {
-            println!("{domain}: {e}");
+            crystalline_core::say_out!("{domain}: {e}");
             return Ok(Ran::Busy);
         }
         Err(e) => return Err(e),
@@ -192,7 +203,7 @@ pub(super) async fn run_one(
     if !opts.json
         && let Some(note) = take["note"].as_str()
     {
-        println!("{domain}: {note}");
+        crystalline_core::say_out!("{domain}: {note}");
     }
     let token = take["token"]
         .as_str()
@@ -240,7 +251,7 @@ pub(super) async fn run_one(
         None
     };
     if !opts.json {
-        println!(
+        crystalline_core::say_out!(
             "Running the {lp} loop on {domain}. The stream goes to {}.",
             log_path.display()
         );
@@ -342,23 +353,21 @@ pub(super) async fn run_one(
     };
     let exit = exit_code(outcome);
     if opts.json {
-        println!(
-            "{}",
-            json!({
-                "domain": domain,
-                "loop": lp,
-                "exit_code": exit,
-                "log": log_path,
-                "share": share,
-                "share_error": share_error,
-                "run": record["run"],
-            })
-        );
+        let answer = json!({
+            "domain": domain,
+            "loop": lp,
+            "exit_code": exit,
+            "log": log_path,
+            "share": share,
+            "share_error": share_error,
+            "run": record["run"],
+        });
+        print_answer(format_args!("{answer}\n"))?;
     } else {
         if let Some(url) = share.as_ref().and_then(|s| s["url"].as_str()) {
-            println!("Shared the changes for review: {url}");
+            crystalline_core::say_out!("Shared the changes for review: {url}");
         }
-        println!(
+        crystalline_core::say_out!(
             "Recorded the run on {domain}: {}, {done} done.",
             outcome.as_str()
         );

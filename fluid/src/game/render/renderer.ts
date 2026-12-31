@@ -22,9 +22,11 @@
  * for every prop, hero, curio and fitting and no later draw inherits a mover's
  * gain or turn (`uModelYaw`, a swinging leaf's cosine and sine).
  *
- * The view behind an escape hatch is a layer too, the one layer that
- * changes: `draw` paints it (`outsidePainter`) while the lid is open, at
- * most `OUTSIDE_FPS` times a second, and never while it is shut.
+ * The view behind an escape hatch is a layer too, one that changes: `draw`
+ * paints it (`outsidePainter`) while the lid is open, at most `OUTSIDE_FPS`
+ * times a second, and never while it is shut. So are the live screens: `draw`
+ * paints each of the room's (`screenPainter`) `SCREEN_FPS` times a second
+ * while its glass is in view, and nothing in a room without one.
  *
  * The set dressing, the heroes, the curios and the console room's
  * fittings are drawn instanced (see
@@ -89,6 +91,13 @@ import { buildInteriorMesh } from "./models/interior";
 import { buildPropMesh } from "./models/props";
 import { OUTSIDE_FPS, stillAt } from "./outside";
 import { moverDraw, restDraw, type MoverDraw, type Poses } from "./parts";
+import {
+  SCREEN_FPS,
+  screenStillAt,
+  type ScreenId,
+  type ScreenState,
+} from "./screens";
+import { glassOf, inView, roomScreens, type Glass } from "./screens/place";
 import { SHADOW_TEXELS, contactShadows } from "./shadows";
 import {
   BRIGHT_FS,
@@ -101,7 +110,12 @@ import {
   SCENE_VS,
   UP_FS,
 } from "./shaders";
-import { drawPictogramLayer, drawTextLayers, outsidePainter } from "./text";
+import {
+  drawPictogramLayer,
+  drawTextLayers,
+  outsidePainter,
+  screenPainter,
+} from "./text";
 import { baseLayers } from "./textures";
 
 /**
@@ -119,13 +133,15 @@ export interface Camera {
  * What a frame adds to the room itself: `poses`, where the props that can
  * move are drawn (`Poses` in `parts.ts`, by `poseKey`; empty for a room
  * nobody touched), `flash`, 0 to 1, the strength of a soft full-picture
- * flash in `FLASH_TINT` (`flash.ts`), drawn by the last pass, and `still`,
- * true with reduced motion, when a beacon burns instead of flashing.
+ * flash in `FLASH_TINT` (`flash.ts`), drawn by the last pass, `still`,
+ * true with reduced motion, when a beacon burns instead of flashing, and
+ * `screen`, what the live screens are told (`ScreenState`).
  */
 export interface FrameExtras {
   poses: Poses;
   flash: number;
   still: boolean;
+  screen: ScreenState;
 }
 
 /**
@@ -169,7 +185,10 @@ export interface FrameExtras {
  *   the view behind it is painted, from its beginning each time the lid
  *   leaves 0; with `extras.still` it is painted once, at `stillAt`. A
  *   `setRoom` in between paints it again on the new textures and goes on in
- *   time; a fresh renderer after a lost context begins again.
+ *   time; a fresh renderer after a lost context begins again. The room's live
+ *   screens are painted at `seconds`, or once with `extras.still`, at
+ *   `screenStillAt`, and again when `extras.screen` changes, each only while
+ *   the camera has its glass in view (`inView`).
  * - `dispose` frees every GPU object and may be called more than once.
  *
  * `draw` before `setRoom` or after `dispose` draws nothing.
@@ -267,6 +286,19 @@ interface GpuLight {
   texels: Uint8Array;
 }
 
+/**
+ * A live screen on the GPU: its glass, its texture layer, and what is on it:
+ * the count of the picture (-1 for the still one, null for none) and whether
+ * it shows the line.
+ */
+interface GpuScreen {
+  id: ScreenId;
+  glass: Glass;
+  layer: number;
+  shown: number | null;
+  line: boolean;
+}
+
 /** The offscreen targets: the scene, three bloom steps down and two up. */
 interface Targets {
   scene: Target;
@@ -336,6 +368,8 @@ export function createRenderer(
   let outsideLines: readonly string[] = [];
   let opened: number | null = null;
   let onPane: number | null = null;
+  const paintScreen = screenPainter();
+  let screens: GpuScreen[] = [];
   const projection = mat4();
   const view = mat4();
   const viewProjection = mat4();
@@ -363,6 +397,7 @@ export function createRenderer(
     light = null;
     outsideLayer = null;
     onPane = null;
+    screens = [];
     if (shadow !== null) gl.deleteTexture(shadow.texture);
     shadow = null;
     room = null;
@@ -412,6 +447,31 @@ export function createRenderer(
     onPane = due;
     const t = still ? stillAt(id) : due / OUTSIDE_FPS;
     textures.replaceLayer(outsideLayer, paintOutside(id, t, outsideLines));
+  };
+
+  /**
+   * Brings the room's live screens up to date for a frame at `seconds`:
+   * uploads a picture only where the one that is due, or the line, is not
+   * what the layer shows. A screen out of view is left as it is, so the frame
+   * that has it in view again finds it out of date and paints it first.
+   */
+  const updateScreens = (
+    eye: Vec3,
+    seconds: number,
+    still: boolean,
+    state: ScreenState,
+  ) => {
+    for (const s of screens) {
+      const fps = SCREEN_FPS[s.id];
+      // A hair is added, as in `updateOutside`.
+      const due = still ? -1 : Math.floor(seconds * fps + 1e-6);
+      if (due === s.shown && state.line === s.line) continue;
+      if (!inView(s.glass, eye, viewProjection)) continue;
+      s.shown = due;
+      s.line = state.line;
+      const t = still ? screenStillAt(s.id) : due / fps;
+      textures?.replaceLayer(s.layer, paintScreen(s.id, t, state));
+    }
   };
 
   const makeTarget = (w: number, h: number, depth: boolean): Target => {
@@ -603,6 +663,13 @@ export function createRenderer(
       array.finish();
       outsideLayer =
         nextRoom.escape === undefined ? null : plan.lookup("outside").layer;
+      screens = roomScreens(nextRoom).map((screen) => ({
+        id: screen.id,
+        glass: glassOf(screen),
+        layer: plan.lookup(screen.key).layer,
+        shown: null,
+        line: false,
+      }));
       light = makeLight(nextRoom);
       shadow = makeShadow(nextShadow);
       accents = new Float32Array(
@@ -643,14 +710,15 @@ export function createRenderer(
         look === null
       )
         return;
-      updateOutside(doors.get(ESCAPE_KEY) ?? 0, seconds, extras.still);
-      if (targets === null) buildTargets();
-      const t = targets;
-      if (t === null) return;
-
       perspective(projection, FOV_Y, size.width / size.height, NEAR, FAR);
       fpsView(view, camera.eye, camera.yaw, camera.pitch);
       multiply(viewProjection, projection, view);
+
+      updateOutside(doors.get(ESCAPE_KEY) ?? 0, seconds, extras.still);
+      updateScreens(camera.eye, seconds, extras.still, extras.screen);
+      if (targets === null) buildTargets();
+      const t = targets;
+      if (t === null) return;
 
       // The light grid, refilled and uploaded on unit 1. Rows of an R8
       // texture are one byte a texel, so the unpack alignment must be 1

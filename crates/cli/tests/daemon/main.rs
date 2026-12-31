@@ -41,6 +41,10 @@ mod pg_redeploy;
 #[cfg(all(unix, feature = "postgres"))]
 #[path = "../common/remote_server.rs"]
 mod remote_server;
+// A stand-in for GitHub, for a team domain connected on Postgres.
+#[cfg(all(unix, feature = "postgres"))]
+#[path = "../common/stand_in_forge.rs"]
+mod stand_in_forge;
 // The same two seams as bridge above.
 #[cfg(debug_assertions)]
 mod packaged;

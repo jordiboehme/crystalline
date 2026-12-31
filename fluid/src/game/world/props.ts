@@ -682,7 +682,7 @@ export const PROP_CATALOGUE = {
   },
   "designer-tower": {
     anchor: "floor",
-    variants: 1,
+    variants: 2,
     run: false,
     wallBacked: false,
     extra: false,

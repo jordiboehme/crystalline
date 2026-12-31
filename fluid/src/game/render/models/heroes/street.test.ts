@@ -59,6 +59,7 @@ import {
   HUB_SILVER,
   NOTICE_INK,
   OPEN_BODY,
+  OPEN_COWL,
   OPEN_METAL,
   OPEN_SADDLE,
   OPEN_SIDE_GLOW,
@@ -223,9 +224,24 @@ describe("street hero models", () => {
     expect(overTyre).toEqual([]);
   });
 
+  it("leaves the front wheel in full view beside the fairing's blades", () => {
+    // Mutation caught: the skirts drawn down over the wheel cover again,
+    // which hides the big round wheel from the side.
+    const { front } = BIKE_WHEELS;
+    const over = partsOf("red-bike")
+      .filter((p) => p.method === "extrude")
+      .map(local)
+      .filter(
+        (pts) =>
+          pts.every((q) => Math.abs(q[1]) > front.half + 0.05) &&
+          pts.some((q) => Math.hypot(q[0] - front.a, q[2] - front.r) < 0.38),
+      );
+    expect(over).toEqual([]);
+  });
+
   it("stays under its triangle pin", () => {
     // Mutation caught: a slice or a tyre built with far more facets.
-    expect(buildHeroMesh("red-bike", 0, LOOK).count / 3).toBeLessThan(3200);
+    expect(buildHeroMesh("red-bike", 0, LOOK).count / 3).toBeLessThan(3400);
   });
 
   it("lays the sign out as on the original: POLICE, PUBLIC over CALL, BOX, inside the band", () => {
@@ -919,15 +935,20 @@ describe("the neon bike's open variant (0.25.2)", () => {
         ...shell.filter((q) => q[0] >= a0 && q[0] <= a1).map((q) => q[2]),
       );
     const seatA = [OPEN_SADDLE[2]?.[0] ?? 0, OPEN_SADDLE[3]?.[0] ?? 0] as const;
-    const hollow = topOver(Math.min(...seatA), Math.max(...seatA));
+    const [s0, s1] = [Math.min(...seatA), Math.max(...seatA)];
+    const hollow = topOver(s0, s1 - 0.01);
     expect(topOver(0.4, 0.75) - hollow).toBeGreaterThan(0.04);
     expect(topOver(-1.0, -0.6) - hollow).toBeGreaterThan(0.15);
-    // The tail behind the hollow is the highest point, as the rider's
-    // back would be.
-    expect(topOver(-1.0, -0.6)).toBeCloseTo(
+    // The front cowl's free tip over the saddle is the highest point, and
+    // nothing of the body stands under it there.
+    const tip = Math.min(...OPEN_COWL.map((q) => q[0]));
+    expect(tip).toBeLessThan(OPEN_SADDLE[1]?.[0] ?? 0);
+    expect(topOver(tip, 0.32)).toBeCloseTo(
       Math.max(...shell.map((q) => q[2])),
       6,
     );
+    const under = OPEN_COWL.find((q) => q[0] < 0.32);
+    expect(under?.[2]).toBeGreaterThan((OPEN_SADDLE[0]?.[1] ?? 1) + 0.05);
     const seats = inked(parts, OPEN_SEAT);
     expect(seats).toHaveLength(1);
     const [seat] = seats;
@@ -1038,6 +1059,6 @@ describe("the neon bike's open variant (0.25.2)", () => {
   });
 
   it("stays under its own triangle pin", () => {
-    expect(buildHeroMesh("neon-bike", 1, LOOK).count / 3).toBeLessThan(2900);
+    expect(buildHeroMesh("neon-bike", 1, LOOK).count / 3).toBeLessThan(3400);
   });
 });

@@ -4,9 +4,9 @@
  * Storage is allocated once for all layers with `texStorage3D`, each layer
  * is filled with `texSubImage3D`, and `finish` builds the mipmaps, so
  * distant panels do not shimmer. A single layer can be replaced later
- * (`replaceLayer`, the view behind the escape hatch): it uploads its own
- * mip levels, since `finish` makes those of every layer again, which costs
- * more the more layers a room has.
+ * (`replaceLayer`, the view behind the escape hatch or a live screen): it
+ * uploads its own mip levels, since `finish` makes those of every layer
+ * again, which costs more the more layers a room has.
  */
 
 /**

@@ -532,6 +532,31 @@ describe("createDirector", () => {
     expect(asleep.ctx.ofKind("panner")).toHaveLength(0);
   });
 
+  // Mutations caught: the click of a can that has turned round, or that is
+  // no longer there, or that of a can dropped by a text change's room cue.
+  it("drops a can's sound on its next press and when the can is gone", () => {
+    const { ctx, director } = setup();
+    disposers.push(() => director.dispose());
+    const press = (sound: "can-open" | "can-close", travel: number) => {
+      director.cue({ kind: "prop", sound, travel, pan: 0, gain: 1 });
+      return levelsInto(ctx, ctx.ofKind("panner").at(-1)!)[0]!;
+    };
+    const opening = press("can-open", 0.9);
+    director.cue({ kind: "room", ambience: "clean", seed: 1 });
+    director.cue({ kind: "prop", sound: "gun", pan: 0, gain: 1 });
+    expect(stopped(opening)).toBe(false);
+    ctx.currentTime = 0.4;
+    const closing = press("can-close", 0.4);
+    expect(stopped(opening)).toBe(true);
+    // Silent before its click was due.
+    expect(fadeOf(opening)![1]).toBeLessThan(0.9);
+    expect(stopped(closing)).toBe(false);
+    ctx.currentTime = 0.5;
+    director.cue({ kind: "can-gone" });
+    expect(stopped(closing)).toBe(true);
+    expect(fadeOf(closing)![1]).toBeLessThan(0.8);
+  });
+
   // Mutation caught: mute silencing the cues rather than the master (the
   // drone missing when sound comes back mid-room).
   it("mutes the master only, the cues play on into it", () => {

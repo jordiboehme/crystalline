@@ -22,7 +22,7 @@ pub fn console_line(line: &str) {
     if json_logs() {
         tracing::info!(target: "crystalline_service::daemon", "{line}");
     } else {
-        eprintln!("{line}");
+        crystalline_core::say_err!("{line}");
     }
 }
 
@@ -32,7 +32,7 @@ pub fn console_warning(line: &str) {
     if json_logs() {
         tracing::warn!(target: "crystalline_service::daemon", "{line}");
     } else {
-        eprintln!("crystalline warning: {line}");
+        crystalline_core::say_err!("crystalline warning: {line}");
     }
 }
 
@@ -251,6 +251,7 @@ where
 {
     use tracing_subscriber::layer::SubscriberExt as _;
     tracing_subscriber::fmt()
+        .log_internal_errors(false)
         .json()
         .flatten_event(true)
         .event_format(Lifting(
@@ -266,6 +267,10 @@ where
 /// Installs the global subscriber with the format from the environment.
 /// `ansi` is `Some(false)` for a log file. The first subscriber installed
 /// stays, as with a plain `try_init`.
+///
+/// `log_internal_errors` is off in both formats: with it a log line that
+/// cannot be written is reported with `eprintln!`, which panics when stderr
+/// refuses too, in whatever task wanted to log.
 pub fn init_subscriber<W>(writer: W, ansi: Option<bool>, filter: EnvFilter)
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
@@ -278,6 +283,7 @@ where
         LogFormat::Text => {
             let builder = tracing_subscriber::fmt()
                 .with_writer(writer)
+                .log_internal_errors(false)
                 .with_env_filter(filter);
             match ansi {
                 Some(on) => builder

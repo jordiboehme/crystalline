@@ -4,8 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
-  # A dispatched run is the `stress` job alone (see there): `changes` answers
-  # code=false for it, so the gated jobs skip.
+  # A dispatched run is the `stress` job alone (see there), or with gpu_addon
+  # the `gpu-addon` jobs alone: `changes` answers code=false for it, so the
+  # gated jobs skip.
   workflow_dispatch:
     inputs:
       os:
@@ -21,6 +22,10 @@ on:
         description: Stress iterations (each runs every selected test once)
         type: string
         default: '20'
+      gpu_addon:
+        description: Run the tests of the GPU add-on (the gpu-addon jobs) instead of the filter; count repeats the leg add-on
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -72,6 +77,10 @@ jobs:
   # the output `docker_claude`, and the job `docker-claude` runs the network
   # test of the example. The verdict of these files for `code` stays.
   #
+  # A change to the GPU add-on, to what loads a model or to this file sets the
+  # output `gpu_addon`, and the `gpu-addon` jobs run. It changes nothing about
+  # the verdict for `code`.
+  #
   # The classifier fails safe in every direction: an unknown event, a missing,
   # zeroed or unreachable base, a force push, a git error or an empty file list
   # all set code=true. The gate below reads `!cancelled() && ... != 'false'`, so
@@ -101,6 +110,7 @@ jobs:
       code: ${{ steps.classify.outputs.code }}
       reverie: ${{ steps.classify.outputs.reverie }}
       docker_claude: ${{ steps.classify.outputs.docker_claude }}
+      gpu_addon: ${{ steps.classify.outputs.gpu_addon }}
       tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,6 +141,7 @@ jobs:
               echo "code=true"
               echo "reverie=true"
               echo "docker_claude=true"
+              echo "gpu_addon=true"
             } >>"$GITHUB_OUTPUT"
             exit 0
           }
@@ -150,13 +161,15 @@ jobs:
               range="${base}..HEAD"
               ;;
             workflow_dispatch)
-              # A dispatched run exists for the stress job, which does not
-              # wait on this one. Skipping the gated jobs is the point.
-              echo "changes: a dispatched run is the stress job alone, so the gated jobs skip."
+              # A dispatched run exists for the stress job or for the
+              # gpu-addon jobs, which read its input. Skipping the gated jobs
+              # is the point.
+              echo "changes: a dispatched run is the stress job or the gpu-addon jobs alone, so the gated jobs skip."
               {
                 echo "code=false"
                 echo "reverie=false"
                 echo "docker_claude=false"
+                echo "gpu_addon=false"
               } >>"$GITHUB_OUTPUT"
               exit 0
               ;;
@@ -188,6 +201,7 @@ jobs:
           code=false
           reverie=false
           docker_claude=false
+          gpu_addon=false
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             case "$f" in
@@ -195,6 +209,14 @@ jobs:
             esac
             case "$f" in
               examples/docker-claude/*|examples/runner/*|.github/workflows/ci.yml) docker_claude=true ;;
+            esac
+            case "$f" in
+              crates/index/src/onnx/*|crates/index/src/addon_facts.rs|crates/core/src/addon*) gpu_addon=true ;;
+              crates/index/tests/it/onnx_*|crates/index/tests/fixtures/*) gpu_addon=true ;;
+              crates/index/src/device.rs|crates/index/src/embed/*|crates/index/src/nli/*) gpu_addon=true ;;
+              crates/cli/src/gpu.rs|crates/cli/src/main.rs|crates/cli/tests/daemon/service_windows.rs) gpu_addon=true ;;
+              scripts/gpu-addon.sh|scripts/ci/gpu-runner.sh|.github/workflows/ci.yml) gpu_addon=true ;;
+              Cargo.toml|crates/index/Cargo.toml) gpu_addon=true ;;
             esac
             case "$f" in
               # A workflow change exercises itself. This comes first, so a
@@ -226,10 +248,23 @@ jobs:
             fi
           done <<<"$files"
 
+          # Of Cargo.lock only the entries that load or run a model count: it
+          # changes too often for the gpu-addon jobs.
+          model_crates() {
+            git show "$1:Cargo.lock" | awk 'BEGIN { RS = ""; ORS = "\n\n" } /\nname = "(ort|ort-sys|candle-[a-z-]+|tokenizers|hf-hub)"\n/'
+          }
+          if grep -qx Cargo.lock <<<"$files"; then
+            from=$(git merge-base "$base" HEAD) || from="$base"
+            if [ "$(model_crates "$from")" != "$(model_crates HEAD)" ]; then
+              gpu_addon=true
+            fi
+          fi
+
           {
             echo "code=$code"
             echo "reverie=$reverie"
             echo "docker_claude=$docker_claude"
+            echo "gpu_addon=$gpu_addon"
           } >>"$GITHUB_OUTPUT"
           if [ "$code" = true ]; then
             echo "changes: this diff touches code, so every job runs."
@@ -238,6 +273,7 @@ jobs:
           fi
           echo "changes: reverie=$reverie"
           echo "changes: docker_claude=$docker_claude"
+          echo "changes: gpu_addon=$gpu_addon"
 
       # Only artifacts of runs whose head is in this repository count: a fork's
       # pull request runs its own copy of this file and could upload any name.
@@ -301,8 +337,9 @@ jobs:
   # - clippy runs in partition 1 only (it is a lint of the tree, not of a
   #   partition), and that is the one that saves the cache, so the check
   #   metadata clippy produces is still saved;
-  # - the doctests run in partition 2 only, once on Windows, which also keeps
-  #   partition 1 (compile, clippy and half the tests) from carrying more;
+  # - the doctests and the GPU add-on's self-test run in partition 2 only, once
+  #   on Windows, which also keeps partition 1 (compile, clippy and half the
+  #   tests) from carrying more;
   # - on a push to main whose tree a pull request already tested, partition 1
   #   alone compiles and lints so the cache stays seeded, and partition 2 has
   #   nothing to add (same build, same key) and skips every step, which only
@@ -359,7 +396,7 @@ jobs:
         if: ${{ env.IDLE != 'true' }}
         run: rustup show
 
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: ${{ env.IDLE != 'true' }}
         with:
           tool: nextest@0.9.154
@@ -416,28 +453,7 @@ jobs:
       # extension leg through a database of their own.
       - name: Start postgres with pgvector
         if: ${{ matrix.os == 'ubuntu-latest' && needs.changes.outputs.tested != 'true' }}
-        run: |
-          set -euo pipefail
-          docker run -d --name pg \
-            -e POSTGRES_PASSWORD=crystalline \
-            -e POSTGRES_DB=crystalline_test \
-            -p 5432:5432 \
-            pgvector/pgvector:1.0.0-pg17-bookworm
-          for _ in $(seq 1 60); do
-            if docker exec pg pg_isready -h 127.0.0.1 -U postgres -d crystalline_test >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          if ! docker exec pg pg_isready -h 127.0.0.1 -U postgres -d crystalline_test; then
-            docker logs pg
-            echo "::error::postgres was not ready after 60 s"
-            exit 1
-          fi
-          docker exec -e PGPASSWORD=crystalline pg \
-            psql -h 127.0.0.1 -U postgres -d crystalline_test -v ON_ERROR_STOP=1 \
-            -c "CREATE EXTENSION IF NOT EXISTS vector;"
-          echo "CRYSTALLINE_TEST_POSTGRES_URL=postgres://postgres:crystalline@localhost:5432/crystalline_test" >>"$GITHUB_ENV"
+        run: bash scripts/ci/start-postgres.sh
 
       - name: cargo nextest run
         if: ${{ needs.changes.outputs.tested != 'true' }}
@@ -488,6 +504,15 @@ jobs:
       - name: cargo test --doc
         if: ${{ needs.changes.outputs.tested != 'true' && matrix.partition != '1/2' }}
         run: cargo test --workspace --doc --locked
+
+      # The GPU add-on as the release builds it (build.yml), on the system it
+      # is built on: Git Bash, GNU gzip and the tar of Windows. Two builds must
+      # give one digest, and what may not be shipped must be refused. On
+      # partition 2, which carries no clippy.
+      - name: GPU add-on self-test
+        if: ${{ needs.changes.outputs.tested != 'true' && matrix.partition == '2/2' }}
+        shell: bash
+        run: bash scripts/gpu-addon.sh --self-test
 
   # The lint and doc checks, on Linux x64 only. They are a job of their own
   # because they took 11 to 14 minutes before the first test of the Linux x64
@@ -546,9 +571,11 @@ jobs:
   # pinned, since a local stress run cannot reach that runner. The default
   # profile has no retry, so every failure counts. The default filter covers
   # the Windows temp directory family: every suite that opens many stores.
+  #
+  # With `-f gpu_addon=true -f count=1` the `gpu-addon` jobs below run instead.
   stress:
     name: stress (${{ inputs.os }})
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.gpu_addon }}
     timeout-minutes: 180
     runs-on: ${{ inputs.os }}
     env:
@@ -562,7 +589,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: nextest@0.9.154
           fallback: none
@@ -573,12 +600,223 @@ jobs:
           shared-key: test
           save-if: false
 
+      # The tests with a postgres leg skip it without this. Linux only: the
+      # other runners have no Docker.
+      - name: Start postgres with pgvector
+        if: ${{ startsWith(inputs.os, 'ubuntu-') }}
+        run: bash scripts/ci/start-postgres.sh
+
       - name: cargo nextest run --stress-count
         shell: bash
         env:
           FILTER: ${{ inputs.filter }}
           COUNT: ${{ inputs.count }}
         run: cargo nextest run --workspace --locked --no-tests=fail --no-fail-fast -E "$FILTER" --stress-count "$COUNT"
+
+  # The optional GPU add-on on a real Windows, on the software graphics adapter
+  # that every Windows has (crates/index/tests/it/onnx_runner.rs). Without
+  # these jobs its tests say that they skip and pass everywhere.
+  #
+  # One job builds the add-on and the test programs, and the legs below run
+  # them side by side, each on a machine of its own: they switch Developer
+  # Mode, delete a registry key and point a name of Microsoft's to the
+  # machine. The programs come from an archive, so no leg compiles.
+  gpu-addon-build:
+    name: gpu-addon-build
+    needs: changes
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.gpu_addon) || (needs.changes.outputs.gpu_addon != 'false' && needs.changes.outputs.tested != 'true')) }}
+    timeout-minutes: 40
+    runs-on: windows-latest
+    env:
+      CRYSTALLINE_TEST_NO_KEYCHAIN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: nextest@0.9.154
+          fallback: none
+
+      # Restores what the test legs saved on main and saves nothing.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: false
+
+      # The caches of these jobs are saved only by a run on main that somebody
+      # starts: a pull request's own cache is of no use to the next one, and
+      # the repository's caches are close to their limit of 10 GB. After the
+      # merge of a change to pins.txt, to gpu-addon.sh or to the pinned models:
+      #
+      #   gh workflow run ci.yml --ref main -f gpu_addon=true -f count=1
+      #
+      # Without it, or when GitHub dropped a cache that nobody used for a
+      # week, the jobs download the files again.
+      - name: Restore the GPU add-on
+        id: zip
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gpu-addon-zip
+          key: gpu-addon-${{ hashFiles('crates/core/src/addon/pins.txt', 'scripts/gpu-addon.sh') }}
+
+      - name: Build the GPU add-on
+        if: ${{ steps.zip.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: bash scripts/gpu-addon.sh gpu-addon-zip 0.0.0
+
+      - name: Save the GPU add-on
+        if: ${{ steps.zip.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gpu-addon-zip
+          key: ${{ steps.zip.outputs.cache-primary-key }}
+
+      # Three test programs of the workspace and the crystalline that belongs
+      # to them, with the features of a whole test run.
+      - name: Build the tests
+        shell: bash
+        run: |
+          cargo nextest archive --workspace --locked --lib --test it --test daemon \
+            -E 'package(crystalline-index) | (package(crystalline) & binary(daemon))' \
+            --archive-file gpu-addon-tests.tar.zst
+
+      - name: Hand them to the legs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gpu-addon-tests
+          path: |
+            gpu-addon-tests.tar.zst
+            gpu-addon-zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  gpu-addon:
+    name: gpu-addon (${{ matrix.leg }})
+    needs: gpu-addon-build
+    if: ${{ !cancelled() && needs.gpu-addon-build.result == 'success' }}
+    timeout-minutes: 30
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: add-on
+            filter: package(crystalline-index) & test(/onnx/) & !test(/^onnx_(card|cpu|models|telemetry)::/)
+            threads: 4
+          - leg: card
+            filter: package(crystalline-index) & test(/^onnx_card::/)
+            threads: 1
+          # Both models on the CPU. It downloads what no cache holds.
+          - leg: cpu
+            filter: package(crystalline-index) & test(/^onnx_cpu::/)
+            threads: 1
+          - leg: telemetry
+            filter: package(crystalline-index) & test(/^onnx_telemetry::/)
+            threads: 1
+          - leg: install
+            filter: package(crystalline) & test(gpu_install_replaces_the_daemon)
+            threads: 1
+          - leg: models
+            filter: package(crystalline-index) & test(/^onnx_models::/) & !test(/^onnx_models::both_/)
+            threads: 1
+          # The contradiction model beside the embedding model. A leg of its
+          # own, because it downloads 1.7 GB that no cache holds.
+          - leg: contradiction
+            filter: package(crystalline-index) & test(/^onnx_models::both_/)
+            threads: 1
+          # The same rows through candle, which runs the model for everybody
+          # without the add-on. Slow in a build without optimization.
+          - leg: candle
+            filter: package(crystalline-index) & test(=embed_model::the_vendored_modernbert_reproduces_the_onnx_reference_vectors)
+            threads: 1
+            ignored: all
+    env:
+      # The tests that change the machine run only with this, and only on a
+      # machine of GitHub's.
+      CRYSTALLINE_TEST_GPU_RUNNER: '1'
+      CRYSTALLINE_TEST_NO_KEYCHAIN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: nextest@0.9.154
+          fallback: none
+
+      - name: Download the tests and the add-on
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpu-addon-tests
+
+      - name: Prepare the machine
+        shell: bash
+        run: |
+          bash scripts/ci/gpu-runner.sh developer-mode-off
+          bash scripts/ci/gpu-runner.sh add-on gpu-addon-zip/crystalline-gpu-v0.0.0-windows-amd64.zip
+          bash scripts/ci/gpu-runner.sh collector
+          echo "CRYSTALLINE_TEST_GPU_ZIP=$GITHUB_WORKSPACE\\gpu-addon-zip\\crystalline-gpu-v0.0.0-windows-amd64.zip" >> "$GITHUB_ENV"
+
+      # By the commits and the digests that models.rs pins. What is missing,
+      # the tests download: the contradiction model always, because its 1.7 GB
+      # would push the caches of the other jobs out.
+      - name: Name the models
+        id: pins
+        if: ${{ matrix.leg == 'models' || matrix.leg == 'contradiction' || matrix.leg == 'candle' || matrix.leg == 'cpu' }}
+        shell: bash
+        run: |
+          pins=$(grep -E '^ +(revision|sha256): "' crates/index/src/embed/models.rs)
+          echo "key=gpu-addon-models-$(sha256sum <<<"$pins" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          # Not in the other legs: a folder of one's own changes what a model
+          # says when its file is wrong.
+          echo "CRYSTALLINE_MODELS_DIR=$GITHUB_WORKSPACE\\gpu-addon-models" >> "$GITHUB_ENV"
+
+      - name: Restore the models
+        id: models
+        if: ${{ matrix.leg == 'models' || matrix.leg == 'contradiction' || matrix.leg == 'candle' || matrix.leg == 'cpu' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gpu-addon-models
+          key: ${{ steps.pins.outputs.key }}
+
+      # The tests print the devices, versions and numbers they found, so their
+      # output shows also when they pass. The program itself is started, not
+      # `cargo nextest`, which would fetch the Rust toolchain first.
+      - name: Run the tests
+        shell: bash
+        env:
+          FILTER: ${{ matrix.filter }}
+          THREADS: ${{ matrix.threads }}
+          IGNORED: ${{ matrix.ignored || 'default' }}
+          EVENT: ${{ github.event_name }}
+          COUNT: ${{ matrix.leg == 'add-on' && inputs.count || '1' }}
+          NEXTEST_SUCCESS_OUTPUT: immediate
+        run: |
+          # The profile of the other test legs, with its one retry. A run that
+          # somebody starts shows every flake.
+          how=(--profile ci)
+          if [ "$EVENT" = workflow_dispatch ]; then
+            how=(--stress-count "$COUNT")
+          fi
+          cargo-nextest nextest run --archive-file gpu-addon-tests.tar.zst --workspace-remap . "${how[@]}" \
+            --run-ignored "$IGNORED" --no-tests=fail --no-fail-fast --test-threads "$THREADS" -E "$FILTER"
+
+      # Only the leg that has both files of the embedding model and nothing
+      # else. See the add-on's cache above.
+      - name: Save the models
+        if: ${{ matrix.leg == 'models' && steps.models.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gpu-addon-models
+          key: ${{ steps.pins.outputs.key }}
 
   # Fluid, the browser UI. Nothing under fluid/ is part of the cargo workspace,
   # so its gates are a job of their own: they neither wait on the Rust matrix
@@ -1707,8 +1945,8 @@ jobs:
   # and GitHub reports a skipped job as a success to a required check, so a
   # red pull request could merge. A skipped need is fine: a documentation-only
   # change skips the heavy jobs, and so does a push to main whose tree a pull
-  # request tested. A dispatched run is the stress job alone and leaves this
-  # job out.
+  # request tested. A dispatched run is the stress job or the gpu-addon jobs
+  # alone and leaves this job out.
   #
   # On a pull request it also uploads the proof `changes` looks for on main:
   # this pull request run passed every gated job on this tree. Only when every
@@ -1723,7 +1961,8 @@ jobs:
   # proof back: it is skipped whenever its folder did not change, and then main
   # has nothing to check there either. A skipped `docker-claude` does not hold
   # it back for the same reason: it is skipped whenever the example, the runner
-  # image and this file did not change. A failed or cancelled one fails this
+  # image and this file did not change, and the same goes for the two
+  # `gpu-addon` jobs. A failed or cancelled one fails this
   # job as any other need does. A matrix job such as `test`, `fluid-unit`
   # or `fluid-smoke` is a success here only when every one of its legs is, so
   # each shard of the unit tests and of the browser smoke is required.
@@ -1746,6 +1985,8 @@ jobs:
       - workflow-lint
       - reverie
       - docker-claude
+      - gpu-addon-build
+      - gpu-addon
     if: ${{ always() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
@@ -1762,7 +2003,7 @@ jobs:
             exit 1
           fi
           echo "ci-passed: every gated job passed or was skipped"
-          jq -r '[to_entries[] | select(.key != "reverie" and .key != "docker-claude") | .value.result] | "complete=\(all(. == "success"))"' <<<"$RESULTS" >>"$GITHUB_OUTPUT"
+          jq -r '[to_entries[] | select(.key | IN("reverie", "docker-claude", "gpu-addon-build", "gpu-addon") | not) | .value.result] | "complete=\(all(. == "success"))"' <<<"$RESULTS" >>"$GITHUB_OUTPUT"
 
       # The commit every job above checked out: refs/pull/N/merge at
       # github.sha.

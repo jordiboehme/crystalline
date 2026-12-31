@@ -1203,7 +1203,7 @@ impl MockProvider {
         *self.before.lock().unwrap() = Some((call, Box::new(hook)));
     }
 
-    /// Holds the next `call`: `proposal_state` before it is answered,
+    /// Holds the next `call`: `branch_head` and `proposal_state` before it is answered,
     /// `close_proposal` after the pull request is closed. A test drops its
     /// caller there, as a crash would, or lets GitHub never answer.
     pub fn hold_next(&self, call: &'static str) -> Arc<CallHold> {
@@ -1311,6 +1311,7 @@ impl Provider for MockProvider {
         origin: &OriginSpec,
         etag: Option<&str>,
     ) -> Result<HeadProbe, RemoteError> {
+        self.holding("branch_head").await;
         let mut inner = self.inner.lock().unwrap();
         inner.branch_head_calls += 1;
         if inner.offline_branches.contains(&origin.branch) {

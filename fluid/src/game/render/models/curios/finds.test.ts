@@ -3,7 +3,7 @@
  * do not pin for the treasure radar, the capsule case and the reactor
  * case. Parts are found by their lighting flag and by their tint, in the
  * recipe's own local `(a, d, h)` terms. The radar blinks three to five
- * dots on its round screen, one at the centre, each over a steady dim
+ * dots on its round screen round a red marker, each over a steady dim
  * orange base it never shows darker than. The capsule case stands
  * five capsules of five colours in a row, and its lid stands open at the
  * back with the maker's mark on its inner face. The reactor case breathes
@@ -20,10 +20,16 @@ import { frameAt } from "../../kit";
 import { LOOK } from "../../looks";
 import { BLINK_LOW } from "../../blink";
 import { recordingKitAt, toLocal, type Part } from "../../modelChecks";
-import { pixelRuns, textRows } from "../heroes/pixels";
+import { textRows } from "../heroes/pixels";
 import { MARK_BLUE, MARKS } from "../marks";
-import { curioHalf } from "./common";
-import { CAPSULE_TINTS, GLASS_EDGE, PLAQUE, PLAQUE_TEXT } from "./finds";
+import { curioHalf, facetRgb } from "./common";
+import {
+  CAPSULE_TINTS,
+  GLASS_EDGE,
+  PLAQUE,
+  PLAQUE_TEXT,
+  RADAR_MARKER,
+} from "./finds";
 import { buildCurio } from "./index";
 
 /** A curio kind's recorded parts, built once at the origin. */
@@ -63,9 +69,9 @@ function hue([r, g, b]: Rgb): number {
 }
 
 describe("the finds' models", () => {
-  it("blinks three to five dots on the round screen, one at its centre", () => {
-    // Mutation caught: a dot off the screen, no centre dot, or the dots
-    // drawn steady.
+  it("blinks three to five dots on the round screen, round a red marker in its middle", () => {
+    // Mutation caught: a dot off the screen, no marker, or the dots drawn
+    // steady.
     const parts = recorded("treasure-radar");
     const screen = parts.find((p) => p.flag === FLAG.emissive);
     if (screen === undefined) throw new Error("a glowing screen");
@@ -80,9 +86,14 @@ describe("the finds' models", () => {
     );
     for (const [a, d] of at)
       expect(Math.hypot(a - sa.mid, d - sd.mid)).toBeLessThan(r);
+    const marker = parts.filter(
+      (p) => p.tint?.join() === facetRgb(RADAR_MARKER).join(),
+    );
+    expect(marker).toHaveLength(1);
+    const mark = marker.flatMap(local);
     expect(
-      at.some(([a, d]) => Math.hypot(a - sa.mid, d - sd.mid) < 0.004),
-    ).toBe(true);
+      Math.hypot(span(mark, 0).mid - sa.mid, span(mark, 1).mid - sd.mid),
+    ).toBeLessThan(0.004);
   });
 
   it("sets every dot over a steady orange base it never shows darker than", () => {
@@ -192,9 +203,16 @@ describe("the finds' models", () => {
     const pd = span(local(face), 1);
     const ph = span(local(face), 2);
     const text = parts.filter((p) => p.tint?.join() === PLAQUE_TEXT.join());
-    // Every lit run of the whole line, and no more: a run never crosses a
-    // glyph's dark column, so cutting the line at its spaces keeps them all.
-    expect(text).toHaveLength(pixelRuns(textRows(MARKS.reactorPlaque)).length);
+    // Every lit pixel of the whole line, and no more.
+    const pieces = text.map((t) => [span(local(t), 0), span(local(t), 2)]);
+    const px = Math.min(...pieces.flat().map((x) => x.hi - x.lo));
+    const lit = pieces.reduce(
+      (sum, [x, y]) =>
+        sum + (x ? (x.hi - x.lo) / px : 0) * (y ? (y.hi - y.lo) / px : 0),
+      0,
+    );
+    const want = [...textRows(MARKS.reactorPlaque).join("")];
+    expect(lit).toBeCloseTo(want.filter((c) => c === "#").length, 6);
     for (const t of text) {
       const q = local(t);
       expect(span(q, 1).lo).toBeGreaterThanOrEqual(pd.hi - 1e-6);
@@ -203,8 +221,8 @@ describe("the finds' models", () => {
       expect(span(q, 2).lo).toBeGreaterThanOrEqual(ph.lo - 1e-6);
       expect(span(q, 2).hi).toBeLessThanOrEqual(ph.hi + 1e-6);
     }
-    // Three lines of five pixel rows each: fifteen distinct row tops.
-    const tops = new Set(text.map((t) => span(local(t), 2).hi.toFixed(5)));
-    expect(tops.size).toBe(15);
+    // Three lines of five pixel rows each and a row between them.
+    const hs = text.flatMap(local).map((q) => q[2]);
+    expect((Math.max(...hs) - Math.min(...hs)) / px).toBeCloseTo(17, 6);
   });
 });

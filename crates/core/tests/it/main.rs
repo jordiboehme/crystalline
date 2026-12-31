@@ -7,6 +7,8 @@
 
 mod common;
 
+mod addon;
+mod addon_pins;
 mod address;
 mod asset_ref_corpus;
 mod base_routes;

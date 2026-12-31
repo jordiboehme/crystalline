@@ -2,7 +2,8 @@
 //!
 //! A background job (the origin poll, the Reflection backup, the host lock
 //! heartbeat, a co-editing save, a sealed secret read, a read of the config
-//! file, the folder of a new domain, the record of a team's copy) that fails for
+//! file, the folder of a new domain, the record of a team's copy, the saved state of
+//! a domain connected to GitHub) that fails for
 //! one key writes WARN
 //! `<job> failing` the first time, with `job`, `key` and `error`. While it
 //! keeps failing it writes WARN `<job> still failing` at most once an hour,

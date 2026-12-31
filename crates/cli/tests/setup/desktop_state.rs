@@ -309,6 +309,40 @@ fn the_merge_takes_the_config_union_moves_a_virtual_domain_and_renames_the_folde
     );
 }
 
+/// A merge whose stderr refuses every write runs to its end: a line nobody
+/// can read must not stop it between the config and the rename (issue #268).
+#[test]
+fn a_merge_whose_stderr_refuses_runs_to_its_end() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = plant_private_state_with_a_virtual_domain(home.path());
+    let mut cmd = crate::common::crystalline_std();
+    for (name, value) in crate::common::isolation_env(home.path()) {
+        cmd.env(name, value);
+    }
+    let out = cmd
+        .env("CRYSTALLINE_SERVICE_HTTP", "false")
+        .env("CRYSTALLINE_TEST_DAEMON_TASK", "ready")
+        .env("RUST_LOG", "debug")
+        .args(["doctor", "--fix", "--merge-desktop-state"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(crate::common::refusing_stream())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let cfg = real_config(home.path());
+    assert!(cfg.domains.contains_key("shared"), "the file domain");
+    assert!(cfg.domains.contains_key("vnotes"), "the virtual domain");
+    assert!(!folder.exists(), "the private folder moved away");
+}
+
 /// A private file domain whose folder sits inside the private state folder
 /// would move away with the rename, and one whose folder does not exist here
 /// would be a broken registration. Neither is registered; both are named,
@@ -407,6 +441,7 @@ fn a_merge_reads_as_plain_sentences() {
     );
     assert!(text.contains("renamed the private folder to "), "{text}");
     assert!(text.contains("(nothing was deleted)"), "{text}");
+    assert!(!text.contains("was not renamed"), "{text}");
 }
 
 #[test]
@@ -486,6 +521,95 @@ fn a_name_with_two_roots_is_reported_and_the_folder_stays() {
         "never overwritten"
     );
     assert_eq!(out.status.code(), Some(1));
+    let text = run(home.path(), &["doctor", "--fix", "--merge-desktop-state"]);
+    assert_kept_line(&String::from_utf8_lossy(&text.stdout), &folder);
+}
+
+/// Gives the folder its write permission back, also when the test fails.
+#[cfg(unix)]
+struct ReadOnly(PathBuf);
+
+#[cfg(unix)]
+impl ReadOnly {
+    fn new(dir: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        ReadOnly(dir.to_path_buf())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// Everything is merged and only the rename fails: the error says so and
+/// what to do, the lines about the merge are still printed, and the next run
+/// only renames.
+#[cfg(unix)]
+#[test]
+fn a_rename_that_fails_says_what_was_done_and_a_second_run_renames() {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root writes into a folder without write permission");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let folder = plant_private_state_with_a_virtual_domain(home.path());
+    let locked = ReadOnly::new(folder.parent().unwrap());
+
+    let out = run(home.path(), &["doctor", "--fix", "--merge-desktop-state"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(folder.exists());
+    assert!(
+        text.contains("registered shared from Claude Desktop's state"),
+        "{text}"
+    );
+    assert!(
+        text.contains("moved 2 engrams of the virtual domain vnotes"),
+        "{text}"
+    );
+    let start = format!(
+        "  [problem] everything in {} was merged, only the rename of this folder failed: ",
+        folder.display()
+    );
+    let error = text
+        .lines()
+        .find(|l| l.starts_with(&start))
+        .unwrap_or_else(|| panic!("{start}\n{text}"));
+    assert!(error.contains("denied"), "the system's reason: {error}");
+    assert!(
+        error.ends_with(
+            ". Quit Claude Desktop (also its icon in the tray), then run crystalline doctor --fix --merge-desktop-state again"
+        ),
+        "{error}"
+    );
+    assert!(!text.contains("was not renamed"), "{text}");
+    assert!(!text.contains("because of the problems above"), "{text}");
+
+    drop(locked);
+    let config_before = std::fs::read(real_config_path(home.path())).unwrap();
+    let again = run(
+        home.path(),
+        &["doctor", "--fix", "--merge-desktop-state", "--json"],
+    );
+    let report: Value = serde_json::from_slice(&again.stdout).unwrap();
+    let merge = &report["merge"];
+    assert_eq!(merge["registered"], serde_json::json!([]), "{merge}");
+    assert_eq!(merge["imported"], serde_json::json!([]), "{merge}");
+    assert_eq!(merge["kept_both"], serde_json::json!([]), "{merge}");
+    assert_eq!(merge["kept_for_problems"], serde_json::json!([]), "{merge}");
+    assert!(merge["renamed_to"].is_string(), "{merge}");
+    assert!(!folder.exists());
+    assert_eq!(
+        std::fs::read(real_config_path(home.path())).unwrap(),
+        config_before
+    );
+    assert_eq!(again.status.code(), Some(0));
 }
 
 /// With a conflict left, the folder stays, so a second run sees it again:
@@ -648,6 +772,21 @@ fn an_engram_the_import_cannot_read_keeps_the_folder_and_is_named() {
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("[problem] 'vnotes'"), "{text}");
     assert!(text.contains("tide-tables.md"), "{text}");
+    assert_kept_line(&text, &folder);
+    assert_eq!(
+        merge["kept_for_problems"],
+        serde_json::json!([folder]),
+        "{merge}"
+    );
+}
+
+/// The last line of the merge section when problems kept the folder.
+fn assert_kept_line(text: &str, folder: &Path) {
+    let line = format!(
+        "  the private folder {} was not renamed because of the problems above. Solve them, then run the merge again",
+        folder.display()
+    );
+    assert!(text.lines().any(|l| l == line), "{line}\n{text}");
 }
 
 /// A MANIFEST whose frontmatter declares `domain_name: <name>`.

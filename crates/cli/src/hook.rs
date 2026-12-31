@@ -77,6 +77,8 @@
 //! recalled from that have open items, joined by every connected server's
 //! counts from its cached `hook_status` answer.
 
+#![deny(clippy::print_stdout)]
+
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -1074,7 +1076,7 @@ pub fn run_stop(harness: Option<&str>) {
             &nudge_reason(evolve.as_deref(), share.as_deref(), reflect.as_deref()),
         );
         if let Ok(line) = serde_json::to_string(&payload) {
-            println!("{line}");
+            crystalline_core::say_out!("{line}");
         }
     }
 }
@@ -1140,7 +1142,7 @@ fn run_subagent_start(input: &StopInput) {
         return;
     };
     if let Ok(line) = serde_json::to_string(&subagent_start_answer(&subagent_block(store))) {
-        println!("{line}");
+        crystalline_core::say_out!("{line}");
     }
 }
 

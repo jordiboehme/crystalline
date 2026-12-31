@@ -1,0 +1,90 @@
+---
+source: crates/cli/src/gpu/tests.rs
+expression: shown
+---
+GPU add-on ort1.32.0-webgpu0.6.0: not installed. To install it, run: crystalline gpu install
+  Folder: <state>/addons/gpu/ort1.32.0-webgpu0.6.0
+Model file: missing, run crystalline gpu install to download it: <models>/onnx/model.onnx
+Contradiction model file: not needed, evolve.contradictions is off
+Visual C++ runtime: ok (14.44.35211.0)
+  MSVCP140.dll: 14.44
+  MSVCP140_1.dll: 14.44
+  MSVCP140_ATOMIC_WAIT.dll: 14.44
+  VCRUNTIME140.dll: 14.44
+  VCRUNTIME140_1.dll: 14.44
+Windows Developer Mode: off
+Telemetry of ONNX Runtime: off for this process
+Earlier runs on the graphics card: none ended badly
+Graphics cards: not listed, the add-on is not ready
+Running Crystalline: none
+
+{
+  "addon": {
+    "files": [],
+    "folder": "<state>/addons/gpu/ort1.32.0-webgpu0.6.0",
+    "found": [],
+    "state": "not_installed",
+    "version": "ort1.32.0-webgpu0.6.0"
+  },
+  "cards": [],
+  "cards_not_listed": "the add-on is not ready",
+  "choice": {
+    "card": null,
+    "needed_memory_mb": 2048,
+    "reason": null
+  },
+  "contradiction_choice": null,
+  "contradiction_model_file": null,
+  "daemon": {
+    "answers": false,
+    "models": [],
+    "running": false
+  },
+  "developer_mode": "off",
+  "earlier_runs": {
+    "bad_ends": 0,
+    "card_allowed": true,
+    "open": false
+  },
+  "model_file": {
+    "model": "granite-embedding-97m-multilingual-r2",
+    "path": "<models>/onnx/model.onnx",
+    "state": "missing"
+  },
+  "switched_off": null,
+  "telemetry_off": true,
+  "vc_runtime": {
+    "files": [
+      {
+        "name": "MSVCP140.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "MSVCP140_1.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "MSVCP140_ATOMIC_WAIT.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "VCRUNTIME140.dll",
+        "state": "ok",
+        "version": "14.44"
+      },
+      {
+        "name": "VCRUNTIME140_1.dll",
+        "state": "ok",
+        "version": "14.44"
+      }
+    ],
+    "installer": "https://aka.ms/vs/17/release/vc_redist.x64.exe",
+    "needed": "14.44",
+    "problem": null,
+    "usable": true,
+    "version": "14.44.35211.0"
+  }
+}

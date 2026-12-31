@@ -3,6 +3,10 @@
 //! or in-process for a brief standalone open; the MCP tools, the control
 //! commands, the JSON API and the CLI data commands all funnel through it.
 
+// A failed print is a panic, and these crates run in the daemon: use
+// `crystalline_core::say_err!` or a log line.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub mod agent_name;
 pub mod changes;
 pub mod collab;

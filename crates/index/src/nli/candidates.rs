@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use super::OrderAggregation;
 use super::period::names_period;
 use crate::store::{ContradictionRow, EngramId, ScoredPair, is_current_status};
+use crate::sweep::pool::on_sweep_pool;
 use crate::sweep::twins::find_twins_where;
 use crate::sweep::{
     CONTRADICTION_STORE_FLOOR, FactObservation, MAX_RELATED_PAIRS, RELATED_THRESHOLD, SweepOptions,
@@ -127,8 +128,8 @@ fn max_pairs_from(raw: Option<&str>) -> usize {
 
 /// Every eligible (as of `today`), window-overlapping pair of engrams with
 /// observations whose lead vectors sit at or above `related_threshold`, at
-/// most `max_pairs`, highest cosine first. The twin finder's all-pairs walk at a lower line, so
-/// the vector cap and the bounded retention behave as `V301`'s do.
+/// most `max_pairs`, highest cosine first. The twin finder's all-pairs walk at a
+/// lower line, so the vector cap and the bounded retention behave as `V301`'s do.
 pub fn contradiction_candidates(
     facts: &[CandidateFacts<'_>],
     related_threshold: f64,
@@ -153,9 +154,11 @@ pub fn contradiction_candidates(
         max_twin_pairs: max_pairs.saturating_add(1),
         ..SweepOptions::default()
     };
-    let found = find_twins_where(&vectors, &options, |i, j| {
-        let (a, b) = (&facts[i], &facts[j]);
-        windows_overlap(a.valid_from, a.valid_to, b.valid_from, b.valid_to)
+    let found = on_sweep_pool(|| {
+        find_twins_where(&vectors, &options, |i, j| {
+            let (a, b) = (&facts[i], &facts[j]);
+            windows_overlap(a.valid_from, a.valid_to, b.valid_from, b.valid_to)
+        })
     });
     let full = found.pairs.len() > max_pairs;
     let pairs = found

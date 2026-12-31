@@ -340,6 +340,208 @@ fn a_task_started_daemon_works_in_its_state_folder_and_logs_there() {
     assert!(!log.is_empty(), "it logs to daemon.log");
 }
 
+/// A daemon whose stderr refuses every write still starts, serves and stops
+/// cleanly: its console lines and its log lines are lost, nothing else
+/// (issue #268, where a print that failed was a panic).
+#[test]
+fn a_daemon_whose_stderr_refuses_still_serves() {
+    let home = short_home();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(assert_cmd::cargo::cargo_bin("crystalline"));
+        for (name, value) in crate::common::isolation_env(home.path()) {
+            cmd.env(name, value);
+        }
+        cmd.env("CRYSTALLINE_SERVICE_HTTP", "false").args(args);
+        cmd
+    };
+    // Without a log line the console lines are the first to fail; with one
+    // the subscriber is.
+    for log in ["off", "debug"] {
+        let mut daemon = run(&["serve"])
+            .env("RUST_LOG", log)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(crate::common::refusing_stream())
+            .spawn()
+            .unwrap();
+        let mut answered = false;
+        for _ in 0..200 {
+            if daemon.try_wait().unwrap().is_some() {
+                break;
+            }
+            let out = run(&["ctl", "status", "--json"]).output().unwrap();
+            if out.status.success() {
+                let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+                answered = status["pid"] == json!(daemon.id());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if answered {
+            let _ = run(&["ctl", "shutdown"]).output();
+        } else {
+            let _ = daemon.kill();
+        }
+        let exit = daemon.wait().unwrap();
+        assert!(answered, "RUST_LOG={log}: the daemon answers ({exit:?})");
+        assert!(exit.success(), "RUST_LOG={log}: a clean stop ({exit:?})");
+    }
+}
+
+/// `serve --from-task` in a home of its own, as [`isolation_env`] isolates it.
+///
+/// [`isolation_env`]: crate::common::isolation_env
+fn task_start(home: &Path) -> Command {
+    let mut cmd = Command::new(assert_cmd::cargo::cargo_bin("crystalline"));
+    for (name, value) in crate::common::isolation_env(home) {
+        cmd.env(name, value);
+    }
+    cmd.env_remove("RUST_LOG")
+        .env_remove("CRYSTALLINE_LOG_FORMAT")
+        .env("CRYSTALLINE_SERVICE_HTTP", "false")
+        .args(["serve", "--from-task"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+/// Nobody reads the stderr of a daemon the sign-in task started, so the
+/// reason why it gave up is in daemon.log, once, in both log formats.
+#[test]
+fn a_task_start_that_fails_says_why_in_the_log() {
+    for format in ["text", "json"] {
+        let home = short_home();
+        let config = isolated_config_path(home.path());
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "service: [this is no mapping\n").unwrap();
+        let exit = task_start(home.path())
+            .env("CRYSTALLINE_LOG_FORMAT", format)
+            .status()
+            .unwrap();
+        assert_eq!(exit.code(), Some(1), "{format}");
+        let state = crate::common::isolated_state_dir(home.path());
+        let log = std::fs::read_to_string(state.join("daemon.log")).unwrap_or_default();
+        let errors: Vec<&str> = log.lines().filter(|l| l.contains("ERROR")).collect();
+        assert_eq!(errors.len(), 1, "{format}: one error line: {log}");
+        assert!(errors[0].contains("config.yaml"), "{format}: {log}");
+    }
+}
+
+/// What ends the start before the daemon itself runs is in the log too: here
+/// the runtime, which refuses this number of threads.
+#[test]
+fn a_task_start_that_fails_before_the_daemon_runs_is_in_the_log() {
+    let home = short_home();
+    let exit = task_start(home.path())
+        .env("TOKIO_WORKER_THREADS", "many")
+        .status()
+        .unwrap();
+    assert!(!exit.success());
+    let state = crate::common::isolated_state_dir(home.path());
+    let log = std::fs::read_to_string(state.join("daemon.log")).unwrap_or_default();
+    assert!(log.contains("TOKIO_WORKER_THREADS"), "{log}");
+}
+
+/// A second daemon that finds the index in use says so in the log too. That
+/// is a normal end for a task start, so it is no error there.
+#[test]
+fn a_task_start_that_finds_the_lock_held_says_so_in_the_log() {
+    let home = short_home();
+    let state = crate::common::isolated_state_dir(home.path());
+    let mut first = task_start(home.path()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !state.join("service.json").is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Without a first daemon the second one would serve and never end.
+    let running = state.join("service.json").is_file();
+    let second = running.then(|| task_start(home.path()).status().unwrap());
+    let _ = first.kill();
+    let _ = first.wait();
+    let second = second.expect("the first daemon wrote its record");
+    assert_eq!(second.code(), Some(crystalline_service::EXIT_LOCK_HELD));
+    let log = std::fs::read_to_string(state.join("daemon.log")).unwrap_or_default();
+    assert!(
+        log.lines()
+            .any(|l| l.contains(" INFO ") && l.contains(&format!("pid {}", first.id()))),
+        "the refusal names the daemon that holds the index: {log}"
+    );
+    assert!(!log.contains("ERROR"), "{log}");
+}
+
+/// A scratch folder that cannot be claimed is a warning in the log: here a
+/// file has its place. The daemon runs on without it.
+#[test]
+fn a_task_start_without_a_scratch_folder_warns_in_the_log() {
+    let home = short_home();
+    let state = crate::common::isolated_state_dir(home.path());
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("tmp"), "not a folder").unwrap();
+    let mut daemon = task_start(home.path()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !state.join("service.json").is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let log = std::fs::read_to_string(state.join("daemon.log")).unwrap_or_default();
+    assert!(
+        log.lines()
+            .any(|l| l.contains(" WARN ") && l.contains("could not claim a scratch directory")),
+        "{log}"
+    );
+}
+
+/// The notice of the first model download is in the daemon's log exactly
+/// once, whoever started the daemon. The task's daemon has a log file of its
+/// own and a stderr nobody reads; for any other daemon stderr is the log.
+#[test]
+fn the_model_download_is_in_the_log_once() {
+    for from_task in [true, false] {
+        let home = short_home();
+        let state = crate::common::isolated_state_dir(home.path());
+        let printed = home.path().join("stderr.txt");
+        let mut cmd = task_start(home.path());
+        if !from_task {
+            cmd = {
+                let mut plain = Command::new(assert_cmd::cargo::cargo_bin("crystalline"));
+                plain
+                    .envs(cmd.get_envs().filter_map(|(k, v)| Some((k, v?))))
+                    .env_remove("RUST_LOG")
+                    .env_remove("CRYSTALLINE_LOG_FORMAT")
+                    .args(["serve", "--daemon"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null());
+                plain
+            };
+        }
+        let mut daemon = cmd
+            .stderr(std::fs::File::create(&printed).unwrap())
+            .spawn()
+            .unwrap();
+        let log = if from_task {
+            state.join("daemon.log")
+        } else {
+            printed.clone()
+        };
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        // The refused fetch is the line after the notice, so nothing about
+        // this download is still to come once it is there.
+        while !read(&log).contains("continuing text-only") && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        let notices = |path: &Path| read(path).matches("crystalline: downloading ").count();
+        assert_eq!(notices(&log), 1, "from_task={from_task}: {}", read(&log));
+        if from_task {
+            assert_eq!(notices(&printed), 0, "{}", read(&printed));
+        }
+    }
+}
+
 /// The config file a child isolated by `isolation_env` reads.
 fn isolated_config_path(home: &Path) -> PathBuf {
     let dir = if cfg!(windows) {

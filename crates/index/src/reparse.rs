@@ -119,8 +119,9 @@ const LISTINGS: usize = 20;
 
 /// How a reparse reaches the store.
 pub enum ReparseStore<'a, S: Store + ?Sized> {
-    /// The caller holds the store for the whole run, so nobody else writes
-    /// through it meanwhile.
+    /// The caller owns the store for the whole run, so nobody else writes
+    /// through it meanwhile: [`crate::sync_domain_with`], which is handed a
+    /// bare store and no lock.
     Held(&'a S),
     /// The lock around the store, taken for each batch that writes, and the
     /// store's read connections. Without any, a read takes the lock too, for

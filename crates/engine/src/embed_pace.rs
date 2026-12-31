@@ -236,6 +236,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: per_minute,
+            acceleration: Default::default(),
         }
     }
 

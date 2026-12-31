@@ -1,0 +1,7 @@
+---
+source: crates/cli/src/gpu/tests.rs
+expression: fake.said()
+---
+Stopped the running Crystalline, because it reads the count of bad runs only when it starts.
+The next start of Crystalline tries the graphics card again.
+Crystalline starts again with the next session of your AI tool. If you started it yourself, start it again the same way.

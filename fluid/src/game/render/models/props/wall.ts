@@ -68,7 +68,7 @@ function lockerBank({ k, s, variant }: Parameters<PropRecipe>[0]): void {
         a0 + 0.04,
         a1 - 0.04,
         L.depth - 0.005,
-        L.depth,
+        L.depth + 0.003,
         h0,
         h0 + 0.02,
         j === 0 ? s.accent() : s.dark,
@@ -131,7 +131,7 @@ function extinguisher({ k, s, ctx, variant }: Parameters<PropRecipe>[0]): void {
       s.tinted(ctx.look.palette.screen),
     );
     k.cylinder(0, d * 0.4, E.h0, E.h1, E.radius * 0.85, 10, s.tinted(RED));
-    k.box(-0.05, 0.05, d - 0.02, d, c1 - 0.08, c1 - 0.02, s.dark);
+    k.box(-0.05, 0.05, d - 0.02, d + 0.003, c1 - 0.08, c1 - 0.02, s.dark);
   }
 }
 
@@ -385,7 +385,7 @@ function breakerBox({ k, s, kitAt, variant }: Parameters<PropRecipe>[0]): void {
       B.half - 0.02,
       B.half + 0.01,
       B.depth - 0.02,
-      B.depth,
+      B.depth + 0.003,
       mid - 0.1,
       mid + 0.1,
       s.dark,
@@ -514,7 +514,17 @@ const TRAY = { nearD: 0.05, farD: 0.21, rail: 0.07 };
 function cableTray({ k, s, variant }: Parameters<PropRecipe>[0]): void {
   const T = TRAY;
   const base = RUN_BAND.h0 + 0.04;
-  k.box(-1.0, 1.0, T.nearD, T.farD, base, base + 0.02, s.dark);
+  // The floor lies a little inside the rails, so the two share no plane.
+  const lap = 0.004;
+  k.box(
+    -1.0 + lap,
+    1.0 - lap,
+    T.nearD + lap,
+    T.farD - lap,
+    base + lap,
+    base + 0.02,
+    s.dark,
+  );
   k.box(-1.0, 1.0, T.nearD, T.nearD + 0.02, base, base + T.rail, s.metal);
   k.box(-1.0, 1.0, T.farD - 0.02, T.farD, base, base + T.rail, s.metal);
   for (let a = -0.9; a <= 0.9 + 1e-6; a += 0.45) {

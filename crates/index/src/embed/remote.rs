@@ -321,6 +321,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         };
         RemoteProvider::build(&cfg, Duration::from_millis(0)).unwrap()
     }

@@ -1089,6 +1089,71 @@ async fn a_deposed_host_walk_neither_applies_nor_ends_the_move_on_postgres() {
     assert_eq!(alpha_rows(&beta).await, (true, true, true));
 }
 
+/// The same in the reparse of a reindex: beta takes the domain over after
+/// alpha's walk and before its comparison. Alpha changes no row, names the
+/// domain in its answer and stops hosting at once, and its log leaves the
+/// comparison to beta.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_host_deposed_in_the_reparse_of_a_reindex_writes_nothing_on_postgres() {
+    const DEPLOY: &str = "runbooks/deploy.md";
+    let Some(db) = Shared::new() else { return };
+    let alpha = instance(db.open().await, "alpha").await;
+    let beta = instance(db.open().await, "beta").await;
+    let store = beta.engine.store();
+    let did = store.lock().await.domain_id("eng").await.unwrap().unwrap();
+    // As an older parser derived it: without its fact.
+    let row = async || {
+        let paths = [DEPLOY.to_string()];
+        let mut rows = beta
+            .engine
+            .reader()
+            .derived_rows(did, &paths)
+            .await
+            .unwrap();
+        rows.remove(0).record
+    };
+    let mut old = row().await;
+    assert_eq!(old.observations.len(), 1);
+    old.observations.clear();
+    {
+        let store = store.lock().await;
+        store.upsert_engram(did, &old).await.unwrap();
+        store.set_parse_generation(did, 0).await.unwrap();
+    }
+
+    let (entered, release) = alpha.engine.hold_next_reparse_until();
+    let (logs, _guard) = crate::support::capture_logs();
+    let reindexing = tokio::spawn({
+        let engine = alpha.engine.clone();
+        async move { engine.reindex(false).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(30), entered.notified())
+        .await
+        .expect("the reparse started");
+    let claim = beta.engine.claim_host("eng", true).await.unwrap();
+    assert!(claim.is_acquired());
+    release.notify_one();
+
+    let answer = reindexing.await.unwrap().unwrap();
+    let failed = answer["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{answer}");
+    assert_eq!(failed[0]["domain"], "eng", "{answer}");
+    let why = failed[0]["error"].as_str().unwrap();
+    assert!(why.contains("instance beta hosts it now"), "{answer}");
+    assert_eq!(answer["reports"][0]["updated"], 0, "{answer}");
+    assert_eq!(
+        alpha.engine.reflection_state("eng").await.unwrap(),
+        hosted_by("beta"),
+        "alpha stops hosting at once"
+    );
+    assert_eq!(row().await.observations.len(), 0, "no row changed");
+    let generation = beta.engine.reader().parse_generation(did).await.unwrap();
+    assert_eq!(generation, 0, "and no stamp");
+    assert!(logs.any_contains("its new host compares it"));
+    assert!(!logs.any_contains("the next sync tries again"));
+}
+
 /// The Reflection backup waits while a move is unresolved; the walk that
 /// ends it marks the backup, so the edits made meanwhile are backed up
 /// without waiting for the next one. Here the move ends by an engram copied

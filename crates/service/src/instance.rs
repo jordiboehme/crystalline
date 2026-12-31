@@ -2216,8 +2216,8 @@ pub fn in_desktop_extension_folder(exe: &Path) -> bool {
 /// Bounds: the writer's pid is asked with signal 0, and a pid the system
 /// gave to another user's process answers EPERM, which counts as alive. So a
 /// reused pid keeps a marker holding until its deadline, never longer, and
-/// a reader waits [`HANDOVER_MAX_WAIT`] at most whatever the file says. A
-/// marker whose writer was killed before its guard ran stays on disk until
+/// a reader waits [`HANDOVER_MAX_WAIT`] at most whatever the file says, and
+/// longer only while its writer writes it again. A marker whose writer was killed before its guard ran stays on disk until
 /// a reader finds it stale (writer gone or deadline passed) and removes it,
 /// or the next handover replaces it.
 pub(crate) const HANDOVER_FILE: &str = "handover.json";
@@ -2243,10 +2243,18 @@ const HANDOVER_WINDOW: Duration = Duration::from_secs(
         + 5,
 );
 
-/// The longest a client waits because of a marker, whatever the marker
+/// The longest a client waits because of one marker, whatever the marker
 /// says: a deadline far ahead (a clock that jumped, a writer's mistake)
 /// never blocks a spawn for longer.
 const HANDOVER_MAX_WAIT: Duration = Duration::from_secs(45);
+
+/// How long the marker must be missing before a client that waits for it
+/// takes it as gone. A marker that is replaced can be missing for a moment.
+const HANDOVER_GAP: Duration = Duration::from_millis(100);
+
+/// The longest a client waits in all while the marker is written again and
+/// again.
+const HANDOVER_LONGEST_WAIT: Duration = Duration::from_secs(300);
 
 /// Whether the marker `text` holds at `now` for the process `me`: it
 /// parses, names another process that `alive` still finds, and its
@@ -2332,6 +2340,20 @@ pub(crate) struct HandoverGuard {
     text: String,
 }
 
+impl HandoverGuard {
+    /// Write the marker again with a new deadline, unless another handover's
+    /// marker is there now. When that fails the old deadline stays, and it is
+    /// far enough ahead for the next try.
+    fn renew(&mut self) {
+        if std::fs::read_to_string(&self.path).is_ok_and(|held| held != self.text) {
+            return;
+        }
+        if let Some(text) = write_marker_at(&self.path) {
+            self.text = text;
+        }
+    }
+}
+
 impl Drop for HandoverGuard {
     fn drop(&mut self) {
         remove_marker_if(&self.path, &self.text);
@@ -2347,12 +2369,151 @@ pub(crate) async fn displace_for_handover(sock: &Path, pid: u32) -> (bool, Optio
     (displace(sock, pid).await, marker)
 }
 
+/// What [`stop_daemon`] found and did.
+#[derive(Debug)]
+pub enum DaemonStop {
+    /// No daemon runs on this state folder, and connected sessions start none
+    /// while the value lives.
+    None(SessionsHeld),
+    /// The daemon was asked to stop and its process has ended.
+    Stopped(SessionsHeld),
+    /// A daemon runs and did not end in time, or it holds the index and
+    /// answers nothing. Its files are still in use, and nothing was forced.
+    StillRunning {
+        /// Its process, when it is known.
+        pid: Option<u32>,
+    },
+}
+
+/// Holds connected sessions back from starting a daemon, for as long as it
+/// lives: a handover marker that is written again every few seconds, so
+/// neither its deadline nor a reader's patience ends before the work does.
+#[derive(Debug)]
+pub struct SessionsHeld {
+    /// Dropped to end the thread.
+    end: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SessionsHeld {
+    /// Marks now, and again after each `renew`. A thread and no task, because
+    /// the caller's work may block its runtime. Best effort like the marker.
+    fn start(renew: Duration) -> Self {
+        // A machine that never ran a daemon has no folder for the marker.
+        if let Ok(dir) = config::state_dir() {
+            let _ = crystalline_core::owner_only::ensure_private_dir(&dir);
+        }
+        let Some(mut marker) = mark_handover() else {
+            return Self {
+                end: None,
+                thread: None,
+            };
+        };
+        let (end, ended) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            while ended.recv_timeout(renew) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                marker.renew();
+            }
+        });
+        Self {
+            end: Some(end),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for SessionsHeld {
+    fn drop(&mut self) {
+        drop(self.end.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The times of [`stop_daemon`].
+struct StopWaits {
+    /// After this long the caller hears that it takes longer.
+    quiet: Duration,
+    /// How long the daemon may take in all. It finishes a running share
+    /// first, up to [`crate::engine::SHARE_SHUTDOWN_WAIT`], and has its own
+    /// deadline after that.
+    all: Duration,
+    /// How often the marker is written again.
+    renew: Duration,
+}
+
+const STOP_WAITS: StopWaits = StopWaits {
+    quiet: Duration::from_secs(2),
+    all: Duration::from_secs(90),
+    // Often, because another handover can replace our marker and take it away.
+    renew: Duration::from_secs(2),
+};
+
+/// How long the index may stay taken after the daemon's process is gone.
+/// Windows gives the locks of a process back a moment later.
+const LOCK_RELEASE_WAIT: Duration = Duration::from_secs(2);
+
+/// Ask the running daemon to stop and wait until its process is gone, so that
+/// Windows lets go of the files it had loaded. This never ends it by force: a
+/// caller that only wants to change files can come back later, and a share
+/// cut in the middle cannot. `on_wait` is called once when the end takes
+/// longer than a moment.
+pub async fn stop_daemon(on_wait: impl FnOnce()) -> DaemonStop {
+    stop_daemon_within(&STOP_WAITS, on_wait).await
+}
+
+async fn stop_daemon_within(waits: &StopWaits, on_wait: impl FnOnce()) -> DaemonStop {
+    // First of all, so no session starts a daemon after the look.
+    let held = SessionsHeld::start(waits.renew);
+    let Ok(sock) = config::service_sock_path() else {
+        return DaemonStop::None(held);
+    };
+    let Some(facts) = ask_holder_at(&sock).await else {
+        return if service_lock_is_free() {
+            DaemonStop::None(held)
+        } else {
+            DaemonStop::StillRunning {
+                pid: read_lock_info().map(|info| info.pid),
+            }
+        };
+    };
+    let pid = facts.pid;
+    let running = DaemonStop::StillRunning { pid: Some(pid) };
+    if !ask_to_shut_down(&sock).await && !process_gone(pid) {
+        return running;
+    }
+    if !wait_until_gone(pid, waits.quiet).await {
+        on_wait();
+        if !wait_until_gone(pid, waits.all.saturating_sub(waits.quiet)).await {
+            return running;
+        }
+    }
+    let deadline = Instant::now() + LOCK_RELEASE_WAIT;
+    while !service_lock_is_free() {
+        if Instant::now() >= deadline {
+            // Somebody started another one meanwhile.
+            return DaemonStop::StillRunning {
+                pid: read_lock_info().map(|info| info.pid),
+            };
+        }
+        tokio::time::sleep(DISLODGE_POLL).await;
+    }
+    DaemonStop::Stopped(held)
+}
+
 /// Write the handover marker for this process, holding for
 /// [`HANDOVER_WINDOW`]. Best effort: without it a connected bridge may
 /// start the successor itself, as before the marker existed, so a failure
 /// is logged and the handover goes on.
 pub(crate) fn mark_handover() -> Option<HandoverGuard> {
     let path = handover_path()?;
+    let text = write_marker_at(&path)?;
+    Some(HandoverGuard { path, text })
+}
+
+/// Write a marker of this process to `path` and return what it says.
+fn write_marker_at(path: &Path) -> Option<String> {
     let until = crystalline_core::time::now()
         .checked_add(crystalline_core::time::Delta::from_std(HANDOVER_WINDOW)?)?;
     let marker = HandoverMarker {
@@ -2362,7 +2523,7 @@ pub(crate) fn mark_handover() -> Option<HandoverGuard> {
     let text = serde_json::to_string(&marker).ok()?;
     // Written beside and renamed, so a reader never sees half a file.
     let staging = path.with_file_name(format!(".{HANDOVER_FILE}.{}", std::process::id()));
-    let written = std::fs::write(&staging, &text).and_then(|()| std::fs::rename(&staging, &path));
+    let written = std::fs::write(&staging, &text).and_then(|()| std::fs::rename(&staging, path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&staging);
         tracing::warn!(
@@ -2371,40 +2532,77 @@ pub(crate) fn mark_handover() -> Option<HandoverGuard> {
         );
         return None;
     }
-    Some(HandoverGuard { path, text })
+    Some(text)
 }
 
 /// While another process hands the daemon over (a fresh handover marker),
 /// wait for the successor it starts instead of starting one: attach to it
 /// once it answers. `None` at once when no marker holds, and once the
 /// marker is gone, its process is gone or its time is up; the caller then
-/// starts a daemon as it would have. Bounded by [`HANDOVER_MAX_WAIT`]
-/// whatever the marker says.
-pub(crate) async fn wait_out_handover() -> Option<Connection> {
+/// starts a daemon as it would have. One marker holds for
+/// [`HANDOVER_MAX_WAIT`] at most, whatever it says. A writer that needs
+/// longer writes it again ([`SessionsHeld`]), and the whole wait is bounded
+/// by [`HANDOVER_LONGEST_WAIT`].
+///
+/// Inside a package (`here`) nothing is written, so a stale marker stays for
+/// the next reader outside.
+pub(crate) async fn wait_out_handover(here: &crate::runs_in::PackageContext) -> Option<Connection> {
+    wait_out_handover_within(here, HANDOVER_MAX_WAIT, HANDOVER_LONGEST_WAIT, HANDOVER_GAP).await
+}
+
+/// [`wait_out_handover`] with its bounds spelled out.
+async fn wait_out_handover_within(
+    here: &crate::runs_in::PackageContext,
+    one_marker: Duration,
+    longest: Duration,
+    gap: Duration,
+) -> Option<Connection> {
     let path = handover_path()?;
     let me = std::process::id();
     let started = Instant::now();
-    let mut said = false;
+    let mut last: Option<String> = None;
+    // Since when the marker is the same, and since when it is missing.
+    let mut since: Option<Instant> = None;
+    let mut missing: Option<Instant> = None;
     loop {
-        let text = std::fs::read_to_string(&path).ok();
-        let now = crystalline_core::time::now();
-        let alive = |pid| !process_gone(pid);
-        if handover_holds(text.as_deref(), now, me, alive).is_none() {
-            if let Some(text) = &text
-                && handover_stale(text, now, me, alive)
-            {
-                remove_marker_if(&path, text);
+        let waits = since.is_some();
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                missing = None;
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let now = crystalline_core::time::now();
+                let alive = |pid| !process_gone(pid);
+                if handover_holds(Some(&text), now, me, alive).is_none() {
+                    if !here.is_packaged() && handover_stale(&text, now, me, alive) {
+                        remove_marker_if(&path, &text);
+                    }
+                    return None;
+                }
+                if last.as_ref() != Some(&text) {
+                    last = Some(text);
+                    since = Some(Instant::now());
+                }
             }
-            return None;
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // The normal case: no handover, and no wait at all.
+                if !waits || missing.get_or_insert_with(Instant::now).elapsed() >= gap {
+                    return None;
+                }
+            }
+            // It is there, and something else has it open. One that could never
+            // be read says nothing about a handover: it can have another owner,
+            // or be a folder.
+            Err(_) if !waits => return None,
+            Err(_) => missing = None,
         }
-        if !said {
-            said = true;
+        let since = *since.get_or_insert_with(Instant::now);
+        if !waits {
             tracing::info!("a daemon handover is under way; waiting for the new daemon");
         }
-        if let Some(conn) = try_attach().await {
+        if let (Some(conn), _) = try_attach_displacing_in(here).await {
             return Some(conn);
         }
-        if started.elapsed() >= HANDOVER_MAX_WAIT {
+        if since.elapsed() >= one_marker || started.elapsed() >= longest {
             return None;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2495,12 +2693,13 @@ pub(crate) async fn ensure_daemon_in(
     wait: Duration,
 ) -> anyhow::Result<Connection> {
     use crate::daemon_task::BridgeFailure;
+    // A handover under way starts the successor with the displaced daemon's
+    // options, or changes files that a daemon has loaded; a spawn or the task
+    // would race it.
+    if let Some(conn) = wait_out_handover(here).await {
+        return Ok(conn);
+    }
     if !here.is_packaged() {
-        // A handover under way starts the successor with the displaced
-        // daemon's options; a spawn here would race it with this client's.
-        if let Some(conn) = wait_out_handover().await {
-            return Ok(conn);
-        }
         return ensure_daemon_with(true, options).await;
     }
     if let (Some(conn), _) = try_attach_displacing_in(here).await {
@@ -2655,8 +2854,12 @@ pub(crate) async fn ensure_daemon_with(
             && Instant::now() >= next_look
         {
             next_look = Instant::now() + DATABASE_LOOK_EVERY;
+            // One that has not announced itself is not another machine's yet:
+            // it is refused only when the budget is spent.
             let holder = crate::claim::holder(cfg).await;
-            if let Some(message) = another_machines(&holder).await {
+            if holder.unannounced().is_none()
+                && let Some(message) = another_machines(&holder).await
+            {
                 return Err(anyhow::Error::new(crate::claim::DatabaseOwned { message }));
             }
         }
@@ -2701,6 +2904,15 @@ pub(crate) async fn ensure_daemon_with(
 /// How long `ensure_daemon` waits for the daemon it spawned to answer.
 const READINESS_BUDGET: Duration = Duration::from_secs(15);
 
+/// The longest a daemon a client spawned looks again at a holder of its Postgres
+/// database that has not announced itself. It ends well before the
+/// [`READINESS_BUDGET`] of the client that spawned it: the daemon has then
+/// left and freed the state folder when the client looks for the last time,
+/// so the client gives the owner's sentence as the final refusal.
+#[cfg(feature = "postgres")]
+pub(crate) const AUTOSTART_ANNOUNCE_WAIT: Duration =
+    READINESS_BUDGET.saturating_sub(Duration::from_secs(5));
+
 /// The sentence of a second instance started by mistake, when `holder` is
 /// another machine's: it holds the Postgres database, and no process of this
 /// machine holds the state folder. A daemon of this machine that is starting
@@ -2727,12 +2939,6 @@ fn local_command_words(command: &str, pid: i64, waited: Duration) -> String {
 /// How often the readiness wait looks who holds a Postgres database.
 const DATABASE_LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// Before an autostart on Postgres: refuse with the sentence of a second
-/// instance started by mistake when another machine holds the database
-/// (a [`crate::claim::DatabaseOwned`]), and wait, as for a one-shot command
-/// that holds the state folder, while a command of this machine holds it.
-/// A daemon of this machine, a free database, Turso and a look that failed
-/// all go on to the spawn; the daemon finds out the rest itself.
 /// The effective configuration for the autostart's database look, loaded
 /// with the load's own warnings (an unrecognized `CRYSTALLINE_*` variable, an
 /// unusable `public_url`) muted: the client has said them once already, and
@@ -2745,17 +2951,33 @@ fn database_config_quietly(flag: Option<&Path>) -> Option<config::GlobalConfig> 
     })
 }
 
+/// Before an autostart on Postgres: refuse with the sentence of a second
+/// instance started by mistake when another machine holds the database
+/// (a [`crate::claim::DatabaseOwned`]), and wait, as for a one-shot command
+/// that holds the state folder, while a command of this machine holds it.
+/// A holder that has not announced itself is looked at again for the time of
+/// a [`crate::claim::AnnounceWait`] before it is refused.
+/// A daemon of this machine, a free database, Turso and a look that failed
+/// all go on to the spawn; the daemon finds out the rest itself.
 async fn refuse_or_wait_for_database(cfg: &config::GlobalConfig) -> anyhow::Result<()> {
     let budget = standalone_wait();
     let started = Instant::now();
+    let mut unannounced = crate::claim::AnnounceWait::new();
     loop {
         let holder = crate::claim::holder(cfg).await;
         if let Some(message) = another_machines(&holder).await {
+            if let Some(database) = holder.unannounced()
+                && unannounced.again(database).await
+            {
+                continue;
+            }
             return Err(anyhow::Error::new(crate::claim::DatabaseOwned { message }));
         }
         let Some((command, pid)) = holder.local_command() else {
             return Ok(());
         };
+        // The holder has a name now; a later one without gets its own time.
+        unannounced = crate::claim::AnnounceWait::new();
         if started.elapsed() >= budget {
             anyhow::bail!(local_command_words(&command, pid, budget));
         }
@@ -2765,9 +2987,10 @@ async fn refuse_or_wait_for_database(cfg: &config::GlobalConfig) -> anyhow::Resu
 
 /// The daemon log, opened for appending, and started over once it outgrows
 /// 1 MiB. The cap is checked when the file is opened (at spawn time, or when
-/// a task-started daemon starts) and the reset is best-effort (a live holder
-/// can defeat the removal on Windows), so it bounds growth across starts,
-/// not within one daemon's lifetime. `None` when the state dir or the file
+/// a task-started daemon starts), and only while nobody holds the service
+/// lock: a start that finds a running daemon must not remove the file that
+/// daemon writes to. The reset is best-effort, so it bounds growth across
+/// starts, not within one daemon's lifetime. `None` when the state dir or the file
 /// cannot be prepared: logging must never be the reason a daemon fails to
 /// start.
 ///
@@ -2782,6 +3005,7 @@ pub(crate) fn daemon_log_file() -> Option<File> {
     if std::fs::metadata(&path)
         .map(|m| m.len() > 1024 * 1024)
         .unwrap_or(false)
+        && service_lock_is_free()
     {
         let _ = std::fs::remove_file(&path);
     }
@@ -5376,6 +5600,10 @@ mod tests {
         assert!(!path.exists(), "dropping the guard removes the marker");
     }
 
+    /// A process in no app package.
+    #[cfg(unix)]
+    static OUTSIDE: crate::runs_in::PackageContext = crate::runs_in::PackageContext::Unpackaged;
+
     /// Write a marker for `pid` that holds for a minute.
     #[cfg(unix)]
     fn write_marker_for(pid: u32) -> PathBuf {
@@ -5413,7 +5641,7 @@ mod tests {
         let mut writer = marker_writer();
         write_marker_for(writer.id());
 
-        let mut waiting = tokio::spawn(wait_out_handover());
+        let mut waiting = tokio::spawn(wait_out_handover(&OUTSIDE));
         // No daemon answers yet, so the wait must still be going: a spawn
         // here is the race the marker removes.
         assert!(
@@ -5453,7 +5681,7 @@ mod tests {
         // Removed while waiting.
         let mut writer = marker_writer();
         let path = write_marker_for(writer.id());
-        let mut waiting = tokio::spawn(wait_out_handover());
+        let mut waiting = tokio::spawn(wait_out_handover(&OUTSIDE));
         assert!(
             tokio::time::timeout(Duration::from_millis(300), &mut waiting)
                 .await
@@ -5468,7 +5696,7 @@ mod tests {
 
         // The writer dies while waiting.
         write_marker_for(writer.id());
-        let mut waiting = tokio::spawn(wait_out_handover());
+        let mut waiting = tokio::spawn(wait_out_handover(&OUTSIDE));
         assert!(
             tokio::time::timeout(Duration::from_millis(300), &mut waiting)
                 .await
@@ -5494,7 +5722,7 @@ mod tests {
                 .rfc3339(),
         };
         std::fs::write(&path, serde_json::to_string(&past).unwrap()).unwrap();
-        assert!(wait_out_handover().await.is_none());
+        assert!(wait_out_handover(&OUTSIDE).await.is_none());
         assert!(!path.exists(), "a marker past its deadline is removed");
         let mut live = live;
         let _ = live.kill();
@@ -5502,7 +5730,7 @@ mod tests {
 
         // No marker: no wait at all.
         let _ = std::fs::remove_file(&path);
-        assert!(wait_out_handover().await.is_none());
+        assert!(wait_out_handover(&OUTSIDE).await.is_none());
     }
 
     /// I3: the marker is written before the old daemon is asked to stop,
@@ -5546,6 +5774,304 @@ mod tests {
         assert!(!path.exists());
         leaver.await.unwrap();
         server.abort();
+    }
+
+    /// Short enough for a test.
+    #[cfg(unix)]
+    const HASTY_STOP: StopWaits = StopWaits {
+        quiet: Duration::from_millis(100),
+        all: Duration::from_millis(600),
+        renew: Duration::from_millis(50),
+    };
+
+    /// A daemon on the pipe whose process is `pid`, of this very version:
+    /// what counts is that it stops, not its age.
+    #[cfg(unix)]
+    fn daemon_with_pid(
+        pid: u32,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let sock = config::service_sock_path().unwrap();
+        let listener = ListenerOptions::new()
+            .name(socket_name(&sock).unwrap())
+            .create_tokio()
+            .unwrap();
+        let facts = serde_json::json!({ "pid": pid, "version": crystalline_core::VERSION });
+        scripted_daemon(listener, Some(facts), serde_json::json!({}))
+    }
+
+    /// The GPU add-on's files are changed only between the end of the old
+    /// process and the drop of the answer.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_the_daemon_waits_for_its_process_and_holds_sessions_back() {
+        let _home = ScratchHome::new("stop-daemon");
+        let mut old = marker_writer();
+        let pid = old.id();
+        let (server, seen) = daemon_with_pid(pid);
+        let leaver = tokio::spawn(async move {
+            while !seen.lock().unwrap().iter().any(|cmd| cmd == "shutdown") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = old.kill();
+            let _ = old.wait();
+            seen.lock().unwrap().clone()
+        });
+        let said = std::cell::Cell::new(0);
+        let waits = StopWaits {
+            all: Duration::from_secs(30),
+            ..HASTY_STOP
+        };
+        let stop = stop_daemon_within(&waits, || said.set(said.get() + 1)).await;
+        assert!(!process_alive(pid), "its process is gone");
+        assert!(matches!(stop, DaemonStop::Stopped(_)), "{stop:?}");
+        assert_eq!(said.get(), 1, "the wait is said once");
+        let seen = leaver.await.unwrap();
+        assert!(seen.contains(&"handover-marked".to_string()), "{seen:?}");
+        let path = handover_path().unwrap();
+        assert!(path.exists(), "sessions wait while the files change");
+        drop(stop);
+        assert!(!path.exists());
+        server.abort();
+    }
+
+    /// A running share can keep the daemon for a minute, and nobody cuts it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_daemon_that_does_not_end_is_never_forced() {
+        let _home = ScratchHome::new("stop-share");
+        // This very binary, so a signal would pass the identity check.
+        let mut old = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "instance::tests::displace_stand_in",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(STAND_IN_ENV, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = old.id();
+        let (server, seen) = daemon_with_pid(pid);
+        let started = Instant::now();
+        let stop = stop_daemon_within(&HASTY_STOP, || {}).await;
+        assert!(
+            matches!(stop, DaemonStop::StillRunning { pid: Some(found) } if found == pid),
+            "{stop:?}"
+        );
+        assert!(started.elapsed() >= HASTY_STOP.all);
+        assert!(seen.lock().unwrap().contains(&"shutdown".to_string()));
+        assert!(old.try_wait().unwrap().is_none(), "it got no signal");
+        assert!(!handover_path().unwrap().exists(), "sessions may go on");
+        let _ = old.kill();
+        let _ = old.wait();
+        server.abort();
+    }
+
+    #[test]
+    fn the_stop_waits_longer_than_a_share_and_the_daemon_after_it() {
+        let daemon = crate::engine::SHARE_SHUTDOWN_WAIT + crate::daemon::SHUTDOWN_DEADLINE;
+        assert!(STOP_WAITS.all > daemon);
+        assert!(STOP_WAITS.renew <= Duration::from_secs(2));
+        assert!(STOP_WAITS.renew * 3 < HANDOVER_MAX_WAIT);
+        assert!(STOP_WAITS.renew * 3 < HANDOVER_WINDOW);
+        assert!(HANDOVER_LONGEST_WAIT > STOP_WAITS.all * 2);
+    }
+
+    /// Without a daemon a session could start one in the middle of the change.
+    #[tokio::test]
+    async fn sessions_are_held_back_when_no_daemon_runs_too() {
+        let _home = ScratchHome::new("stop-none");
+        let path = handover_path().unwrap();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let stop = stop_daemon_within(&STOP_WAITS, || panic!("nothing to wait for")).await;
+        assert!(matches!(stop, DaemonStop::None(_)), "{stop:?}");
+        assert!(path.exists());
+        drop(stop);
+        assert!(!path.exists());
+    }
+
+    /// The marker's deadline moves on while the work lasts, and another
+    /// handover's marker is left alone.
+    #[tokio::test]
+    async fn a_held_marker_is_written_again_until_it_is_dropped() {
+        let _home = ScratchHome::new("held-marker");
+        let path = handover_path().unwrap();
+        let held = SessionsHeld::start(Duration::from_millis(30));
+        let first = std::fs::read_to_string(&path).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // A read can fall between two writes on Windows.
+        while std::fs::read_to_string(&path).map_or(true, |now| now == first) {
+            assert!(Instant::now() < deadline, "it never changed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(held);
+        assert!(!path.exists());
+
+        let mut marker = mark_handover().unwrap();
+        let theirs = r#"{"pid":1,"until":"2999-01-01T00:00:00Z"}"#;
+        std::fs::write(&path, theirs).unwrap();
+        marker.renew();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+        // Theirs goes while our work lasts: ours comes back.
+        std::fs::remove_file(&path).unwrap();
+        marker.renew();
+        assert!(path.exists());
+        std::fs::write(&path, theirs).unwrap();
+        drop(marker);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+    }
+
+    /// One marker holds a reader for a limited time, a marker that is
+    /// written again for longer, up to the limit of the whole wait.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reader_waits_on_while_the_marker_is_written_again() {
+        let _home = ScratchHome::new("renewed-marker");
+        let mut writer = marker_writer();
+        let pid = writer.id();
+        let one = Duration::from_millis(400);
+        write_marker_for(pid);
+        let started = Instant::now();
+        assert!(
+            wait_out_handover_within(&OUTSIDE, one, Duration::from_secs(60), HANDOVER_GAP)
+                .await
+                .is_none()
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+
+        let renewing = tokio::spawn(async move {
+            loop {
+                write_marker_for(pid);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let started = Instant::now();
+        assert!(
+            wait_out_handover_within(&OUTSIDE, one, one * 4, HANDOVER_GAP)
+                .await
+                .is_none()
+        );
+        assert!(started.elapsed() >= one * 4, "{:?}", started.elapsed());
+        renewing.abort();
+        let _ = writer.kill();
+        let _ = writer.wait();
+    }
+
+    /// A marker that cannot be read, or is missing for a moment, still holds.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_marker_that_cannot_be_read_for_a_moment_still_holds() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = ScratchHome::new("marker-gap");
+        let mut writer = marker_writer();
+        let path = write_marker_for(writer.id());
+        let long = Duration::from_secs(60);
+        let mut waiting = tokio::spawn(wait_out_handover_within(&OUTSIDE, long, long, long));
+        let still = Duration::from_millis(300);
+        let goes_on = "the client gave up waiting";
+        assert!(tokio::time::timeout(still, &mut waiting).await.is_err());
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(&path, locked).unwrap();
+        assert!(
+            tokio::time::timeout(still, &mut waiting).await.is_err(),
+            "{goes_on}: unreadable"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            tokio::time::timeout(still, &mut waiting).await.is_err(),
+            "{goes_on}: missing"
+        );
+        waiting.abort();
+        let _ = waiting.await;
+
+        // An error does not hold for longer than a marker does.
+        write_marker_for(writer.id());
+        let one = still * 4;
+        let mut waiting = tokio::spawn(wait_out_handover_within(&OUTSIDE, one, long, long));
+        assert!(tokio::time::timeout(still, &mut waiting).await.is_err());
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(&path, locked).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(20), waiting);
+        assert!(ended.await.expect("it is bounded").unwrap().is_none());
+        let _ = writer.kill();
+        let _ = writer.wait();
+    }
+
+    /// Nobody knows of a handover that nobody could ever read. It would hold
+    /// up every start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_marker_that_was_never_readable_holds_nobody_up() {
+        let _home = ScratchHome::new("marker-folder");
+        std::fs::create_dir_all(handover_path().unwrap()).unwrap();
+        let long = Duration::from_secs(60);
+        let ended = tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_out_handover_within(&OUTSIDE, long, long, long),
+        );
+        assert!(ended.await.expect("it waited").is_none());
+    }
+
+    /// Claude Desktop's bridge runs the task only when no handover holds, and
+    /// writes nothing on the way, not even over a stale marker.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_packaged_client_waits_out_a_handover_before_it_runs_the_task() {
+        use std::sync::atomic::Ordering;
+        let _home = ScratchHome::new("pkg-handover");
+        let mut writer = marker_writer();
+        let path = write_marker_for(writer.id());
+        let task = std::sync::Arc::new(FakeTask::new(true, false, true));
+        let asked = task.clone();
+        let mut waiting = tokio::spawn(async move {
+            let options = SpawnOptions::default();
+            ensure_daemon_in(&packaged(), &*asked, &options, Duration::from_secs(5)).await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), &mut waiting)
+                .await
+                .is_err(),
+            "it did not wait"
+        );
+        assert_eq!(task.runs.load(Ordering::SeqCst), 0);
+        // Its writer dies: the marker is stale and stays where it is.
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        let conn = tokio::time::timeout(Duration::from_secs(20), waiting)
+            .await
+            .expect("the wait ends with the writer")
+            .unwrap();
+        assert!(conn.is_ok(), "the task started a daemon");
+        assert_eq!(task.runs.load(Ordering::SeqCst), 1);
+        assert!(path.exists(), "a packaged process writes nothing");
+    }
+
+    /// A process that holds the index and answers nothing may have the files
+    /// loaded too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_holder_that_does_not_answer_counts_as_running() {
+        let _home = ScratchHome::new("stop-silent");
+        let path = config::service_lock_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let held = File::create(&path).unwrap();
+        FileExt::try_lock(&held).unwrap();
+        let stop = stop_daemon_within(&HASTY_STOP, || {}).await;
+        assert!(
+            matches!(stop, DaemonStop::StillRunning { pid: None }),
+            "{stop:?}"
+        );
+        drop(held);
+        let stop = stop_daemon_within(&HASTY_STOP, || {}).await;
+        assert!(matches!(stop, DaemonStop::None(_)), "{stop:?}");
     }
 
     /// A pid that is certainly dead: a child that already exited and was
@@ -5985,6 +6511,14 @@ mod tests {
         let path = config::daemon_log_path().unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        // While a daemon runs, the log is the file it writes to.
+        let running = acquire_ownership().unwrap();
+        drop(daemon_log_sink().expect("the sink opens"));
+        assert!(
+            std::fs::metadata(&path).unwrap().len() > 1024 * 1024,
+            "the log of a running daemon stays"
+        );
+        drop(running);
         let sink = daemon_log_sink().expect("the sink opens");
         drop(sink);
         assert!(

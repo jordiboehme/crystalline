@@ -1184,12 +1184,19 @@ async fn handle_request(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
         }
         // The configuration `prompt system` builds its routing block from,
         // for a CLI inside Claude Desktop's app package: its own read of the
-        // config file can open the package's private copy (issue 153).
+        // config file can open the package's private copy (issue 153). Asked
+        // outside a package too, because `config.yaml` alone says neither what
+        // a database holds nor that this daemon keeps its settings in one
+        // (`in_database`).
         "routing_config" => {
             let (config, env_domains) = shared.engine.routing_config();
             match serde_json::to_value(&config) {
                 Ok(config) => (
-                    envelope_ok(json!({ "config": config, "env_domains": env_domains })),
+                    envelope_ok(json!({
+                        "config": config,
+                        "env_domains": env_domains,
+                        "in_database": shared.engine.config_in_document(),
+                    })),
                     false,
                 ),
                 Err(e) => (envelope_err(e.to_string()), false),

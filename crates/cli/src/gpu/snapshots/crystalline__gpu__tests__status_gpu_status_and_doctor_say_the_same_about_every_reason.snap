@@ -1,0 +1,32 @@
+---
+source: crates/cli/src/gpu/tests.rs
+expression: "golden.join(\"\\n\")"
+---
+device: cpu (off by CRYSTALLINE_ACCELERATION)
+device: cpu (off by embeddings.acceleration)
+device: cpu (fallback: gpu add-on is for another version, run crystalline gpu install)
+[warning] gpu add-on is for another version, run crystalline gpu install
+device: cpu (fallback: gpu add-on is damaged: onnxruntime.dll, run crystalline gpu install)
+[warning] gpu add-on is damaged: onnxruntime.dll, run crystalline gpu install
+device: cpu (fallback: the Visual C++ runtime is missing (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe)
+[warning] the Visual C++ runtime is missing (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe
+device: cpu (fallback: the version of the Visual C++ runtime cannot be read (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe)
+[warning] the version of the Visual C++ runtime cannot be read (MSVCP140_1.dll), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe
+device: cpu (fallback: the Visual C++ runtime is too old (MSVCP140_1.dll 14.20, 14.44 is needed), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe)
+[warning] the Visual C++ runtime is too old (MSVCP140_1.dll 14.20, 14.44 is needed), install it from https://aka.ms/vs/17/release/vc_redist.x64.exe
+device: cpu (onnx runtime; Crystalline ended twice while it used the graphics card, to try again run crystalline gpu retry)
+[warning] Crystalline ended twice while it used the graphics card, to try again run crystalline gpu retry
+device: cpu (onnx runtime; Windows Developer Mode is on, the graphics card cannot be used with it)
+[warning] Windows Developer Mode is on, the graphics card cannot be used with it: turn Developer Mode off in Windows settings to use the graphics card; the models run on the CPU until then
+device: cpu (onnx runtime; could not read whether Windows Developer Mode is on)
+[warning] could not read whether Windows Developer Mode is on: that counts as on, so the graphics card is not used
+device: cpu (fallback: the model file for the add-on is missing, run crystalline gpu install)
+[warning] the model file for the add-on is missing, run crystalline gpu install
+device: cpu (fallback: the model file for the add-on has the wrong content, run crystalline gpu install to replace it)
+[warning] the model file for the add-on has the wrong content, run crystalline gpu install to replace it
+device: cpu (fallback: the model file for the add-on cannot be read now, maybe another program uses it, restart Crystalline to try again)
+[warning] the model file for the add-on cannot be read now, maybe another program uses it, restart Crystalline to try again
+device: cpu (fallback: the index uses an older version of the model, and the add-on has no file for it)
+[warning] the index uses an older version of the model, and the add-on has no file for it
+device: cpu (fallback: the model file for the add-on has the wrong content, the folder is your own, so delete the file yourself, then run crystalline gpu install)
+[warning] the model file for the add-on has the wrong content, the folder is your own, so delete the file yourself, then run crystalline gpu install

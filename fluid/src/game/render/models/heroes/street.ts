@@ -7,10 +7,11 @@
  * - The bike (`BIKE`) is a long racing motorcycle parked on its side
  *   stand, its length along `a` and its nose at `+a`, glossy red. Its two
  *   fat round tyres are its two ends (`BIKE_WHEELS`), each under a red
- *   domed cover that hides the hub. Over the front wheel stands the high
- *   fairing with its side skirts, the wide headlight in a black panel on
- *   its flat nose and the tall dark windscreen sweeping up and back from
- *   it to the bike's top over the dash and the handlebar. The middle is
+ *   domed cover on a steel rim. Over the front wheel starts the high
+ *   fairing, the wide headlight in a black panel on its flat nose; its
+ *   side skirts sweep down behind the wheel, which stays in full view, and
+ *   back up to a point at the rider's knee, and a long smoky windscreen
+ *   (`SCREEN_RINGS`) arches from the nose over the dash and the handlebar. The middle is
  *   open and low: a floor pan over the black chassis and a bucket seat
  *   with a tall backrest. Behind it the rear cowl rises as high as the
  *   fairing, rounds over and slopes down over the rear wheel, ending
@@ -86,13 +87,14 @@
  *   each side face near the outer edge (`OPEN_SIDE_GLOW`, 0.25.2) as on
  *   the full size cycle's photos. A low glossy body (`OPEN_BODY`)
  *   bridges them as a long flat wedge, reaching into each ring's open
- *   middle down to the axle line over its upper inner quarter only, and
- *   rising to its highest
- *   point at the tail behind the empty rider's place: a saddle hollow
- *   (`OPEN_SADDLE`) with a seat pad and a glowing seat line, two short
+ *   middle down to the axle line over its upper inner quarter only. A
+ *   cowl hoods each wheel: the front one (`OPEN_COWL`) rises back past
+ *   the handles to its highest point, a free tip over the empty rider's
+ *   place, a saddle hollow (`OPEN_SADDLE`) with a seat pad and a glowing seat line, two short
  *   handles at the front and two footrests at the back. Thin glowing
- *   lines run along each flank and over the top, in the closed one's
- *   light group.
+ *   lines run along each flank, down the front cowl's sides and along the
+ *   rear one's ridge, and an engine window in each flank (`OPEN_ENGINE`)
+ *   carries three short ones, all in the closed one's light group.
  *
  * The numbers each kind is built to are named above its recipe: `BIKE`,
  * `BIKE_WHEELS` and the profiles (`CORE`, `SKIRT`, `COWL`) for the bike,
@@ -141,7 +143,7 @@ const BIKE_RED: Rgb = [0.9, 0.08, 0.06];
  * body panel and on the wheel covers' inner domes, where the light
  * catches the curve.
  */
-const BIKE_SHINE: Rgb = [0.98, 0.22, 0.16];
+const BIKE_SHINE: Rgb = [0.95, 0.15, 0.11];
 
 /** The bike's tyres: a near black rubber. */
 const TYRE: Rgb = [0.06, 0.06, 0.07];
@@ -164,8 +166,11 @@ const SADDLE: Rgb = [0.3, 0.14, 0.1];
 /** The seat's backrest and rolled edges: a darker brown than its top. */
 const SADDLE_EDGE: Rgb = [0.16, 0.08, 0.06];
 
-/** The bike's tinted windscreen: nearly black with a cold blue cast. */
-const SCREEN: Rgb = [0.06, 0.07, 0.11];
+/** The bike's windscreen: a smoky grey with a cold cast. */
+const SCREEN: Rgb = [0.27, 0.3, 0.34];
+
+/** The rims that show between the tyres and their red covers: steel. */
+const RIM_STEEL: Rgb = [0.55, 0.55, 0.58];
 
 /** The bike's headlight: a steady warm white. */
 const HEADLIGHT: Rgb = [1.0, 0.97, 0.85];
@@ -248,6 +253,9 @@ const DOMES: readonly (readonly [number, number])[] = [
   [0.75, 0.02],
   [0.58, 0.035],
 ];
+
+/** The steel rim under the domes: its share of the tyre's radius, how far out. */
+const RIM = { share: 0.8, out: 0.006 } as const;
 
 /** The silver caps' radius and thickness. */
 const CAP = { r: 0.075, t: 0.012 } as const;
@@ -400,23 +408,23 @@ const CORE_SLICES: readonly (readonly [number, number])[] = [
 ];
 
 /**
- * The fairing's side skirts, `[a, h]`: the flat side panels from the nose
- * back to the dash, over the front wheel's upper rear quarter, as wide as
- * the bike's shell gets. Their outer face carries the left side's
+ * The fairing's side skirts, `[a, h]`: a blade on each side that starts at
+ * the nose over the front tyre, sweeps down behind the wheel, which it
+ * leaves in full view, to its low point and runs back up to a pointed tail
+ * beside the rider's knee. Their outer face carries the left side's
  * stickers and the right side's.
  */
 const SKIRT: readonly P2[] = [
-  [1.3, 0.5],
-  [1.315, 0.7],
+  [1.31, 0.79],
   [1.31, 0.825],
   [1.27, 0.85],
   ...curve([1.27, 0.85], [0.95, 0.918], [0.52, 0.945], 4),
-  [0.45, 0.93],
-  [0.42, 0.88],
-  ...curve([0.42, 0.88], [0.41, 0.6], [0.44, 0.47], 3),
-  [0.8, 0.43],
-  [1.1, 0.44],
-  [1.25, 0.47],
+  [0.36, 0.92],
+  [0.2, 0.86],
+  [0.17, 0.77],
+  [0.56, 0.3],
+  [0.64, 0.27],
+  ...curve([0.64, 0.27], [0.68, 0.72], [1.12, 0.775], 5),
 ];
 
 /**
@@ -453,10 +461,10 @@ const COWL: readonly P2[] = [
   [-0.42, 0.1],
   [-0.36, 0.3],
   ...curve([-0.36, 0.3], [-0.44, 0.75], [-0.53, 0.99], 5),
-  [-0.58, 1.035],
-  [-0.68, 1.05],
-  [-0.82, 1.04],
-  [-0.94, 1.0],
+  [-0.57, 1.025],
+  [-0.65, 1.025],
+  [-0.8, 0.99],
+  [-0.94, 0.96],
   [-1.06, 0.93],
   [-1.18, 0.86],
   [-1.24, 0.83],
@@ -498,10 +506,10 @@ const TAIL = {
 const PINSTRIPE: readonly P2[] = [
   [-0.49, 0.88],
   [-0.56, 0.96],
-  [-0.68, 0.98],
-  [-0.82, 0.97],
-  [-0.94, 0.93],
-  [-1.08, 0.85],
+  [-0.66, 0.96],
+  [-0.82, 0.925],
+  [-0.94, 0.89],
+  [-1.08, 0.83],
 ];
 
 /**
@@ -520,19 +528,29 @@ const ARM: readonly P2[] = [
 const ARM_D = [0.215, 0.255] as const;
 
 /**
- * The windscreen's side profile, `[a, h]`: a tall swept shield from the
- * nose's top up and back to `BIKE.screenTop` over the dash, its foot sunk
- * a little into the fairing's top. It is a hair wider than the skirts
- * (`SCREEN_HALF`), so it wraps over their top edge.
+ * The windscreen, a long bubble from the nose back over the dash: rings
+ * `[a, foot, top]`, the foot sunk a little into the fairing's top and the
+ * highest ring at `BIKE.screenTop`. `SCREEN_ROUND` is one half of its
+ * section, `[share of the half width, share of the way up]`, a hair wider
+ * than the skirts (`SCREEN_HALF`) at its foot, so it wraps over their top
+ * edge.
  */
-const SCREEN_PROFILE: readonly P2[] = [
-  [1.28, 0.835],
-  ...curve([1.28, 0.835], [0.9, 0.97], [0.56, BIKE.screenTop], 5),
-  [0.52, BIKE.screenTop],
-  [0.49, 1.12],
-  [0.47, 1.04],
-  [0.5, 0.93],
-  [0.95, 0.9],
+const SCREEN_RINGS: readonly (readonly [number, number, number])[] = [
+  [1.285, 0.825, 0.845],
+  [1.17, 0.84, 0.955],
+  [1.0, 0.865, 1.06],
+  [0.8, 0.89, 1.135],
+  [0.6, 0.91, BIKE.screenTop],
+  [0.44, 0.95, 1.16],
+  [0.33, 1.03, 1.12],
+];
+
+/** One half of the windscreen's section, from its foot to its middle. */
+const SCREEN_ROUND: readonly P2[] = [
+  [1, 0],
+  [0.96, 0.45],
+  [0.72, 0.85],
+  [0.3, 1],
 ];
 
 /** The windscreen's half width: 5 mm wider than the skirts on each side. */
@@ -607,8 +625,8 @@ export const BIKE_STICKERS: readonly BikeSticker[] = [
     face: SKIRT_D.out,
     plate: [0.03, 0.03, 0.035],
     ink: [0.97, 0.97, 0.97],
-    a: [0.56, 0.98],
-    h: [0.67, 0.77],
+    a: [0.3, 0.72],
+    h: [0.76, 0.86],
   },
   {
     mark: MARKS.bikeStickers[0],
@@ -616,8 +634,8 @@ export const BIKE_STICKERS: readonly BikeSticker[] = [
     face: SKIRT_D.out,
     plate: [0.96, 0.96, 0.93],
     ink: [0.8, 0.05, 0.05],
-    a: [0.62, 1.1],
-    h: [0.52, 0.64],
+    a: [0.37, 0.75],
+    h: [0.6, 0.72],
   },
   {
     mark: MARKS.bikeStickers[3],
@@ -634,8 +652,8 @@ export const BIKE_STICKERS: readonly BikeSticker[] = [
     face: SKIRT_D.out,
     plate: [0.04, 0.04, 0.045],
     ink: [1.0, 0.55, 0.1],
-    a: [0.64, 0.92],
-    h: [0.5, 0.82],
+    a: [0.42, 0.7],
+    h: [0.52, 0.84],
   },
   {
     mark: MARKS.bikeStickers[2],
@@ -652,7 +670,7 @@ export const BIKE_STICKERS: readonly BikeSticker[] = [
  * The round stickers high on each skirt's nose end, at `at` with radius
  * `r`: the star roundel on the left, the smiley on the right.
  */
-const BADGE = { at: [1.13, 0.74], r: 0.045 } as const;
+const BADGE = { at: [0.94, 0.835], r: 0.045 } as const;
 
 /**
  * A five-pointed star outline round `(a, h)`, its outer points at radius
@@ -681,7 +699,7 @@ function insetBox(
 
 /**
  * One wheel: the round tyre in three slices and on each side the red
- * cover's two domes; the rear one's silver cap on the `+d` side.
+ * cover's two domes on a steel rim; the rear one's silver cap on the `+d` side.
  */
 function bikeWheel(k: Kit, s: Surfaces, w: BikeWheel, cap: boolean): void {
   const [tread, wall] = [s.tinted(TREAD), s.tinted(TYRE)];
@@ -693,6 +711,13 @@ function bikeWheel(k: Kit, s: Surfaces, w: BikeWheel, cap: boolean): void {
       i === 0 ? tread : wall,
     ),
   );
+  for (const d of [-1, 1])
+    k.extrude(
+      discOutline(w.a, w.r, w.r * RIM.share, DOME_SIDES, "top"),
+      d * (w.half - 0.01),
+      d * (w.half + RIM.out),
+      s.tinted(RIM_STEEL),
+    );
   let d0 = w.half;
   DOMES.forEach(([share, out], i) => {
     const disc = discOutline(w.a, w.r, w.r * share, DOME_SIDES, "top");
@@ -724,6 +749,8 @@ const redBike: HeroRecipe = ({ k, kitAt, s }) => {
   const red = s.tinted(BIKE_RED);
   const shine = s.tinted(BIKE_SHINE);
   const lower = s.tinted(shade(BIKE_RED, 0.75));
+  const under = s.tinted(shade(BIKE_RED, 0.8));
+  const panel = s.tinted(shade(BIKE_RED, 0.86));
   const black = s.tinted(BIKE_BLACK);
   const dark = s.tinted(BIKE_DARK);
   const silver = s.tinted(HUB_SILVER);
@@ -737,14 +764,24 @@ const redBike: HeroRecipe = ({ k, kitAt, s }) => {
 
   // The front fairing: the middle in slices, the skirts and their faces.
   CORE_SLICES.forEach(([half, g], i) =>
-    k.extrude(grown(CORE, g), -half, half, i === 0 ? red : shine),
+    k.extrude(grown(CORE, g), -half, half, i === 0 ? under : panel),
   );
   const face = grown(SKIRT, -SKIRT_D.inset);
-  for (const d of [-1, 1]) {
+  for (const d of [-1, 1] as const) {
     k.extrude(SKIRT, d * SKIRT_D.in, d * SKIRT_D.mid, red);
     k.extrude(face, d * SKIRT_D.mid, d * SKIRT_D.out, red);
   }
-  k.extrude(SCREEN_PROFILE, -SCREEN_HALF, SCREEN_HALF, s.tinted(SCREEN));
+  k.loft(
+    SCREEN_RINGS.map(([a, foot, top], i) => {
+      const half = SCREEN_HALF * (i === 0 ? 0.9 : 1);
+      const rim = SCREEN_ROUND.map(
+        ([x, y]) => [a, x * half, foot + y * (top - foot)] as const,
+      );
+      const twin = [...rim].reverse().map(([a1, d, h]) => [a1, -d, h] as const);
+      return [...rim, ...twin];
+    }),
+    s.tinted(SCREEN),
+  );
 
   // The dash behind the screen, the handlebar, its grips and the mirrors.
   k.box(0.4, 0.47, -0.12, 0.12, 0.93, 1.03, dark);
@@ -786,13 +823,13 @@ const redBike: HeroRecipe = ({ k, kitAt, s }) => {
   k.bevelBox(-0.39, -0.01, -0.18, 0.18, 0.3, 0.38, 0.02, s.tinted(SADDLE_EDGE));
   k.bevelBox(-0.38, -0.02, -0.16, 0.16, 0.31, 0.42, 0.03, s.tinted(SADDLE));
   k.extrude(
-    tiltedBar(-0.38, 0.65, Math.atan2(0.46, -0.1), 0.47, 0.07),
+    tiltedBar(-0.392, 0.69, Math.atan2(0.46, -0.1), 0.56, 0.07),
     -0.16,
     0.16,
     s.tinted(SADDLE_EDGE),
   );
   k.extrude(
-    tiltedBar(-0.365, 0.66, Math.atan2(0.46, -0.1), 0.42, 0.05),
+    tiltedBar(-0.377, 0.7, Math.atan2(0.46, -0.1), 0.51, 0.05),
     -0.13,
     0.13,
     s.tinted(SADDLE),
@@ -1351,12 +1388,11 @@ const neonBikeClosed: HeroRecipe = ({ k, s }) => {
 
 /**
  * The open variant's size, in metres: `length` from tyre to tyre, the
- * same as the closed one's, and `top`, the crown of its tail behind the
- * empty rider's place. The full size cycle it follows has no canopy and
- * no roof: its highest point is the rider's back, and without a rider
- * the tail behind the seat, about a third of its length up. That is
- * lower than the kind's catalogue top (`CYCLE.top`), which the closed
- * variant sets.
+ * same as the closed one's, and `top`, the ridge of its front cowl near
+ * the tip (`OPEN_COWL`). The full size cycle it follows has no canopy and
+ * no roof: without a rider its highest point is that tip, about a third of
+ * its length up. That is lower than the kind's catalogue top (`CYCLE.top`),
+ * which the closed variant sets.
  */
 export const CYCLE_OPEN = { length: 2.9, top: 0.93 } as const;
 
@@ -1452,6 +1488,16 @@ function openRing(
  */
 function openWheel(k: Kit, s: Surfaces, w: OpenWheel, glow: Surface): void {
   openRing(k, w, w.open, w.r, -w.half, w.half, s.tinted(OPEN_TYRE));
+  const lip = w.half + OPEN_FACE.t / 2;
+  openRing(
+    k,
+    w,
+    w.open - OPEN_LINING,
+    w.open + 0.006,
+    -lip,
+    lip,
+    s.tinted(OPEN_STEEL),
+  );
   const face = s.tinted(OPEN_SIDE);
   const G = OPEN_SIDE_GLOW;
   for (const sg of [-1, 1]) {
@@ -1483,12 +1529,12 @@ const OPEN_CREST = { half: 0.085, g: 0.02 } as const;
  * between the tank in front and the tail behind.
  */
 export const OPEN_SADDLE: readonly P2[] = [
-  [0.3, 0.8],
-  [0.2, 0.765],
-  [0.08, 0.74],
-  [-0.12, 0.74],
-  [-0.26, 0.765],
-  [-0.36, 0.82],
+  [0.34, 0.78],
+  [0.22, 0.72],
+  [0.08, 0.69],
+  [-0.12, 0.69],
+  [-0.26, 0.71],
+  [-0.36, 0.75],
 ];
 
 /**
@@ -1504,14 +1550,91 @@ const OPEN_TOP: readonly P2[] = [
   [0.7, 0.79],
   [0.45, 0.805],
   ...OPEN_SADDLE,
-  [-0.5, 0.885],
-  [-0.68, 0.92],
-  [-0.86, CYCLE_OPEN.top],
-  [-1.04, 0.92],
-  [-1.2, 0.885],
-  [-1.32, 0.82],
-  [-1.38, 0.76],
+  [-0.5, 0.79],
+  [-0.68, 0.82],
+  [-0.86, 0.825],
+  [-1.04, 0.815],
+  [-1.2, 0.785],
+  [-1.32, 0.725],
 ];
+
+/**
+ * One station of a cowl over a wheel: its place `a`, its half width `w`,
+ * and the heights of its lower edge, of its shoulder and of its ridge.
+ */
+type Station = readonly [
+  a: number,
+  w: number,
+  low: number,
+  shoulder: number,
+  ridge: number,
+];
+
+/**
+ * The front cowl: from the front wheel's top it widens over the tyre,
+ * rises back past the handles and runs out into a point that hangs free
+ * over the saddle, the cycle's most telling line from the side.
+ */
+export const OPEN_COWL: readonly Station[] = [
+  [1.3, 0.13, 0.665, 0.685, 0.7],
+  [1.2, 0.172, 0.715, 0.735, 0.765],
+  [1.06, 0.182, 0.735, 0.77, 0.815],
+  [0.9, 0.182, 0.68, 0.795, 0.855],
+  [0.74, 0.172, 0.62, 0.82, 0.885],
+  [0.58, 0.155, 0.66, 0.85, 0.905],
+  [0.44, 0.13, 0.77, 0.88, 0.92],
+  [0.3, 0.1, 0.855, 0.905, 0.93],
+  [0.16, 0.065, 0.905, 0.925, CYCLE_OPEN.top + 0.005],
+  [0.08, 0.03, 0.928, 0.935, 0.94],
+];
+
+/** The rear cowl: up from the saddle's back and over the rear tyre. */
+const OPEN_HOOD: readonly Station[] = [
+  [-0.4, 0.09, 0.69, 0.75, 0.79],
+  [-0.55, 0.14, 0.64, 0.78, 0.845],
+  [-0.74, 0.178, 0.61, 0.79, 0.87],
+  [-0.92, 0.182, 0.695, 0.795, 0.87],
+  [-1.08, 0.182, 0.735, 0.785, 0.85],
+  [-1.22, 0.172, 0.71, 0.745, 0.805],
+  [-1.34, 0.13, 0.64, 0.68, 0.725],
+];
+
+/** A cowl's skin over its stations, its ridge a third as wide as it is. */
+function cowl(k: Kit, stations: readonly Station[], surf: Surface): void {
+  k.loft(
+    stations.map(([a, w, low, shoulder, ridge]) => {
+      const flat = w / 3;
+      return [
+        [a, -w, low],
+        [a, -w, shoulder],
+        [a, -flat, ridge],
+        [a, flat, ridge],
+        [a, w, shoulder],
+        [a, w, low],
+      ] as const;
+    }),
+    surf,
+  );
+}
+
+/**
+ * The glowing line on each side of the front cowl: from the tip forward
+ * and down over its flank, where the flank's own sweep (`OPEN_SWEEP`)
+ * takes it on. For each station from the tip on, its height.
+ */
+const OPEN_COWL_LINE = [0.9315, 0.915, 0.883, 0.855, 0.815, 0.765, 0.715];
+
+/**
+ * The window in each flank under the saddle, with the engine's lights in
+ * it: an oval round `(a, h)`, `ra` by `rh`, one `DECAL_LIFT` proud.
+ */
+const OPEN_ENGINE = { a: -0.14, h: 0.45, ra: 0.27, rh: 0.095 } as const;
+
+/** The engine window's and the wheels' inner steel. */
+const OPEN_STEEL: Rgb = [0.2, 0.21, 0.24];
+
+/** How thick the steel lining of a wheel's open middle is. */
+const OPEN_LINING = 0.003;
 
 /**
  * The open variant's body, `[a, h]`: a long low wedge bridging the two
@@ -1525,8 +1648,7 @@ const OPEN_TOP: readonly P2[] = [
  */
 export const OPEN_BODY: readonly P2[] = [
   ...OPEN_TOP,
-  [-1.3, 0.735],
-  [-1.18, 0.76],
+  [-1.18, 0.745],
   [-1.1, 0.74],
   [-1.09, 0.48],
   [-1.06, 0.415],
@@ -1594,11 +1716,11 @@ const OPEN_LINE_IN = 0.04;
 
 /**
  * The open variant's glowing flank line, `[a, h]`, as an open polyline:
- * the body's top traced `OPEN_LINE_IN` under it, from the front ring
- * back to the tail, dipping with the saddle hollow.
+ * the body's top traced `OPEN_LINE_IN` under it from cowl to cowl,
+ * dipping with the saddle hollow.
  */
 function openFlankLine(): P2[] {
-  return grown(OPEN_BODY, -OPEN_LINE_IN).slice(1, OPEN_TOP.length - 1);
+  return grown(OPEN_BODY, -OPEN_LINE_IN).slice(3, OPEN_TOP.length - 5);
 }
 
 /**
@@ -1623,11 +1745,12 @@ const OPEN_SWEEP: readonly P2[] = [
  * rings round an open middle, with a glowing ring on each side face
  * near the outer edge; the low glossy body bridging them as a long
  * wedge, reaching into each ring's open middle over its upper inner
- * quarter; the empty rider's
- * place, a saddle hollow with a seat pad and its glowing seat line, two
+ * quarter; a cowl over each wheel, the front one running back into a free
+ * tip over the saddle; in each flank a window with the engine's lights;
+ * the empty rider's place, a saddle hollow with a seat pad and its glowing seat line, two
  * short handles at the front and two footrests at the back; on each
  * flank a glowing line under the top and a lower one sweeping down to
- * the belly (`OPEN_SWEEP`), and one over the top's middle.
+ * the belly (`OPEN_SWEEP`), and one along the rear cowl's ridge.
  * Every light is in one group and breathes, as on the closed variant.
  */
 const neonBikeOpen: HeroRecipe = ({ k, s }) => {
@@ -1690,13 +1813,56 @@ const neonBikeOpen: HeroRecipe = ({ k, s }) => {
       glow,
     );
   }
-  // Over the top: one line along the middle of the tank and one along
-  // the tail, laid on the top, the seat pad between them.
-  const ridge = crest.map(([a, h]): P2 => [a, h + out]);
-  const tank = ridge.slice(1, 5);
-  const tail = ridge.slice(OPEN_SADDLE.length + 5, OPEN_TOP.length - 1);
-  for (const line of [tank, tail])
-    profileLine(k, line, width, -width, width, glow);
+  // The cowls over both wheels, the front one's line down each side and
+  // one line along the rear one's ridge.
+  const dark = s.tinted(CYCLE_SHINE);
+  cowl(k, OPEN_COWL, dark);
+  cowl(k, OPEN_HOOD, dark);
+  const tip = [...OPEN_COWL].reverse();
+  for (const d of [-1, 1])
+    k.loft(
+      OPEN_COWL_LINE.map((h, i) => {
+        const [at = 0, w = 0] = tip[i] ?? [];
+        // Its end stands a little inside the tip's.
+        const a = i === 0 ? at + 0.004 : at;
+        const t = i === 0 ? 0.003 : 0.009;
+        return [
+          [a, d * (w - 0.01), h - t],
+          [a, d * (w - 0.01), h + t],
+          [a, d * (w + out), h + t],
+          [a, d * (w + out), h - t],
+        ] as const;
+      }),
+      glow,
+    );
+  const ridge = OPEN_HOOD.slice(0, -1).map((q): P2 => [q[0], q[4]]);
+  profileLine(k, ridge, width, -width, width, glow);
+
+  // The engine window: an oval of steel with three short lights in it.
+  const E = OPEN_ENGINE;
+  const oval = Array.from({ length: 16 }, (_, i): P2 => {
+    const t = (i / 8) * Math.PI;
+    const bow = (x: number) => Math.sign(x) * Math.abs(x) ** 0.6;
+    return [E.a + E.ra * bow(Math.cos(t)), E.h + E.rh * bow(Math.sin(t))];
+  });
+  const face = OPEN_HALF + DECAL_LIFT;
+  for (const d of [-1, 1]) {
+    k.extrude(oval, d * (OPEN_HALF - 0.01), d * face, s.tinted(OPEN_STEEL));
+    for (const [a0, a1, h] of [
+      [-0.35, -0.02, 0.485],
+      [-0.27, 0.07, 0.45],
+      [-0.35, -0.1, 0.415],
+    ] as const)
+      k.box(
+        a0,
+        a1,
+        d * (face - 0.002),
+        d * (face + DECAL_LIFT),
+        h - 0.009,
+        h + 0.009,
+        glow,
+      );
+  }
 };
 
 /**
@@ -1714,8 +1880,7 @@ const BLUE: Rgb = [0.05, 0.15, 0.35];
 const SIGN_BLACK: Rgb = [0.05, 0.05, 0.05];
 
 /**
- * The white of the sign's words, the window frames, the notice and the
- * lamp's cage.
+ * The white of the sign's words, the notice and the lamp's cage.
  */
 const WHITE: Rgb = [0.95, 0.95, 0.92];
 
@@ -1833,10 +1998,12 @@ const ROOF_LAMP = {
 /**
  * A panel column's measures, in metres over its face: `inset` from the
  * column's sides to its raised panels and its window; the three raised
- * panels' heights `panels`, standing `raised` proud of the face; the
- * window's frame from `win0` to `win1`, `frameT` proud of the face, with
- * `paneCols` by `paneRows` panes in it, `bar` apart (the white glazing
- * bars that show between them) and as far in from the frame's edge.
+ * panels' heights `panels`, standing `raised` proud of the face, each in
+ * a dark rebate `rebate` wider all round and `rebateT` proud; the
+ * window's frame from `win0` to `win1`, `winInset` from the column's sides
+ * and `frameT` proud of the face, with `paneCols` by `paneRows` panes in
+ * it, `bar` apart (the dark blue glazing bars that show between them) and
+ * as far in from the frame's edge.
  */
 const COLUMN = {
   inset: 0.05,
@@ -1845,13 +2012,16 @@ const COLUMN = {
     [0.72, 1.15],
     [1.22, 1.6],
   ],
-  raised: 0.015,
+  raised: 0.02,
+  rebate: 0.018,
+  rebateT: 0.01,
+  winInset: 0.075,
   win0: 1.66,
-  win1: 2.02,
+  win1: 2.03,
   frameT: 0.01,
   paneCols: 3,
   paneRows: 2,
-  bar: 0.02,
+  bar: 0.024,
 } as const;
 
 /**
@@ -1859,7 +2029,13 @@ const COLUMN = {
  * raised panel of a column a little lighter than the face, each in its
  * own shade, the posts and the roof's steps each their own.
  */
-const PANEL_SHADES = [1.1, 1.02, 1.06] as const;
+const PANEL_SHADES = [1.18, 1.08, 1.14] as const;
+
+/**
+ * The shade of the rebate round each raised panel and of the window
+ * frames, so the panelling and the panes read from across a room.
+ */
+const REBATE_SHADE = 0.45;
 
 /** Half the width of the white notice on the left door leaf, in metres. */
 const NOTICE_HALF = 0.14;
@@ -1926,9 +2102,9 @@ export function boxSignLayout(width: number, mid: number): SignWord[] {
 /**
  * One column of the box's panelling on a face at depth `d` of `k`, from
  * `c0` to `c1` along it: three raised panels in their own shades of blue,
- * the white window frame over them and its frosted panes, which glow
- * faintly and leave the frame's white showing between them as glazing
- * bars. With `notice`, the white notice sits on the top raised panel,
+ * each in a dark rebate, the dark blue window frame over them and its
+ * frosted panes, which glow faintly and leave the frame showing between
+ * them as glazing bars. With `notice`, the white notice sits on the top raised panel,
  * its lines (`MARKS.boxNotice`) set on it in black. The door leaves and
  * the other three sides share it.
  */
@@ -1943,24 +2119,22 @@ function facePanels(
   const C = COLUMN;
   const p0 = c0 + C.inset;
   const p1 = c1 - C.inset;
-  C.panels.forEach(([h0, h1], i) =>
-    k.box(
-      p0,
-      p1,
-      d,
-      d + C.raised,
-      h0,
-      h1,
-      s.tinted(shade(BLUE, PANEL_SHADES[i] ?? 1)),
-    ),
-  );
-  k.box(p0, p1, d, d + C.frameT, C.win0, C.win1, s.tinted(WHITE));
-  const pw = (p1 - p0 - (C.paneCols + 1) * C.bar) / C.paneCols;
+  const dark = s.tinted(shade(BLUE, REBATE_SHADE));
+  C.panels.forEach(([h0, h1], i) => {
+    const e = C.rebate;
+    k.box(p0 - e, p1 + e, d, d + C.rebateT, h0 - e, h1 + e, dark);
+    const paint = s.tinted(shade(BLUE, PANEL_SHADES[i] ?? 1));
+    k.box(p0, p1, d, d + C.raised, h0, h1, paint);
+  });
+  const w0 = c0 + C.winInset;
+  const w1 = c1 - C.winInset;
+  k.box(w0, w1, d, d + C.frameT, C.win0, C.win1, dark);
+  const pw = (w1 - w0 - (C.paneCols + 1) * C.bar) / C.paneCols;
   const ph = (C.win1 - C.win0 - (C.paneRows + 1) * C.bar) / C.paneRows;
   const glass = s.signal(PANE);
   for (let i = 0; i < C.paneCols; i++)
     for (let j = 0; j < C.paneRows; j++) {
-      const a = p0 + C.bar + i * (pw + C.bar);
+      const a = w0 + C.bar + i * (pw + C.bar);
       const h = C.win0 + C.bar + j * (ph + C.bar);
       k.panel(a, a + pw, d + C.frameT + DECAL_LIFT, h, h + ph, glass);
     }

@@ -1982,6 +1982,10 @@ pub struct DoctorReport {
     /// provider and on a build without the local model stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_device: Option<String>,
+    /// The GPU add-on for the local models, on Windows x64: what keeps an
+    /// installed one from being used, or that there is one. Never a problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_addon: Option<crate::gpu::doctor::GpuDoctor>,
     /// Onboarding trace for the Claude Code and Codex integrations
     /// `crystalline install` wires up. `None` when neither harness leaves
     /// any trace on disk at all: no settings/hooks file and no managed
@@ -2788,7 +2792,7 @@ pub async fn run(
     let contradictions_on =
         crystalline_index::nli::NliProfile::from_setting(cfg.evolve_contradictions()).is_some();
     let probed_device = (embedding_local || contradictions_on)
-        .then(crystalline_index::device::probe)
+        .then(|| probe_device(cfg))
         .flatten()
         .map(|d| d.to_string());
 
@@ -2828,17 +2832,41 @@ pub async fn run(
             state.compare_with(&registered);
         }
     }
+    // On Windows the add-on decides too, for both models. The daemon
+    // had its chance to answer above, so nothing asks it again.
+    let addon = if embedding_local || contradictions_on {
+        let runs = matches!(index, IndexAccess::Daemon)
+            || service.holder_unknown.is_some()
+            || instance::read_lock_info().is_some_and(|i| instance::process_alive(i.pid));
+        crate::gpu::doctor::look(config_override, cfg, daemon_status.as_ref(), runs).unwrap_or_else(
+            |err| {
+                // A report without this part is better than none.
+                tracing::warn!("the GPU add-on could not be looked at: {err:#}");
+                None
+            },
+        )
+    } else {
+        None
+    };
+    let crate::gpu::doctor::Look {
+        embedding: addon_device,
+        contradiction: addon_contradiction_device,
+        said: gpu_addon,
+    } = addon.unwrap_or_default();
+
     // The daemon's loaded model wins over the probe: only it knows about a
     // warm-up or runtime failure on the GPU.
     let embedding_device = live_device(
         daemon_status.as_ref().map(|d| &d["embeddings"]),
-        probed_device.clone(),
+        addon_device.or_else(|| probed_device.clone()),
     )
     .filter(|_| embedding_local);
     let contradictions = Some(contradiction_summary(
         cfg,
         daemon_status.as_ref(),
-        probed_device.filter(|_| contradictions_on),
+        addon_contradiction_device
+            .or(probed_device)
+            .filter(|_| contradictions_on),
     ));
 
     let model_locks = check_model_locks(fix, cfg.read_only());
@@ -2927,6 +2955,7 @@ pub async fn run(
         contradictions,
         model_locks,
         embedding_device,
+        gpu_addon: Some(gpu_addon).filter(|said| said.lines().next().is_some()),
         harnesses,
         skills,
         claude_desktop,
@@ -6361,6 +6390,14 @@ fn render_merge(out: &mut String, merge: &crate::desktop_state::MergeReport) {
     if !merge.changed_something() {
         let _ = writeln!(out, "  the merge changed nothing");
     }
+    // Last, so the reason the folder is still there closes the section.
+    for folder in &merge.kept_for_problems {
+        let _ = writeln!(
+            out,
+            "  the private folder {} was not renamed because of the problems above. Solve them, then run the merge again",
+            dunce::simplified(folder).display()
+        );
+    }
 }
 
 /// The service's mismatches in the two places a report prints them: another
@@ -7252,6 +7289,9 @@ pub fn render_human(report: &DoctorReport) -> String {
     if let Some(device) = &report.embedding_device {
         let _ = writeln!(out, "  device: {device}");
     }
+    for line in report.gpu_addon.iter().flat_map(|said| said.lines()) {
+        let _ = writeln!(out, "  {line}");
+    }
 
     if let Some(c) = &report.contradictions {
         match c["model"].as_str() {
@@ -7935,9 +7975,42 @@ fn render_provision_counts(counts: &BTreeMap<String, usize>) -> String {
         .join(", ")
 }
 
+/// The device a model load on this configuration would try.
+fn probe_device(cfg: &GlobalConfig) -> Option<crystalline_index::device::DeviceReport> {
+    crystalline_index::device::set_acceleration_setting(cfg.acceleration_off());
+    crystalline_index::device::probe()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every private folder that problems kept is named, after everything
+    /// else the merge says, and a merge without one says nothing about it.
+    #[test]
+    fn each_folder_problems_kept_is_named_at_the_end_of_the_merge() {
+        let mut merge = crate::desktop_state::MergeReport {
+            folders: vec!["/a/crystalline".into(), "/b/crystalline".into()],
+            conflicts: vec!["'notes' is two things".to_string()],
+            ..Default::default()
+        };
+        let mut clean = String::new();
+        render_merge(&mut clean, &merge);
+        assert!(!clean.contains("was not renamed"), "{clean}");
+
+        merge.kept_for_problems = merge.folders.clone();
+        let mut out = String::new();
+        render_merge(&mut out, &merge);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [
+                "  the private folder /a/crystalline was not renamed because of the problems above. Solve them, then run the merge again",
+                "  the private folder /b/crystalline was not renamed because of the problems above. Solve them, then run the merge again",
+            ],
+            "{out}"
+        );
+    }
 
     #[test]
     fn the_agents_warning_names_them_and_the_remedy() {
@@ -8998,6 +9071,28 @@ mod tests {
         }
         let remote = render_human(&DoctorReport::default());
         assert!(!remote.contains("device:"), "{remote}");
+    }
+
+    /// What doctor says about the add-on stands under the device and counts
+    /// as no problem, so the exit code stays.
+    #[test]
+    fn the_add_ons_lines_stand_under_the_device_and_are_no_problem() {
+        let report = DoctorReport {
+            embedding_device: Some("cpu".to_string()),
+            gpu_addon: Some(crate::gpu::doctor::GpuDoctor {
+                warnings: vec!["one".to_string()],
+                hint: Some("two".to_string()),
+            }),
+            ..DoctorReport::default()
+        };
+        let out = render_human(&report);
+        assert!(
+            out.contains("\n  device: cpu\n  [warning] one\n  [hint] two\n"),
+            "{out}"
+        );
+        assert_eq!(report.remaining_problems(), 0);
+        let without = serde_json::to_value(DoctorReport::default()).unwrap();
+        assert!(without.get("gpu_addon").is_none(), "{without}");
     }
 
     /// The update section names the install method and whether this is an
@@ -10320,6 +10415,37 @@ mod tests {
         }
     }
 
+    /// Doctor probes what a daemon on this configuration would use.
+    #[test]
+    fn the_device_probe_follows_the_acceleration_setting() {
+        if std::env::var_os(crystalline_index::device::ACCELERATION_ENV).is_some() {
+            return;
+        }
+        struct PutBack(bool);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                crystalline_index::device::set_acceleration_setting(self.0);
+            }
+        }
+        let _put_back = PutBack(
+            crystalline_index::device::acceleration_off()
+                == Some(crystalline_index::device::OffBy::Setting),
+        );
+        let cfg: GlobalConfig =
+            serde_yaml_ng::from_str("embeddings:\n  acceleration: off\n").unwrap();
+        let probed = probe_device(&cfg).map(|d| d.to_string());
+        assert_eq!(
+            crystalline_index::device::acceleration_off(),
+            Some(crystalline_index::device::OffBy::Setting)
+        );
+        if crystalline_index::device::ACCELERATION_BUILT_IN {
+            assert_eq!(
+                probed.as_deref(),
+                Some("cpu (off by embeddings.acceleration)")
+            );
+        }
+    }
+
     /// A `GlobalConfig` with `evolve.contradictions` set to `profile`.
     fn cfg_with_profile(profile: &str) -> GlobalConfig {
         GlobalConfig {
@@ -10639,6 +10765,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         });
         let summary = contradiction_summary(&cfg, None, None);
         assert_eq!(summary["line_floor_missing"], true, "{summary}");
@@ -10722,6 +10849,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         });
         let daemon = serde_json::json!({ "contradictions": {
             "pending_pairs": 0, "embedding_model": "granite-x",
@@ -10748,6 +10876,7 @@ mod tests {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         });
         let daemon = serde_json::json!({ "contradictions": {
             "pending_pairs": 1, "failing_pairs": 0, "last_error": null,
@@ -10773,6 +10902,7 @@ mod tests {
                 region: None,
                 dimensions: None,
                 background_requests_per_minute: None,
+                acceleration: Default::default(),
             }),
             ..GlobalConfig::default()
         };

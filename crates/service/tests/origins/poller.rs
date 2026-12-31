@@ -818,6 +818,9 @@ async fn status_report_origins_block_shape_when_enabled() {
     assert_eq!(domains[0]["conflicts"], 0);
     assert!(domains[0]["next_due"].is_null());
     assert!(domains[0]["last_result"].is_null());
+    // Nothing has walked the folder yet, and the status does not do it.
+    assert!(domains[0]["local_changes"].is_null());
+    assert!(domains[0]["local_changes_at"].is_null());
 
     // After a tick, the schedule and last result are filled in.
     eng.origin_poll_tick(Instant::now(), crystalline_core::time::now())

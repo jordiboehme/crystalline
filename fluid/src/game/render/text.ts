@@ -33,7 +33,8 @@
  *
  * The view behind the escape hatch is no text, but its pixels go the same
  * way (`outsidePainter`): `drawTextLayers` leaves its layer alone, and the
- * renderer fills it while the hatch is open.
+ * renderer fills it while the hatch is open. The live screens go that way too
+ * (`screenPainter`), as long as their room is shown.
  */
 
 import type { OutsideId } from "../world/escape";
@@ -43,6 +44,7 @@ import {
   KEY_MARK,
   LAYER_SIZE,
   ROW_HEIGHT,
+  isPicture,
   type LayerPlan,
   type TextKind,
   type TextRequest,
@@ -50,20 +52,21 @@ import {
 import { fitRows } from "../textFlow";
 import type { Look, Rgb } from "./looks";
 import { OUTSIDE_SIZE, drawOutside } from "./outside";
+import { drawScreen, type ScreenId, type ScreenState } from "./screens";
 
-/** The kinds that are words: every one but the view behind the escape hatch. */
-type WordKind = Exclude<TextKind, "outside">;
+/** The kinds that are words: every one but the pictures (`isPicture`). */
+type WordKind = Exclude<TextKind, "outside" | "live">;
 
 /** A request for words. */
 type WordRequest = TextRequest & { kind: WordKind };
 
-/** A copy of RGBA rows in reverse order. */
+/** RGBA rows in reverse order, written into `out`, which is answered. */
 export function flipRows(
   data: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
+  out: Uint8Array = new Uint8Array(width * height * 4),
 ): Uint8Array {
-  const out = new Uint8Array(width * height * 4);
   const row = width * 4;
   for (let y = 0; y < height; y++) {
     out.set(data.subarray(y * row, (y + 1) * row), (height - 1 - y) * row);
@@ -306,8 +309,8 @@ export interface TextLayer {
  * share a layer (a door, a portal, a machine tag, an exit or a hatch) are
  * drawn each into its row (`ROW_HEIGHT` texels at `row * ROW_HEIGHT` from
  * the top), the rows below the last label left dark. Layers come back in
- * ascending order, each once. The view behind an escape hatch is not among
- * them.
+ * ascending order, each once. The view behind an escape hatch and the live
+ * screens are not among them.
  */
 export function drawTextLayers(
   plan: LayerPlan,
@@ -315,7 +318,7 @@ export function drawTextLayers(
   size: number,
 ): TextLayer[] {
   const byLayer = new Map<number, WordRequest[]>();
-  const isWords = (r: TextRequest): r is WordRequest => r.kind !== "outside";
+  const isWords = (r: TextRequest): r is WordRequest => !isPicture(r.kind);
   for (const request of plan.text.filter(isWords)) {
     const layer = plan.lookup(request.key).layer;
     const list = byLayer.get(layer) ?? [];
@@ -394,6 +397,33 @@ export function outsidePainter(): (
     return doubled(
       ctx.getImageData(0, 0, OUTSIDE_SIZE, OUTSIDE_SIZE).data,
       OUTSIDE_SIZE,
+      layer,
+    );
+  };
+}
+
+/**
+ * A function that answers the layer's pixels for a live screen at a time
+ * (`drawScreen`). Like `outsidePainter` it keeps one canvas and one array of
+ * pixels, for every screen, both made on the first call, so a room without a
+ * screen costs nothing, and what it answers must be uploaded before the next
+ * call.
+ */
+export function screenPainter(): (
+  id: ScreenId,
+  t: number,
+  state: ScreenState,
+) => Uint8Array {
+  let ctx: CanvasRenderingContext2D | null = null;
+  let layer: Uint8Array | undefined;
+  return (id, t, state) => {
+    ctx ??= canvas2d(LAYER_SIZE, { willReadFrequently: true });
+    drawScreen(ctx, id, t, state);
+    layer ??= new Uint8Array(4 * LAYER_SIZE * LAYER_SIZE);
+    return flipRows(
+      ctx.getImageData(0, 0, LAYER_SIZE, LAYER_SIZE).data,
+      LAYER_SIZE,
+      LAYER_SIZE,
       layer,
     );
   };

@@ -80,6 +80,9 @@ describe("roomWithForcedHero", () => {
       "turntable",
       "camera",
       "neon-bike",
+      "gold-chest",
+      "steel-skeleton",
+      "arm-case",
     ] as const) {
       const { room, placed } = roomWithForcedHero(CANNED_WORKSHOP, kind);
       expect(placed, kind).toBe(kind);
@@ -150,7 +153,7 @@ describe("roomWithForcedProp", () => {
   it("forces every rare kind into a workshop, and leaves its heroes alone (2.6d C20, Review Focus 5)", () => {
     // Mutation caught: a forced draw that never reaches the rare step, or
     // the mark forced without its take. The canned workshop itself has no
-    // place for the tower beside a desk (GAME_VERSION 5).
+    // place for the tower beside a desk at GAME_VERSION 5.
     const place = { ...CANNED_WORKSHOP, permalink: "pipe-shop-0" };
     const base = generateRoom(place);
     for (const kind of RARE_PROP_KINDS) {
@@ -165,9 +168,13 @@ describe("roomWithForcedProp", () => {
   });
 
   it("falls back to the room without it, never throwing, where the kind has no place", () => {
-    // The canned bridge as a council room (type decision) has no place for
-    // the tower beside a desk on its wall (GAME_VERSION 4).
-    const council = { ...CANNED_BRIDGE, type: "decision" };
+    // The first reseeded bridge that, as a council room (type decision), has
+    // no place for the tower beside a desk on its wall (GAME_VERSION 6).
+    const council = {
+      ...CANNED_BRIDGE,
+      type: "decision",
+      permalink: "council-0",
+    };
     expect(() => roomWithForcedProp(council, "designer-tower")).not.toThrow();
     expect(roomWithForcedProp(council, "designer-tower").placed).toBeNull();
   });
@@ -176,7 +183,7 @@ describe("roomWithForcedProp", () => {
 describe("the neighbours in the seams (2.6f C9)", () => {
   it("lands a forced kind that a neighbour draws, and keeps the room's own skip in the seams (Review Focus 5)", () => {
     // A neighbour of the workshop draws the flying cloud raw (GAME_VERSION
-    // 5), so the workshop's own pick skips it; the forced seam must not.
+    // 6), so the workshop's own pick skips it; the forced seam must not.
     // Mutation caught: a forced draw reading near, or a seam placing the
     // curios again without the room's near.
     expect(nearFor(CANNED_WORKSHOP).heroes.has("flying-cloud")).toBe(true);
@@ -186,8 +193,8 @@ describe("the neighbours in the seams (2.6f C9)", () => {
     expect(cloud.room.heroes.map((h) => h.kind)).toEqual(["flying-cloud"]);
     // A lower-seeded hatch whose room draws the radar raw.
     // The workshop is the first reseeded one that draws a radar itself
-    // (GAME_VERSION 5).
-    const shop = { ...CANNED_WORKSHOP, permalink: "pipe-shop-1" };
+    // (GAME_VERSION 6).
+    const shop = { ...CANNED_WORKSHOP, permalink: "pipe-shop-13" };
     const mine = roomSeed("station", shop.permalink);
     let below: string | null = null;
     for (let i = 0; i < 50000 && below === null; i++) {

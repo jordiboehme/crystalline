@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTextureArray } from "../gl/textureArray";
 import { PROP_CATALOGUE } from "../world/props";
 import { LAYER_SIZE } from "./layers";
+import { NO_SCREEN_STATE } from "./screens";
 import { LOOK } from "./looks";
 import { LIFT_LINES, SCREEN_LINES } from "../world/lifts";
 import { OUTSIDE_SIZE } from "./outside";
@@ -15,6 +16,7 @@ import {
   PICTOGRAM,
   ROWS,
   SIGN_PICTOGRAMS,
+  screenPainter,
 } from "./text";
 
 describe("flipRows", () => {
@@ -92,6 +94,46 @@ describe("outsidePainter", () => {
       expect(new Set(u.then)).toEqual(new Set([200]));
       expect(new Set(first[level]!.then)).toEqual(new Set([40]));
     });
+  });
+});
+
+describe("screenPainter", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("makes one canvas and one array, on the first picture, and turns the rows for GL", () => {
+    // Mutation caught: a canvas made with the renderer (a room without a
+    // screen would pay for it), one for every screen or every picture, a
+    // picture that stands on its head.
+    const row = LAYER_SIZE * 4;
+    const data = new Uint8ClampedArray(row * LAYER_SIZE);
+    const { ctx } = recordingContext();
+    const read: number[][] = [];
+    const canvas = new Proxy(ctx, {
+      get: (target, name): unknown =>
+        name === "getImageData"
+          ? (_x: number, _y: number, w: number, h: number) => {
+              // A copy, as a canvas answers: a picture may read and change
+              // a part of itself before the painter reads the whole.
+              read.push([w, h]);
+              return { data: data.slice(0, 4 * w * h) };
+            }
+          : Reflect.get(target, name),
+    });
+    const made = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(canvas);
+    const paint = screenPainter();
+    expect(made).not.toHaveBeenCalled();
+    data.fill(40).fill(90, 0, row);
+    const first = paint("defrag", 0, NO_SCREEN_STATE);
+    expect(first).toHaveLength(row * LAYER_SIZE);
+    expect([first[0], first.at(-1)]).toEqual([40, 90]);
+    data.fill(200);
+    const second = paint("snow", 1, { line: true });
+    expect(second === first).toBe(true);
+    expect(new Set(second)).toEqual(new Set([200]));
+    expect(read.at(-1)).toEqual([LAYER_SIZE, LAYER_SIZE]);
+    expect(made).toHaveBeenCalledTimes(1);
   });
 });
 

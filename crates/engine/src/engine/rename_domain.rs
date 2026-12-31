@@ -1803,6 +1803,8 @@ impl Engine {
             entry
         };
         self.discovered_domains.write().unwrap().remove(old);
+        self.rekey_walk_count(old, new);
+        self.origin_state_failures.forget(old);
         self.forget_rename_nudges(old);
         // After both configurations hold the new name: a lookup that took the
         // stale mark persist set would have built from the old snapshot.

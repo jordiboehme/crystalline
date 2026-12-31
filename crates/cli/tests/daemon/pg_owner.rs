@@ -1509,6 +1509,70 @@ fn mcp_waits_for_a_command_that_holds_only_the_database() {
     mcp_waits_for_a_local_command("cldbonly", true);
 }
 
+/// A `crystalline mcp` whose client sent `initialize` and keeps stdin open,
+/// since a relaying bridge ends when its client leaves. Its stderr is in a
+/// file.
+struct Bridge {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    log: PathBuf,
+}
+
+impl Bridge {
+    fn start(env: &Env) -> Bridge {
+        Bridge::start_with(env, &[])
+    }
+
+    /// [`Bridge::start`] with `extra` variables, which a daemon it spawns
+    /// inherits.
+    fn start_with(env: &Env, extra: &[(&str, &str)]) -> Bridge {
+        let mut cmd = Command::new(bin());
+        env.apply(&mut cmd);
+        cmd.envs(extra.iter().copied());
+        let log = env.state_dir().with_file_name("bridge.log");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let mut child = cmd
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": { "name": "it", "version": "0" },
+                },
+            })
+        )
+        .unwrap();
+        Bridge { child, stdin, log }
+    }
+
+    /// The first answer on stdout and what stderr said, once the bridge has
+    /// ended.
+    fn answer(mut self) -> (Value, String) {
+        let mut reply = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(self.child.stdout.take().unwrap()),
+            &mut reply,
+        )
+        .unwrap();
+        drop(self.stdin);
+        let _ = self.child.wait();
+        (
+            serde_json::from_str(reply.trim()).unwrap_or(Value::Null),
+            std::fs::read_to_string(&self.log).unwrap_or_default(),
+        )
+    }
+}
+
 /// The body of the two waits above: `database_only` keeps the holding
 /// command off the state folder.
 fn mcp_waits_for_a_local_command(name: &str, database_only: bool) {
@@ -1544,43 +1608,8 @@ fn mcp_waits_for_a_local_command(name: &str, database_only: bool) {
     .unwrap();
     assert_eq!(line.trim(), "holding");
 
-    // Stdin stays open until the answer is in: a relaying bridge ends when
-    // its client leaves.
-    let mut cmd = Command::new(bin());
-    env.apply(&mut cmd);
-    let log = env.state_dir().with_file_name("bridge.log");
-    let mut bridge = cmd
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(std::fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap();
-    let mut stdin = bridge.stdin.take().unwrap();
-    writeln!(
-        stdin,
-        "{}",
-        serde_json::json!({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-11-25",
-                "capabilities": {},
-                "clientInfo": { "name": "it", "version": "0" },
-            },
-        })
-    )
-    .unwrap();
-    let mut reply = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(bridge.stdout.take().unwrap()),
-        &mut reply,
-    )
-    .unwrap();
-    drop(stdin);
-    let _ = bridge.wait();
-    let err = std::fs::read_to_string(&log).unwrap_or_default();
+    let (reply, err) = Bridge::start(&env).answer();
     assert!(!err.contains("does not serve it"), "{err}");
-    let reply: Value = serde_json::from_str(reply.trim()).unwrap_or(Value::Null);
     assert!(reply["result"].is_object(), "{reply} {err}");
     assert!(
         started.elapsed() >= Duration::from_secs(3),
@@ -1589,6 +1618,343 @@ fn mcp_waits_for_a_local_command(name: &str, database_only: bool) {
     assert!(hold.wait().unwrap().success());
     let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
     assert!(ok, "{out}{err}");
+}
+
+/// What a process says when it looks again at a holder that has not
+/// announced itself.
+#[cfg(feature = "postgres")]
+const LOOKS_AGAIN: &str = "has not announced itself yet; looking again for up to";
+
+/// A session of the test's own that holds the owner lock of a schema, so a
+/// test decides what the owner row says meanwhile and when the lock goes.
+#[cfg(feature = "postgres")]
+struct LockSession {
+    runtime: tokio::runtime::Runtime,
+    conn: sqlx::PgConnection,
+}
+
+#[cfg(feature = "postgres")]
+impl LockSession {
+    fn take(pg: &PgScratch) -> LockSession {
+        use sqlx::Connection;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let key = crystalline_index::postgres::owner_key(Some(&pg.schema));
+        let conn = runtime.block_on(async {
+            let mut conn = sqlx::PgConnection::connect(&pg.url).await.unwrap();
+            sqlx::query("SELECT pg_advisory_lock($1)")
+                .bind(key)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            conn
+        });
+        LockSession { runtime, conn }
+    }
+
+    fn let_go(self) {
+        use sqlx::Connection;
+        self.runtime.block_on(self.conn.close()).unwrap();
+    }
+}
+
+/// Write `pg`'s owner row as an owner that announces itself does.
+#[cfg(feature = "postgres")]
+fn announce(pg: &PgScratch, instance_id: &str, label: &str, command: Option<&str>) {
+    let command = command.map_or("NULL".to_string(), |c| format!("'{c}'"));
+    pg.run(&format!(
+        "DELETE FROM {schema}.instance_owner; \
+         INSERT INTO {schema}.instance_owner \
+         (id, instance_id, label, command, pid, backend_pid, version, since, released_at) \
+         VALUES (1, '{instance_id}', '{label}', {command}, 4242, 1, '0.0.0', now(), NULL)",
+        schema = pg.schema
+    ))
+    .unwrap();
+}
+
+/// Wait until the file `log` of the running `child` holds `needle`, or panic
+/// with the log.
+#[cfg(feature = "postgres")]
+fn wait_said(child: &mut Child, log: &std::path::Path, needle: &str) {
+    let read = || std::fs::read_to_string(log).unwrap_or_default();
+    let started = Instant::now();
+    while !read().contains(needle) {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(
+                read().contains(needle),
+                "ended with {status} and never said {needle:?}:\n{}",
+                read()
+            );
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "never said {needle:?}:\n{}",
+            read()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// An owner that gives the database back marks its row first and unlocks
+/// after, so for a moment the lock is held and the row says released. A
+/// bridge that looks in that moment looks again and is served once the lock
+/// is free.
+#[cfg(feature = "postgres")]
+#[test]
+fn mcp_looks_again_while_an_owner_releases() {
+    let Some(pg) = PgScratch::new("clrelease") else {
+        return;
+    };
+    let env = Env::new("clrelease").on_postgres(&pg);
+    env.setup_domain("eng");
+    assert!(owner_command(&pg).ends_with("|true"), "the row is released");
+    let lock = LockSession::take(&pg);
+
+    let mut bridge = Bridge::start(&env);
+    wait_said(&mut bridge.child, &bridge.log, LOOKS_AGAIN);
+    lock.let_go();
+    let (reply, err) = bridge.answer();
+    assert!(reply["result"].is_object(), "{reply} {err}");
+    assert!(!err.contains("does not serve it"), "{err}");
+    let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
+    assert!(ok, "{out}{err}");
+}
+
+/// A new owner holds the lock before it has written its row. A bridge that
+/// looks in that time looks again; when the holder then turns out to be a
+/// command of this machine, the bridge waits for it as for any such command
+/// and is served after it.
+#[cfg(feature = "postgres")]
+#[test]
+fn mcp_looks_again_until_a_command_of_this_machine_announces_itself() {
+    let Some(pg) = PgScratch::new("clannounce") else {
+        return;
+    };
+    let env = Env::new("clannounce").on_postgres(&pg);
+    env.setup_domain("eng");
+    pg.run(&format!("DELETE FROM {}.instance_owner", pg.schema))
+        .unwrap();
+    let lock = LockSession::take(&pg);
+
+    let mut bridge = Bridge::start(&env);
+    wait_said(&mut bridge.child, &bridge.log, LOOKS_AGAIN);
+    announce(
+        &pg,
+        &format!("0123456789abcdef-{}", instance_id(&env)),
+        "here",
+        Some("crystalline users add"),
+    );
+    // Longer than an unannounced holder is given: only the wait for a
+    // command of this machine lasts this long.
+    std::thread::sleep(Duration::from_secs(9));
+    assert!(
+        bridge.child.try_wait().unwrap().is_none(),
+        "the bridge did not wait for the command"
+    );
+    pg.run(&format!(
+        "UPDATE {}.instance_owner SET released_at = now()",
+        pg.schema
+    ))
+    .unwrap();
+    lock.let_go();
+    let (reply, err) = bridge.answer();
+    assert!(reply["result"].is_object(), "{reply} {err}");
+    let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
+    assert!(ok, "{out}{err}");
+}
+
+/// A holder that never announces itself is refused, but only after the time
+/// a release or a takeover needs, and no daemon is spawned.
+#[cfg(feature = "postgres")]
+#[test]
+fn mcp_refuses_an_owner_that_never_announces_itself() {
+    let Some(pg) = PgScratch::new("clsilent") else {
+        return;
+    };
+    let env = Env::new("clsilent").on_postgres(&pg);
+    let lock = LockSession::take(&pg);
+
+    let started = Instant::now();
+    let (reply, err) = Bridge::start(&env).answer();
+    assert!(
+        started.elapsed() >= Duration::from_secs(5),
+        "refused before a new owner had the time to announce itself"
+    );
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("is owned by an instance that has not announced itself yet"),
+        "{reply} {err}"
+    );
+    assert!(err.contains(LOOKS_AGAIN), "{err}");
+    assert!(
+        !env.state_dir().join("daemon.log").exists(),
+        "a daemon was spawned"
+    );
+    lock.let_go();
+}
+
+/// An owner row that names another machine is refused at the first look, and
+/// so is one that appears while a bridge looks again.
+#[cfg(feature = "postgres")]
+#[test]
+fn mcp_refuses_a_named_owner_of_another_machine_at_once() {
+    let Some(pg) = PgScratch::new("clnamed") else {
+        return;
+    };
+    let env = Env::new("clnamed").on_postgres(&pg);
+    env.setup_domain("eng");
+    let lock = LockSession::take(&pg);
+    let refused = |bridge: Bridge| {
+        let (reply, err) = bridge.answer();
+        let message = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("is owned by prod-a (since "),
+            "{reply} {err}"
+        );
+        err
+    };
+
+    let mut bridge = Bridge::start(&env);
+    wait_said(&mut bridge.child, &bridge.log, LOOKS_AGAIN);
+    announce(&pg, "another-machine", "prod-a", None);
+    refused(bridge);
+
+    let err = refused(Bridge::start(&env));
+    assert!(!err.contains("looking again"), "{err}");
+    lock.let_go();
+}
+
+/// An autostarted daemon that meets a holder without a name looks again
+/// too: a stop meanwhile ends it cleanly, and once the lock is free it
+/// serves.
+#[cfg(feature = "postgres")]
+#[test]
+fn an_autostarted_daemon_looks_again_while_an_owner_releases() {
+    let Some(pg) = PgScratch::new("clautorel") else {
+        return;
+    };
+    let env = Env::new("clautorel").on_postgres(&pg);
+    env.setup_domain("eng");
+    let lock = LockSession::take(&pg);
+    let start = |name: &str| {
+        let log = env.state_dir().with_file_name(name);
+        let mut serve = Command::new(bin());
+        env.apply(&mut serve);
+        Serve {
+            child: serve
+                .args(["serve", "--autostarted"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(std::fs::File::create(&log).unwrap())
+                .spawn()
+                .unwrap(),
+            addr: String::new(),
+            log,
+        }
+    };
+
+    let mut stopped = start("stopped.log");
+    stopped.wait_log(LOOKS_AGAIN);
+    stopped.terminate();
+    assert_eq!(stopped.wait_exit(Duration::from_secs(3)), Some(0));
+    assert!(!env.info_path().exists(), "the record stayed");
+
+    let mut serve = start("serves.log");
+    serve.wait_log(LOOKS_AGAIN);
+    lock.let_go();
+    serve.wait_log("takeover: this instance owns the database");
+    let (ok, out, err) = env.run_full(&["ctl", "shutdown"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(serve.wait_exit(Duration::from_secs(20)), Some(0));
+}
+
+/// A holder without a name can appear between a bridge's own look and the
+/// first try of the daemon it spawned. The daemon then stops looking before
+/// the bridge stops waiting for it, so the session is refused with the
+/// owner's sentence and not left with a status server. With the shipped
+/// timings, whose takeover grace alone is as long as the bridge waits.
+///
+/// The owner row is behind a view here: until the daemon has said that it
+/// looks again, a look without the lock (the bridge's) reads a daemon of
+/// this machine, which sends the bridge on to the spawn.
+#[cfg(feature = "postgres")]
+#[test]
+fn a_spawned_daemon_stops_looking_before_its_bridge_does() {
+    let Some(pg) = PgScratch::new("clspawned") else {
+        return;
+    };
+    let env = Env::new("clspawned").on_postgres(&pg);
+    env.setup_domain("eng");
+    let lock = LockSession::take(&pg);
+    let schema = &pg.schema;
+    let view = |released_at: &str| {
+        format!(
+            "CREATE OR REPLACE VIEW {schema}.instance_owner AS \
+             SELECT id, instance_id, label, NULL::text AS command, pid, backend_pid, \
+             version, since, {released_at} AS released_at FROM {schema}.owner_kept"
+        )
+    };
+    pg.run(&format!(
+        "ALTER TABLE {schema}.instance_owner RENAME TO owner_kept; {}",
+        view(
+            "CASE WHEN split_part(current_setting('application_name'), '/', 4) = 'probe' \
+             THEN NULL ELSE released_at END"
+        )
+    ))
+    .unwrap();
+
+    let mut bridge = Bridge::start_with(&env, &[("CRYSTALLINE_TEST_OWNER_TIMING_SCALE", "1")]);
+    let daemon_log = env.state_dir().join("daemon.log");
+    wait_said(&mut bridge.child, &daemon_log, LOOKS_AGAIN);
+    pg.run(&view("released_at")).unwrap();
+    let (reply, err) = bridge.answer();
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("is owned by an instance that has not announced itself yet"),
+        "{reply} {err}"
+    );
+    assert!(!err.contains("running embedded"), "{err}");
+    lock.let_go();
+}
+
+/// A command without a daemon looks again as well and then runs, and a
+/// read-only report answers at once.
+#[cfg(feature = "postgres")]
+#[test]
+fn a_command_looks_again_while_an_owner_releases() {
+    let Some(pg) = PgScratch::new("clcmdrel") else {
+        return;
+    };
+    let env = Env::new("clcmdrel").on_postgres(&pg);
+    env.setup_domain("eng");
+    let lock = LockSession::take(&pg);
+
+    let (_, out, err) = env.run_full(&["status"]);
+    let said = format!("{out}{err}");
+    assert!(said.contains("has not announced itself yet"), "{said}");
+    assert!(!said.contains("looking again"), "{said}");
+
+    let log = env.state_dir().with_file_name("reindex.log");
+    let mut cmd = Command::new(bin());
+    env.apply(&mut cmd);
+    let mut reindex = cmd
+        .arg("reindex")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    wait_said(&mut reindex, &log, LOOKS_AGAIN);
+    lock.let_go();
+    let status = reindex.wait().unwrap();
+    assert!(
+        status.success(),
+        "{}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
 }
 
 /// A bridge whose daemon of this machine restarts mid-session on Postgres
@@ -4478,4 +4844,371 @@ fn a_config_warning_is_said_once_per_command() {
     let text = format!("{out}{err}");
     let warning = "must be an address a browser can open";
     assert_eq!(text.matches(warning).count(), 1, "{text}");
+}
+
+/// Issue 280 on a real database: a domain and a decision that only the
+/// configuration document holds. The session start leaves the installed skill
+/// alone, whether its own `config.yaml` or environment names the database or
+/// only the daemon has the variables.
+#[test]
+fn session_start_keeps_a_skill_that_a_decision_in_the_document_installed() {
+    let Some(pg) = PgScratch::new("sesprov") else {
+        return;
+    };
+    let env = Env::new("sesprov").on_postgres(&pg);
+    let write_skill = |dir: &std::path::Path, name: &str| {
+        let manifest = dir.join("MANIFEST.md");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            format!("{text}\n## Provisioning\n\n- skills: skills\n"),
+        )
+        .unwrap();
+        let skill = dir.join("skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: The {name} skill.\n---\n\nUse it.\n"),
+        )
+        .unwrap();
+    };
+    // `team` is in config.yaml with its decision, so a session start that
+    // reads the file alone has something to reconcile.
+    let team = env.domain_folder("team");
+    write_skill(&team, "release-checks");
+    std::fs::create_dir_all(env.config_path().parent().unwrap()).unwrap();
+    std::fs::write(
+        env.config_path(),
+        format!(
+            "domains:\n  team:\n    path: {}\n    provision: true\n",
+            team.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.state_dir()).unwrap();
+    std::fs::write(
+        env.state_dir().join("installs.json"),
+        serde_json::json!({ "format": 1, "installs": [{
+            "harness": "claude-code", "scope": "user",
+            "version": env!("CARGO_PKG_VERSION"),
+            "parts": { "mcp": true, "hooks": true, "skills": true }, "skills": []
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut serve = Serve::start(&env, None);
+    serve.wait_ready();
+    let harbor = env.domain_folder("harbor");
+    write_skill(&harbor, "tide-tables");
+    let (ok, out, err) = env.run_full(&["domain", "add", "harbor", harbor.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = env.run_full(&["provision", "allow", "harbor"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(pg.document_domains(), "harbor");
+    let skill = harbor
+        .parent()
+        .unwrap()
+        .join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file());
+
+    for daemon_alone_has_the_variables in [false, true] {
+        let mut cmd = Command::new(bin());
+        env.apply(&mut cmd);
+        if daemon_alone_has_the_variables {
+            for (name, _) in pg.env() {
+                cmd.env_remove(name);
+            }
+        }
+        let out = cmd
+            .args(["prompt", "system", "--harness", "claude-code"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let (block, notices) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(out.status.success(), "{notices}");
+        assert!(
+            skill.is_file(),
+            "removed ({daemon_alone_has_the_variables}): {notices}"
+        );
+        assert!(!notices.contains("provision allow"), "{notices}");
+        assert!(block.contains("Route here for harbor"), "{block}");
+    }
+    // Over MCP the daemon serves the skill by the same decision, so a harness
+    // that reads its skills there has it with or without the file.
+    let mut mcp = crate::service::Mcp::spawn(&env);
+    mcp.initialize();
+    mcp.send_call(
+        "skills",
+        serde_json::json!({ "name": "harbor/tide-tables" }),
+    );
+    let served = mcp.read();
+    assert!(served.to_string().contains("Use it."), "{served}");
+}
+
+/// `domain remove` of a name that a connected server's domain and this
+/// machine's own hidden copy share asks which one is meant, also when the
+/// copy is registered in the database alone. Read from config.yaml, the copy
+/// was not there and the removal went to the server.
+#[test]
+fn domain_remove_sees_a_hidden_copy_that_only_the_document_registers() {
+    let Some(pg) = PgScratch::new("rmhidden") else {
+        return;
+    };
+    let env = Env::new("rmhidden").on_postgres(&pg);
+    let dir = env.domain_folder("harbor");
+    let (ok, out, err) = env.run_full(&["domain", "add", "harbor", dir.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    pg.run(&format!(
+        "UPDATE {}.instance_config SET body = \
+         jsonb_set(body, '{{domains,harbor,origin}}', '{{\"repo\": \"acme/harbor\"}}')",
+        pg.schema
+    ))
+    .unwrap();
+    // A source `acme` nobody answers at, with its answer in the cache.
+    let remote = env.state_dir().join("remote");
+    let record = crystalline_remote::SourceRecord {
+        url: "http://127.0.0.1:1".into(),
+        name: "acme".into(),
+        account: "ada".into(),
+        kind: crystalline_remote::CredentialKind::Token,
+        token_endpoint: None,
+        revocation_endpoint: None,
+        connected_at: crystalline_core::time::now(),
+        mounts: vec![crystalline_remote::MountRecord {
+            remote: "harbor".into(),
+            local: "harbor".into(),
+        }],
+        domains: None,
+        from_env: false,
+    };
+    let host = record.host_dir(&remote);
+    crystalline_remote::update_sources(&remote, |file| {
+        file.sources.push(record);
+        Ok(())
+    })
+    .unwrap();
+    crystalline_remote::write_cached(
+        &host,
+        crystalline_remote::ROUTING_FILE,
+        &crystalline_remote::Cached {
+            account: "ada".into(),
+            etag: "seeded".into(),
+            fetched_at: crystalline_core::time::now(),
+            data: serde_json::json!({ "domains": [{
+                "name": "harbor", "bullets": ["docking"],
+                "origin": { "forge": "https://github.com", "repository": "acme/harbor", "branch": "main" }
+            }]}),
+            last_failure: None,
+        },
+    )
+    .unwrap();
+    let (ok, out, err) = env.run_full(&["domain", "remove", "harbor"]);
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("'harbor' names two domains"), "{out}{err}");
+    assert_eq!(pg.document_domains(), "harbor");
+}
+
+/// The access record of `domain` in the accounts database, as
+/// `visibility|owner`; empty for a shared domain.
+#[cfg(all(unix, feature = "postgres"))]
+fn access_record(pg: &PgScratch, domain: &str) -> String {
+    pg.text(&format!(
+        "SELECT visibility || '|' || owner FROM {}.domain_acl WHERE domain = '{domain}'",
+        pg.schema
+    ))
+}
+
+/// `domain add --private` closes the new domain, and the access commands
+/// find it, when its registration is in the database. Checked against
+/// config.yaml alone, the add registered and indexed the domain and then
+/// failed, which left it shared.
+#[cfg(all(unix, feature = "postgres"))]
+fn a_private_domain_in_the_document(tag: &str, with_a_daemon: bool) {
+    let Some(pg) = PgScratch::new(tag) else {
+        return;
+    };
+    let env = Env::new(tag).on_postgres(&pg);
+    users_add(&env, "bob", "bob-password");
+    users_add(&env, "ada", "ada-password");
+    let _serve = with_a_daemon.then(|| {
+        let mut serve = Serve::start(&env, None);
+        serve.wait_ready();
+        serve
+    });
+    let harbor = env.domain_folder("harbor");
+    let (ok, out, err) = env.run_full(&[
+        "domain",
+        "add",
+        "harbor",
+        harbor.to_str().unwrap(),
+        "--private",
+        "--owner",
+        "bob",
+    ]);
+    assert_eq!(pg.document_domains(), "harbor", "{out}{err}");
+    assert_eq!(access_record(&pg, "harbor"), "private|bob", "{out}{err}");
+    assert!(ok, "{out}{err}");
+
+    let run = |args: &[&str]| {
+        let (ok, out, err) = env.run_full(args);
+        assert!(ok, "{args:?}: {out}{err}");
+        out
+    };
+    run(&["domain", "members", "harbor", "add", "ada"]);
+    let listed = run(&["domain", "members", "harbor", "list"]);
+    assert!(listed.contains("ada"), "{listed}");
+    run(&["domain", "transfer", "harbor", "ada"]);
+    assert_eq!(access_record(&pg, "harbor"), "private|ada");
+    run(&["domain", "visibility", "harbor", "default"]);
+    assert_eq!(access_record(&pg, "harbor"), "");
+    run(&[
+        "domain",
+        "visibility",
+        "harbor",
+        "private",
+        "--owner",
+        "bob",
+    ]);
+    assert_eq!(access_record(&pg, "harbor"), "private|bob");
+}
+
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn domain_add_private_closes_a_domain_of_the_document_through_the_daemon() {
+    a_private_domain_in_the_document("privdaemon", true);
+}
+
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn domain_add_private_closes_a_domain_of_the_document_without_a_daemon() {
+    a_private_domain_in_the_document("privalone", false);
+}
+
+/// A domain only the database registers is still an existing one:
+/// `domain add --origin --private` connects it, refuses to close it and
+/// leaves who may read it as it was.
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn domain_add_origin_private_leaves_a_shared_domain_of_the_document_shared() {
+    use crate::stand_in_forge::{StandInForge, github_tarball};
+    let Some(pg) = PgScratch::new("privorigin") else {
+        return;
+    };
+    let env = Env::new("privorigin").on_postgres(&pg);
+    users_add(&env, "bob", "bob-password");
+    let kb = env.domain_folder("kb");
+    let manifest = std::fs::read_to_string(kb.join("MANIFEST.md")).unwrap();
+    let forge = StandInForge::start(github_tarball(&[("MANIFEST.md", &manifest)]), None);
+    let vars = [
+        ("CRYSTALLINE_GITHUB_ENABLED", "true"),
+        ("CRYSTALLINE_GITHUB_API_URL", forge.url.as_str()),
+    ];
+    for args in [
+        &["domain", "add", "kb", kb.to_str().unwrap()][..],
+        &["connect", "github", "--token", "gho_probe"][..],
+    ] {
+        let (ok, out, err) = run_vars(&env, args, &vars);
+        assert!(ok, "{args:?}: {out}{err}");
+    }
+    let (ok, out, err) = run_vars(
+        &env,
+        &[
+            "domain",
+            "add",
+            "--origin",
+            "acme/kb",
+            "--private",
+            "--owner",
+            "bob",
+        ],
+        &vars,
+    );
+    assert!(!ok, "{out}{err}");
+    assert_eq!(access_record(&pg, "kb"), "", "still shared: {out}{err}");
+    assert!(
+        err.contains("domain 'kb' was already registered, so --private changed nothing"),
+        "{out}{err}"
+    );
+}
+
+/// Access to a team domain a GitHub App governs follows GitHub, also when
+/// only the database registers the domain and no daemon runs.
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn a_governed_domain_of_the_document_takes_no_member_by_hand() {
+    let Some(pg) = PgScratch::new("privgov") else {
+        return;
+    };
+    let env = Env::new("privgov").on_postgres(&pg);
+    users_add(&env, "bob", "bob-password");
+    let harbor = env.domain_folder("harbor");
+    let (ok, out, err) = env.run_full(&["domain", "add", "harbor", harbor.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    pg.run(&format!(
+        "UPDATE {}.instance_config SET body = \
+         jsonb_set(body, '{{domains,harbor,origin}}', '{{\"repo\": \"acme/harbor\"}}')",
+        pg.schema
+    ))
+    .unwrap();
+    let (ok, out, err) = run_vars(
+        &env,
+        &["domain", "members", "harbor", "add", "bob"],
+        &[
+            ("CRYSTALLINE_GITHUB_APP_ID", "7"),
+            ("CRYSTALLINE_GITHUB_APP_CLIENT_ID", "Iv1.probe"),
+            ("CRYSTALLINE_GITHUB_APP_PRIVATE_KEY", "not-a-key"),
+        ],
+    );
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("follows GitHub"), "{out}{err}");
+}
+
+/// A command that cannot read the settings stops `domain add --private`
+/// before the daemon, which can, registers anything: here the command's
+/// database role may use the accounts but not the configuration document.
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn domain_add_private_registers_nothing_when_the_document_does_not_read() {
+    let Some(pg) = PgScratch::new("privunread") else {
+        return;
+    };
+    let env = Env::new("privunread").on_postgres(&pg);
+    users_add(&env, "bob", "bob-password");
+    let mut serve = Serve::start(&env, None);
+    serve.wait_ready();
+    let role = format!("{}_cli", pg.schema);
+    pg.run(&format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'cli'; \
+         GRANT ALL ON SCHEMA {0} TO {role}; \
+         GRANT ALL ON ALL TABLES IN SCHEMA {0} TO {role}; \
+         GRANT ALL ON ALL SEQUENCES IN SCHEMA {0} TO {role}; \
+         REVOKE ALL ON {0}.instance_config FROM {role}",
+        pg.schema
+    ))
+    .unwrap();
+    let mut url = reqwest::Url::parse(&pg.url).unwrap();
+    url.set_username(&role).unwrap();
+    url.set_password(Some("cli")).unwrap();
+    let harbor = env.domain_folder("harbor");
+    let (ok, out, err) = run_vars(
+        &env,
+        &[
+            "domain",
+            "add",
+            "harbor",
+            harbor.to_str().unwrap(),
+            "--private",
+            "--owner",
+            "bob",
+        ],
+        &[("CRYSTALLINE_DATABASE_URL", url.as_str())],
+    );
+    pg.run(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
+        .unwrap();
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("instance_config"), "{out}{err}");
+    assert_eq!(pg.document_domains(), "", "{out}{err}");
 }

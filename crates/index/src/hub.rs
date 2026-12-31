@@ -12,7 +12,7 @@
 //! own ([`on_fetch_runtime`]), never on the caller's, so a download keeps the
 //! caller's worker threads free.
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,6 +49,7 @@ pub(crate) fn models_cache_dir() -> Result<PathBuf> {
 }
 
 /// The fetched file paths for one repository, by file name, in fetch order.
+#[derive(Clone)]
 pub(crate) struct HubFiles {
     paths: IndexMap<String, PathBuf>,
 }
@@ -207,13 +208,12 @@ impl ByteProgress {
 
     fn render(&self) {
         let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
-        eprint!(
+        crystalline_core::say::err(format_args!(
             "\r  {}: {:.1} / {:.1} MB",
             self.filename,
             mb(self.downloaded.load(Ordering::Relaxed)),
             mb(self.total.load(Ordering::Relaxed))
-        );
-        let _ = std::io::stderr().flush();
+        ));
     }
 
     /// The render throttle, as one step: records this instant and answers
@@ -267,7 +267,7 @@ impl ProgressHandler for ByteProgress {
                 // newline so whatever prints next starts clean instead of
                 // overwriting this line.
                 self.render();
-                eprintln!();
+                crystalline_core::say_err!();
             }
             _ => {}
         }
@@ -420,10 +420,11 @@ async fn fetch_files(
             cache_dir.display(),
             repo.download_mb
         );
-        if crystalline_core::log_format::env_wants_json() {
+        if crystalline_core::log_format::env_wants_json() || crystalline_core::say::stderr_unread()
+        {
             tracing::info!("{line}");
         } else {
-            eprintln!("{line}");
+            crystalline_core::say_err!("{line}");
         }
     }
     let show_progress = !cached && announce && std::io::stderr().is_terminal();
@@ -610,10 +611,15 @@ pub(crate) async fn cached_path(
 }
 
 /// True when the weights are already in the cache, with no network call at all.
+/// A list without the weights is one for a single file, which then stands for
+/// itself.
 pub(crate) async fn is_cached(client: &HFClient, repo: &HubRepo<'_>) -> Result<bool> {
-    Ok(cached_path(client, repo, "model.safetensors")
-        .await?
-        .is_some())
+    let weights = "model.safetensors";
+    let file = match repo.files {
+        [only] => *only,
+        _ => weights,
+    };
+    Ok(cached_path(client, repo, file).await?.is_some())
 }
 
 pub(crate) fn read(path: &Path) -> Result<String> {

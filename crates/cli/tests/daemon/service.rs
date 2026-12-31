@@ -404,7 +404,7 @@ impl Drop for Env {
 }
 
 /// A `crystalline mcp` child driven with raw newline-delimited JSON-RPC.
-struct Mcp {
+pub(crate) struct Mcp {
     child: Child,
     stdin: ChildStdin,
     out: BufReader<ChildStdout>,
@@ -412,7 +412,7 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn spawn(env: &Env) -> Mcp {
+    pub(crate) fn spawn(env: &Env) -> Mcp {
         Mcp::spawn_inner(env, false)
     }
 
@@ -613,7 +613,7 @@ impl Mcp {
         self.stdin.flush().unwrap();
     }
 
-    fn read(&mut self) -> Value {
+    pub(crate) fn read(&mut self) -> Value {
         loop {
             let mut line = String::new();
             let n = self.out.read_line(&mut line).unwrap();
@@ -626,7 +626,7 @@ impl Mcp {
         }
     }
 
-    fn initialize(&mut self) {
+    pub(crate) fn initialize(&mut self) {
         self.id += 1;
         self.send(&json!({
             "jsonrpc": "2.0",
@@ -643,7 +643,7 @@ impl Mcp {
         self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     }
 
-    fn send_call(&mut self, tool: &str, args: Value) {
+    pub(crate) fn send_call(&mut self, tool: &str, args: Value) {
         self.id += 1;
         self.send(&json!({
             "jsonrpc": "2.0",
@@ -1034,6 +1034,46 @@ fn a_daemon_exits_cleanly_on_sigterm_and_sigint() {
         assert!(!env.info_path().exists(), "record removed after {name}");
         assert!(!env.lock_path().exists(), "lock file removed after {name}");
     }
+}
+
+/// The note about a model on the graphics card is closed at the start of a
+/// stop, not at its end: Windows gives a process only a few seconds. The
+/// Windows twin is in service_windows.rs.
+#[test]
+#[ignore = "needs a build with crystalline-index/onnx-anywhere"]
+fn a_slow_stop_closes_the_note_about_the_card_at_once() {
+    let env = Env::new("gpu-note")
+        .with_var("CRYSTALLINE_TEST_GPU_NOTE", "1")
+        .with_var("CRYSTALLINE_TEST_STOP_HOLD_MS", "3000");
+    env.setup_domain("eng");
+    let mut cmd = Command::new(bin());
+    env.apply(&mut cmd);
+    let mut daemon = cmd
+        .args(["serve", "--daemon"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    env.wait_ready();
+    let note = || {
+        let path = env.info_path().with_file_name("gpu-in-use");
+        let text = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str::<Value>(text.trim()).unwrap()["open"].as_bool()
+    };
+    assert_eq!(note(), Some(true));
+    let pid = libc::pid_t::try_from(daemon.id()).unwrap();
+    // SAFETY: `kill` only sends a signal; `pid` is this test's own child, not
+    // yet waited for, so the pid cannot name another process.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    let sent = Instant::now();
+    while note() == Some(true) && sent.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(note(), Some(false), "closed while the stop still waits");
+    assert!(daemon.try_wait().unwrap().is_none());
+    assert!(daemon.wait().unwrap().success());
+    assert_eq!(note(), Some(false));
 }
 
 /// Delete `dir` while a daemon still runs in it and watches a domain in it.
@@ -1434,6 +1474,7 @@ fn a_stopping_daemon_does_not_wait_for_a_contradiction_model_load() {
             region: None,
             dimensions: None,
             background_requests_per_minute: None,
+            acceleration: Default::default(),
         }),
         evolve: Some(config::EvolveConfig {
             contradictions: Some("full".to_string()),
@@ -7534,7 +7575,7 @@ impl PgScratch {
     /// backend, the plain URL (no `options`), the schema and the fixed test
     /// secret key, which a start on Postgres requires. The owner timings are
     /// divided by 10, so a first start on the empty schema, which has no
-    /// owner row and so waits out the takeover grace, waits 1.5 s and not
+    /// owner row and so waits out the takeover grace, waits 2.9 s and not
     /// 15 s.
     pub(crate) fn env(&self) -> Vec<(&'static str, String)> {
         vec![
@@ -7925,4 +7966,85 @@ fn a_loopback_public_url_keeps_auth_mcp_off() {
     );
     let _ = env.run(&["ctl", "shutdown"]);
     let _ = child.wait();
+}
+
+/// `crystalline reindex` on a daemon that cannot compare one domain after a
+/// parser change: the answer names the domain and the reason and has the other
+/// one, and the command ends with an error that names the domain, so a script
+/// does not take the index for complete.
+#[test]
+fn a_reindex_with_a_domain_that_cannot_be_compared_goes_on_and_ends_with_an_error() {
+    let env = Env::new("reparsefail");
+    env.setup_domain("eng");
+    env.setup_domain("ops");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let db = env.state_dir().join("index.db");
+        let database = turso::Builder::new_local(db.to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let conn = database.connect().unwrap();
+        for sql in [
+            "UPDATE domain SET parse_generation = 0",
+            "CREATE TRIGGER refuse_eng BEFORE UPDATE OF parse_generation ON domain \
+             WHEN NEW.name = 'eng' BEGIN SELECT RAISE(ABORT, 'eng is refused'); END",
+        ] {
+            conn.execute(sql, ()).await.unwrap();
+        }
+    });
+    let mut mcp = Mcp::spawn(&env);
+    mcp.initialize();
+    env.wait_ready();
+
+    // While the daemon's first sync still compares `eng`, a reindex leaves it
+    // to that sync, which is no failure.
+    let started = Instant::now();
+    let (answer, err) = loop {
+        let (ok, out, err) = env.run_full(&["reindex", "--json"]);
+        let answer: Value = serde_json::from_str(&out).expect("the answer is printed");
+        assert_eq!(ok, answer["failed"] == json!([]), "{out}{err}");
+        if !ok || started.elapsed() > Duration::from_secs(20) {
+            break (answer, err);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(err.contains("could not be reindexed: eng"), "{err}");
+    assert!(!err.contains("scanned"), "{err}");
+    assert_eq!(answer["failed"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["failed"][0]["domain"], "eng", "{answer}");
+    let why = answer["failed"][0]["error"].as_str().unwrap();
+    assert!(why.contains("eng is refused"), "{answer}");
+    let reports = answer["reports"].as_array().unwrap();
+    assert!(reports.iter().any(|r| r["domain"] == "ops"), "{answer}");
+
+    drop(mcp);
+    let _ = env.run(&["ctl", "shutdown"]);
+}
+
+/// A single file that cannot be read is in the answer of `crystalline reindex`
+/// and is no reason to end with an error.
+#[test]
+fn a_reindex_with_an_unreadable_file_ends_well() {
+    let env = Env::new("reindexfile");
+    env.setup_domain("eng");
+    let mut mcp = Mcp::spawn(&env);
+    mcp.initialize();
+    env.wait_ready();
+    std::fs::write(
+        env.dir.join("kb-eng/broken.md"),
+        "---\ntype: [engram\n---\n\n# Broken\n",
+    )
+    .unwrap();
+    let (ok, out, err) = env.run_full(&["reindex", "--json"]);
+    assert!(ok, "{out}{err}");
+    let answer: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(answer["failed"], json!([]), "{answer}");
+    assert_eq!(
+        answer["reports"][0]["failed"][0][0], "broken.md",
+        "{answer}"
+    );
+
+    drop(mcp);
+    let _ = env.run(&["ctl", "shutdown"]);
 }

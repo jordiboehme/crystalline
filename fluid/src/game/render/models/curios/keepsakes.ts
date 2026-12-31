@@ -3,12 +3,11 @@
  * orange one with stars inside and the red-and-white catch ball) and the
  * two under-desk curios (the trap box with its pedal and the fuel case).
  *
- * The balls are low-poly lathe spheres. `sphere` builds a whole ball
- * (the star ball's body); the catch ball's two hemispheres reuse the same
- * latitude math through the private `sphereArc`, kept apart at the
- * equator so the two colours never share a triangle (no z-fighting seam).
- * Every proud decal (a hazard stripe, the fuel case's red band, label
- * and sticker, and the marks on them) sits a few millimetres inside its
+ * The balls are lathe spheres (`smoothLathe`) over one latitude profile
+ * (`sphereArc`): the star ball's stars are flat faces bent round it, the
+ * catch ball is two hemispheres that meet under a black band.
+ * Every proud decal (a hazard stripe, the fuel case's labels and sticker,
+ * and the marks on them) sits a few millimetres inside its
  * curio's catalogue box, so the body it decorates is built a little
  * short of the box on every side that carries one, leaving room for the
  * decal to stand proud without ever leaving the envelope the model tests
@@ -19,31 +18,33 @@
  * (`MARKS.caseLabels`). The trefoil is drawn geometry (three sectors and
  * a centre disc, each extruded proud of the label), which reads as the
  * symbol in both looks where an 11 by 11 cell picture reads as a block
- * shape; each line is a `pixelPanel` `MARK_PROUD` in front of its face.
- * The trefoil and the hazard class line share the yellow label on the
- * front, the handling line runs along the front under the red stripe,
- * and the caution line sits on a cream sticker on the `-a` side, the case's
+ * shape; each line is flat quads `MARK_PROUD` in front of its face.
+ * The trefoil and the hazard class line share the diamond label on the
+ * front, the handling line runs along the front's foot, and the caution line sits on a cream sticker on the `-a` side, the case's
  * own right, which a three-quarter view from its front right shows.
  */
 
 import type { CurioKind } from "../../../world/types";
 import type { Surface } from "../../geometry";
-import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
+import { frameAt, type Frame, type Kit } from "../../kit";
 import type { Rgb } from "../../looks";
-import { discOutline, profileAlong, yawed } from "../common";
-import { fit, MARK_PROUD, pixelPanel, textRows } from "../heroes/pixels";
+import { discOutline, profileAlong, strut, yawed } from "../common";
+import { fit, MARK_PROUD, textRows } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf, type CurioRecipe } from "./common";
+import {
+  curioHalf,
+  flatFace,
+  facetTint,
+  pixelRects,
+  smoothLathe,
+  type CurioRecipe,
+  type Point,
+} from "./common";
 
 /** Every curio in this file is built in this frame, at the origin. */
 const ORIGIN: Frame = frameAt([0, 0, 0], 0);
 
 // --- Shared ball geometry (star-ball, catch-ball) -------------------------
-
-/** Facets round a ball or its equator band, the low-poly count the brief gives the star ball. */
-const BALL_SIDES = 10;
-/** Latitude segments a whole ball's lathe profile takes, pole to pole. */
-const BALL_BANDS = 6;
 
 /**
  * A sphere's latitude profile from segment `i0` to `i1` of `bandsTotal`
@@ -67,174 +68,171 @@ function sphereArc(
   return pts;
 }
 
-/**
- * A low-poly ball: `sides` facets round, `bands` latitude segments pole to
- * pole, centred at `(a, d)`, radius `r`, resting on `h0` with its lowest
- * vertex exactly there. The star ball's whole body is one call to this;
- * the catch ball's two hemispheres reuse the same latitude math through
- * `sphereArc`, so the two balls share the one technique even though the
- * catch ball never calls this directly (a call here always closes both
- * poles, which a two-colour split cannot).
- */
-export function sphere(
-  k: Kit,
-  a: number,
-  d: number,
-  h0: number,
-  r: number,
-  sides: number,
-  bands: number,
-  s: Surface,
-): void {
-  k.lathe(a, d, sphereArc(h0, r, bands, 0, bands), sides, s);
-}
-
 // --- Star ball --------------------------------------------------------
 
-/** The star ball's translucent-looking shell. */
-const STAR_BALL_ORANGE: Rgb = [0.95, 0.55, 0.1];
-/** The star ball's four inset stars. */
-const STAR_RED: Rgb = [0.75, 0.1, 0.08];
+/** The star ball's shell: a clear orange, past 1 since the station's light takes the red down. */
+export const STAR_BALL_ORANGE: Rgb = [1.15, 0.5, 0.02];
+/** The star ball's stars: a deep red, a dim light so that it stays red. */
+export const STAR_RED: Rgb = [0.55, 0.012, 0.012];
 
-/** A star's outer point radius, in metres. */
-const STAR_OUTER_R = 0.007;
-/** A star's inner notch radius, in metres. */
-const STAR_INNER_R = 0.003;
-/** How far a star stands proud of the ball's surface, in metres (its own extruded thickness). */
-const STAR_THICK = 0.001;
-/** The stars' azimuth either side of the ball's front, in radians (the brief's 14 degrees). */
-const STAR_AZIMUTH = (14 * Math.PI) / 180;
-/** The stars' height either side of the ball's centre, in metres. */
-const STAR_HEIGHT_SPREAD = 0.011;
+/** The star ball's facets round and its latitude segments. */
+const STAR_BALL_SIDES = 18;
+const STAR_BALL_BANDS = 10;
+/** A star's point and notch radius, in metres. */
+const STAR_OUTER_R = 0.009;
+const STAR_INNER_R = 0.0036;
+/** How far the stars' corners lie over the ball's radius: their flat pieces just clear its facets. */
+const STAR_OVER = 0.0011;
+/**
+ * The four stars, as `[azimuth, height, turn]`: azimuth and height angle on
+ * the ball and the star's own turn, in degrees. A loose square, a little high
+ * since a player looks down on the ball.
+ */
+const STARS: readonly (readonly [number, number, number])[] = [
+  [-25, 43, 8],
+  [24, 46, -9],
+  [-22, 2, -6],
+  [24, 4, 10],
+];
 
 /**
- * A five-pointed star outline centred at `(cx, cy)`, alternating `outerR`
- * and `innerR` round ten points: an `extrude` outline for the star ball's
- * inset stars.
+ * A point on a ball of radius `r` resting on 0: `x` to the right and `y` up
+ * from the spot at azimuth `az` and height angle `el` (radians), laid on a
+ * ball of radius `r + over`.
  */
-function starOutline(
-  cx: number,
-  cy: number,
-  outerR: number,
-  innerR: number,
-): [number, number][] {
-  const points = 5;
-  return Array.from({ length: points * 2 }, (_, i) => {
-    const r = i % 2 === 0 ? outerR : innerR;
-    const t = -Math.PI / 2 + (i * Math.PI) / points;
-    return [cx + r * Math.cos(t), cy + r * Math.sin(t)];
-  });
+function onBall(
+  r: number,
+  over: number,
+  az: number,
+  el: number,
+  x: number,
+  y: number,
+): Point {
+  const out = Math.cos(el) * r - Math.sin(el) * y;
+  const p = [
+    Math.sin(az) * out + Math.cos(az) * x,
+    Math.cos(az) * out - Math.sin(az) * x,
+    Math.sin(el) * r + Math.cos(el) * y,
+  ] as const;
+  const k = (r + over) / Math.hypot(...p);
+  return [p[0] * k, p[1] * k, r + p[2] * k];
 }
 
 /**
- * The star ball: a low-poly orange sphere (`sphere`) with four small
- * five-pointed stars set into its front surface in a loose diamond, two
- * azimuths either side of dead ahead and two heights either side of the
- * ball's middle. Each star is extruded from exactly the sphere's own
- * radius at its azimuth and height, so its back face touches the ball
- * with no gap, and stands `STAR_THICK` proud of it. The stars carry a
- * steady signal light (C16's `steady` bank), so they read even in a dark
- * room; the ball's shell itself is unlit and does not glow.
+ * The star ball: an orange ball with four red five-pointed stars in a loose
+ * square, one point up. The stars follow the ball: each is five kites that
+ * bend at its middle. As in the clear original they show from behind too,
+ * so the same four lie on the back. They carry a steady dim signal light
+ * (C16's `steady` bank) and stay red in a dark room; the shell is unlit.
  */
-const starBall: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
+const starBall: CurioRecipe = ({ kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   const r = top / 2;
-  sphere(k, 0, 0, 0, r, BALL_SIDES, BALL_BANDS, s.tinted(STAR_BALL_ORANGE));
+  smoothLathe(
+    kitAt,
+    0,
+    0,
+    sphereArc(0, r, STAR_BALL_BANDS, 0, STAR_BALL_BANDS),
+    STAR_BALL_SIDES,
+    facetTint(s, STAR_BALL_ORANGE),
+  );
+  const rad = Math.PI / 180;
+  const middle: Point = [0, 0, r];
   const star = s.signal(STAR_RED);
-  for (const az of [-STAR_AZIMUTH, STAR_AZIMUTH]) {
-    const f = kitAt(yawed(ORIGIN, 0, 0, az));
-    for (const h of [r - STAR_HEIGHT_SPREAD, r + STAR_HEIGHT_SPREAD]) {
-      const dz = Math.sqrt(Math.max(0, r * r - (h - r) * (h - r)));
-      f.extrude(
-        starOutline(0, h, STAR_OUTER_R, STAR_INNER_R),
-        dz,
-        dz + STAR_THICK,
-        star,
-      );
+  for (const behind of [0, Math.PI])
+    for (const [az, el, turn] of STARS) {
+      const at = (i: number, reach: number) => {
+        const t = Math.PI / 2 + turn * rad + (i * Math.PI) / 5;
+        return onBall(
+          r,
+          STAR_OVER,
+          az * rad + behind,
+          el * rad,
+          reach * Math.cos(t),
+          reach * Math.sin(t),
+        );
+      };
+      for (let i = 0; i < 10; i += 2)
+        flatFace(
+          kitAt,
+          [
+            at(0, 0),
+            at(i - 1, STAR_INNER_R),
+            at(i, STAR_OUTER_R),
+            at(i + 1, STAR_INNER_R),
+          ],
+          middle,
+          star,
+        );
     }
-  }
 };
 
 // --- Catch ball ---------------------------------------------------------
 
 /** The catch ball's glossy top shell. */
-const CATCH_RED: Rgb = [0.75, 0.08, 0.06];
+const CATCH_RED: Rgb = [1.05, 0.06, 0.04];
 /** The catch ball's glossy bottom shell. */
-const CATCH_WHITE: Rgb = [0.92, 0.92, 0.92];
+const CATCH_WHITE: Rgb = [0.95, 0.95, 0.95];
 /** The catch ball's equator band and its front ring, a plain black. */
 const BAND_BLACK: Rgb = [0.05, 0.05, 0.05];
 /** The catch ball's front button. */
-const BUTTON_GREY: Rgb = [0.85, 0.85, 0.85];
+const BUTTON_WHITE: Rgb = [1, 1, 1];
 
-/** The equator band's radius: a touch proud of the ball's own (about a twentieth of the diameter thick). */
-const BAND_R = 0.0378;
-/** Half the equator band's height (0.0038 m tall in all). */
-const BAND_HALF_H = 0.0019;
-/** The front ring disc's radius. */
-const RING_R = 0.0095;
-/** How far the ring disc reaches in from the band's own outer face, in metres (it does not stand proud of the band). */
-const RING_THICK = 0.0015;
-/** The button's radius, smaller than the ring it stands on. */
-const BUTTON_R = 0.0075;
-/** How far the button stands proud of the ring's front face, in metres. */
-const BUTTON_PROUD = 0.0012;
+/** The catch ball's facets round and its latitude segments. */
+const CATCH_SIDES = 18;
+const CATCH_BANDS = 10;
+
+/** The equator band's radius: a touch proud of the ball's own. */
+const BAND_R = 0.0382;
+/** Half the equator band's height, in metres. */
+const BAND_HALF_H = 0.0026;
+/** The front ring's radius, the reach of its face and of its back, inside the ball. */
+const RING = { r: 0.0118, face: 0.039, back: 0.034 } as const;
+/** The button's rim and its raised middle: radius and reach. */
+const BUTTON_RIM = { r: 0.0078, face: 0.0394 } as const;
+const BUTTON = { r: 0.0054, face: 0.04 } as const;
 
 /**
- * The catch ball: two hemispheres of `sphere`'s latitude technique
- * (`sphereArc`), red above the equator and white below, an equator band
- * a shade wider than the ball, and, on the band's front, a black ring
- * disc with a smaller white button standing proud of it. Nothing here
- * lights: the catch ball's bank is `steady` and it carries no signal or
- * blink part.
+ * The catch ball: two hemispheres of `sphereArc`, red above the equator and
+ * white below, a black band round the equator a shade wider than the ball
+ * and, on its front, a black ring round a white button whose middle stands
+ * a step out, with a fine dark line round the step. Nothing here lights.
  */
 const catchBall: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { top } = curioHalf(kind, variant);
   const r = top / 2;
-  const half = BALL_BANDS / 2;
-  k.lathe(
-    0,
-    0,
-    sphereArc(0, r, BALL_BANDS, 0, half),
-    BALL_SIDES,
-    s.tinted(CATCH_WHITE),
-  );
-  k.lathe(
-    0,
-    0,
-    sphereArc(0, r, BALL_BANDS, half, BALL_BANDS),
-    BALL_SIDES,
-    s.tinted(CATCH_RED),
-  );
+  const half = CATCH_BANDS / 2;
+  const shell = (from: number, to: number, tint: Rgb) => {
+    smoothLathe(
+      kitAt,
+      0,
+      0,
+      sphereArc(0, r, CATCH_BANDS, from, to),
+      CATCH_SIDES,
+      facetTint(s, tint),
+    );
+  };
+  shell(0, half, CATCH_WHITE);
+  shell(half, CATCH_BANDS, CATCH_RED);
+  const black = s.tinted(BAND_BLACK);
   k.cylinder(
     0,
     0,
     r - BAND_HALF_H,
     r + BAND_HALF_H,
     BAND_R,
-    BALL_SIDES,
-    s.tinted(BAND_BLACK),
+    CATCH_SIDES,
+    black,
   );
-  // The ring and the button stand out along `d`, straight out of the
-  // ball's front: a quarter turn puts `cylinderAlong`'s own axis there.
-  const front = kitAt(yawed(ORIGIN, 0, 0, Math.PI / 2));
-  front.cylinderAlong(
-    BAND_R - RING_THICK,
-    BAND_R,
-    0,
-    r,
-    RING_R,
-    8,
-    s.tinted(BAND_BLACK),
-  );
-  front.cylinderAlong(
-    BAND_R,
-    BAND_R + BUTTON_PROUD,
-    0,
-    r,
-    BUTTON_R,
-    8,
-    s.tinted(BUTTON_GREY),
-  );
+  // The ring and the button, discs standing upright in the ball's front.
+  const disc = (radius: number, d0: number, d1: number, c: Surface) => {
+    k.extrude(discOutline(0, r, radius, 18), d0, d1, c);
+  };
+  const white = s.tinted(BUTTON_WHITE);
+  disc(RING.r, RING.back, RING.face, black);
+  disc(BUTTON_RIM.r, RING.face, BUTTON_RIM.face, white);
+  disc(BUTTON.r + 0.0005, BUTTON_RIM.face, BUTTON_RIM.face + 0.0002, black);
+  disc(BUTTON.r, BUTTON_RIM.face, BUTTON.face, white);
 };
 
 /**
@@ -259,72 +257,47 @@ function handle(
 
 // --- Trap box and pedal ---------------------------------------------------
 
-/** The trap's body and its cable: a plain black. */
-const TRAP_BODY_BLACK: Rgb = [0.05, 0.05, 0.05];
-/** The trap's lid, its hinge rods and its handle: brushed silver. */
-const LID_SILVER: Rgb = [0.55, 0.55, 0.57];
-/** The two tubes along the trap's back. */
-const TUBES_RED: Rgb = [0.7, 0.1, 0.1];
-/** The front bar's three amber segments. */
+/** The trap's body, its pedal and its cable: a plain black. */
+const TRAP_BLACK: Rgb = [0.055, 0.055, 0.06];
+/** The stripes on the doors. Exported so the trap's test can find them. */
+export const TRAP_YELLOW: Rgb = [1.0, 0.74, 0.03];
+/** The plates on the trap's sides, its handle's arm and the pedal's tread: brushed aluminium. */
+export const TRAP_ALU: Rgb = [0.66, 0.67, 0.7];
+/** The two tubes on each side plate. Exported so the trap's test can find them. */
+export const TRAP_TUBE: Rgb = [0.95, 0.08, 0.06];
+/** The knob, the slits and the grip: a black a shade lighter than the body. */
+const TRAP_GREY: Rgb = [0.14, 0.14, 0.15];
+/** The three amber lights on the front housing. */
 const BAR_AMBER: Rgb = [1.0, 0.6, 0.12];
-/** The rear beacon light. */
+/** The red light on the rear housing. */
 const BEACON_RED: Rgb = [0.85, 0.15, 0.1];
 
-/** The trap body's own bevel. */
-const TRAP_BEVEL = 0.008;
-/** The trap's `+a` edge: the pedal and its cable sit past it. */
-const TRAP_A1 = 0.06;
-/** The trap's depth, `d0` to `d1` (its two long sides). */
-const TRAP_D0 = -0.1;
-const TRAP_D1 = 0.1;
-/** The trap body's own height. */
-const TRAP_H1 = 0.15;
-/** The lid's height, split across the middle (C: the split runs along `d`, hinged on the two outer long edges). */
-const LID_H0 = 0.15;
-const LID_H1 = 0.162;
-/** How far the hazard stripe panel's inset from the trap's ends, in metres. */
-const HAZARD_INSET = 0.03;
-/** The hazard stripe panels' height range. */
-const HAZARD_H0 = 0.02;
-const HAZARD_H1 = 0.11;
-/** A hinge rod's radius. */
-const HINGE_R = 0.006;
-/** How far a small light stands proud of the trap's front or back face. */
-const LIGHT_PROUD = 0.006;
-/** The front bar and the rear beacon's height range. */
-const LIGHT_H0 = 0.12;
-const LIGHT_H1 = 0.135;
-/** The three front bar segments' `a` centres. */
-const BAR_A = [-0.2, -0.12, -0.04];
-/** Half a bar segment's width along `a`. */
-const BAR_HALF = 0.02;
-/** The rear beacon's `a` centre. */
-const BEACON_A = -0.12;
 /**
- * The rear beacon's dome: three stacked rings standing proud of the back
- * face, each smaller and further out than the last, so it reads as a
- * rounded dome rather than a flat light.
+ * The trap's measures, in metres. Along `a`: the body from `a0` (the handle
+ * reaches out past it to the curio's edge) to `a1` (the pedal lies past it),
+ * a housing at each end and between them the two doors, meeting on the
+ * middle line. `half` is the body's half depth, `h0` and `h1` its bottom,
+ * on its rollers, and its top; the doors lie between the rails at `door`,
+ * the housings reach `house`. A stripe is `stripe` wide on the slant with
+ * as much black after it.
  */
-const BEACON_TIERS: readonly { r: number; depth: number }[] = [
-  { r: 0.014, depth: 0.004 },
-  { r: 0.009, depth: 0.004 },
-  { r: 0.005, depth: 0.004 },
-];
-/** The dome's axis height: its widest tier's lower edge lands where the flat bar sits. */
-const BEACON_AXIS_H = LIGHT_H0 + 0.014;
-/** The handle's half span along `a`, and its post and bar radii. */
-const HANDLE_HALF = 0.05;
-const HANDLE_POST_R = 0.004;
-const HANDLE_BAR_R = 0.006;
-/**
- * The two side tubes' radius, their `d` position and their two heights.
- * `TUBE_D` sets the tube's near edge (`TUBE_D + TUBE_R`) flush against
- * the hazard panel's own outer face (`TRAP_D0 - DECAL_LIFT`), so the two
- * touch with no gap rather than sitting `TOUCH`'s own tolerance apart.
- */
-const TUBE_R = 0.008;
-const TUBE_D = TRAP_D0 - DECAL_LIFT - TUBE_R;
-const TUBE_H = [0.05, 0.09];
+const TRAP = {
+  a0: -0.25,
+  a1: 0.06,
+  half: 0.095,
+  h0: 0.012,
+  h1: 0.142,
+  doors: [-0.196, 0.02],
+  door: 0.148,
+  rail: 0.156,
+  house: 0.164,
+  stripe: 0.024,
+  slant: 0.09,
+  roller: 0.014,
+  plate: { a0: -0.232, a1: 0.044, h0: 0.034, h1: 0.126, thick: 0.004 },
+  tube: { a0: -0.088, a1: 0.022, r: 0.0085, h: [0.064, 0.094] },
+} as const;
+
 /** The pedal's box, in metres: its `a` and `d` range and its wedge heights. */
 const PEDAL_A0 = 0.16;
 const PEDAL_A1 = 0.28;
@@ -332,109 +305,236 @@ const PEDAL_D0 = -0.07;
 const PEDAL_D1 = 0.07;
 const PEDAL_LOW = 0.02;
 const PEDAL_HIGH = 0.05;
-/** The pedal's silver top pad, inset from the wedge's own plateau. */
+/** The pedal's tread, inset from the wedge's own plateau. */
 const PAD_INSET = 0.015;
 const PAD_THICK = 0.003;
-/** The cable's segments between the trap and the pedal: its count, its height and its half width. */
-const CABLE_SEGMENTS = 4;
-const CABLE_H0 = 0.002;
-const CABLE_H1 = 0.006;
-const CABLE_HALF_D = 0.006;
+/** The cable's path on the floor from the trap to the pedal, as `[share of the way, d]`, its height and its half width. */
+const CABLE_PATH = [
+  [0, 0],
+  [0.12, 0],
+  [0.27, 0.022],
+  [0.42, 0.028],
+  [0.58, 0.004],
+  [0.73, -0.02],
+  [0.88, 0],
+  [1, 0],
+] as const;
+const CABLE_H1 = 0.0095;
+const CABLE_HALF = 0.0048;
+
+/** An outline cut off at `a0` and at `a1`: the part of a convex outline between the two. */
+function between(
+  outline: readonly (readonly [a: number, d: number])[],
+  a0: number,
+  a1: number,
+): (readonly [number, number])[] {
+  const cut = (
+    pts: readonly (readonly [number, number])[],
+    at: number,
+    side: 1 | -1,
+  ) =>
+    pts.flatMap((p, i): (readonly [number, number])[] => {
+      const q = pts[(i + 1) % pts.length] ?? p;
+      const [x, y] = [(p[0] - at) * side, (q[0] - at) * side];
+      const f = x / (x - y);
+      return [
+        ...(x >= 0 ? [p] : []),
+        ...(x * y < 0 ? [[at, p[1] + (q[1] - p[1]) * f] as const] : []),
+      ];
+    });
+  return cut(cut(outline, a0, 1), a1, -1);
+}
 
 /**
- * The trap box, low and black with a two-half hinged lid, hazard-striped
- * long sides, a front bar and a rear beacon (C16's `status` bank, each
- * its own strobe group), and, apart from it across a bare strip of
- * floor, its foot pedal joined by a short run of cable. Built centred on
- * the curio's own box (`curioHalf`); the trap sits toward `-a`, the pedal
- * toward `+a`, with the gap between them where the cable runs.
+ * The trap box: a long low black box on rollers, two doors on its top with
+ * wide yellow stripes across them, an aluminium plate on each long side
+ * with two red tubes, a knob and slits, a housing at each end, three amber
+ * lights on the one and a red light on the other, and a grip on a slanted
+ * arm. Beside it lies its foot pedal, black with a ribbed tread, on a
+ * winding cable. Its lights are the `status` bank's groups 0 to 3 (C16).
+ * Built centred on the curio's own box (`curioHalf`); the trap sits toward
+ * `-a`, the pedal toward `+a`.
  */
 const trapBox: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, top } = curioHalf(kind, variant);
-  const trapA0 = -hw;
-  k.bevelBox(
-    trapA0,
-    TRAP_A1,
-    TRAP_D0,
-    TRAP_D1,
-    0,
-    TRAP_H1,
-    TRAP_BEVEL,
-    s.tinted(TRAP_BODY_BLACK),
+  const T = TRAP;
+  const black = s.tinted(TRAP_BLACK);
+  const alu = s.tinted(TRAP_ALU);
+  const grey = s.tinted(TRAP_GREY);
+  k.bevelBox(T.a0, T.a1, -T.half, T.half, T.h0, T.h1, 0.006, black);
+  // The rollers, a pair under each end.
+  const across = kitAt(yawed(ORIGIN, 0, 0, Math.PI / 2));
+  for (const a of [T.a0 + 0.04, T.a1 - 0.04])
+    across.cylinderAlong(-0.085, 0.085, -a, T.roller, T.roller, 10, grey);
+  // The doors between two rails and two housings, and the stripes on them.
+  const [d0, d1] = T.doors;
+  k.box(d0, d1, -T.half + 0.012, T.half - 0.012, T.h1, T.door, black);
+  for (const side of [-1, 1])
+    k.box(d0, d1, side * (T.half - 0.012), side * T.half, T.h1, T.rail, black);
+  const yellow = facetTint(s, TRAP_YELLOW);
+  const z = T.half - 0.014;
+  for (let x = d0 - T.slant; x < d1; x += 2 * T.stripe)
+    for (const [near, far] of [
+      [-z, -0.0015],
+      [0.0015, z],
+    ] as const) {
+      // The slant runs on from one door over the gap to the other.
+      const at = (d: number) => x + (T.slant * (d + z)) / (2 * z);
+      const piece = between(
+        [
+          [at(near), near],
+          [at(near) + T.stripe, near],
+          [at(far) + T.stripe, far],
+          [at(far), far],
+        ],
+        d0 + 0.002,
+        d1 - 0.002,
+      );
+      if (piece.length > 2)
+        flatFace(
+          kitAt,
+          piece.map(([a, d]): Point => [a, d, T.door + 0.001]),
+          [0, 0, 0],
+          yellow,
+        );
+    }
+  // The housings, sloped towards the doors.
+  const w = T.half - 0.004;
+  k.extrude(
+    [
+      [T.a0 + 0.004, T.h1],
+      [d0, T.h1],
+      [d0, T.rail],
+      [d0 - 0.012, T.house],
+      [T.a0 + 0.004, T.house],
+    ],
+    -w,
+    w,
+    black,
   );
-  const lidA0 = trapA0 + HAZARD_INSET;
-  const lidA1 = TRAP_A1 - HAZARD_INSET;
-  const silver = s.tinted(LID_SILVER);
-  k.box(lidA0, lidA1, TRAP_D0, 0, LID_H0, LID_H1, silver);
-  k.box(lidA0, lidA1, 0, TRAP_D1, LID_H0, LID_H1, silver);
-  for (const d of [TRAP_D0, TRAP_D1])
-    k.cylinderAlong(lidA0, lidA1, d, LID_H1, HINGE_R, 6, silver);
-  // The handle: two short posts and a bar across the lid's middle.
-  handle(k, HANDLE_HALF, LID_H1, top, HANDLE_POST_R, HANDLE_BAR_R, 6, silver);
-  // The hazard stripe panels on both long sides.
-  const hazardA0 = trapA0 + HAZARD_INSET;
-  const hazardA1 = TRAP_A1 - HAZARD_INSET;
-  k.box(
-    hazardA0,
-    hazardA1,
-    TRAP_D0 - DECAL_LIFT,
-    TRAP_D0,
-    HAZARD_H0,
-    HAZARD_H1,
-    s.hazard,
+  k.extrude(
+    [
+      [d1, T.h1],
+      [T.a1 - 0.004, T.h1],
+      [T.a1 - 0.004, T.house],
+      [d1 + 0.01, T.house],
+      [d1, T.rail],
+    ],
+    -w,
+    w,
+    black,
   );
-  k.box(
-    hazardA0,
-    hazardA1,
-    TRAP_D1,
-    TRAP_D1 + DECAL_LIFT,
-    HAZARD_H0,
-    HAZARD_H1,
-    s.hazard,
-  );
-  // Two thin red tubes along the back.
-  for (const h of TUBE_H)
-    k.cylinderAlong(
-      hazardA0,
-      hazardA1,
-      TUBE_D,
-      h,
-      TUBE_R,
-      8,
-      s.tinted(TUBES_RED),
-    );
-  // The front bar: three amber segments, groups 0 to 2.
-  for (const [i, a] of BAR_A.entries())
+  for (const [i, d] of [-0.055, 0, 0.055].entries())
     k.box(
-      a - BAR_HALF,
-      a + BAR_HALF,
-      TRAP_D1,
-      TRAP_D1 + LIGHT_PROUD,
-      LIGHT_H0,
-      LIGHT_H1,
+      T.a0 + 0.014,
+      d0 - 0.018,
+      d - 0.02,
+      d + 0.02,
+      T.house,
+      T.house + 0.004,
       s.blink(BAR_AMBER, i),
     );
-  // The rear beacon (group 3): a small stepped dome standing proud of
-  // the back face, rather than a flat light.
+  k.cylinder(
+    (d1 + T.a1) / 2 + 0.002,
+    0.055,
+    T.house,
+    T.house + 0.009,
+    0.009,
+    10,
+    s.blink(BEACON_RED, 3),
+  );
+  k.cylinder(
+    (d1 + T.a1) / 2 + 0.002,
+    -0.055,
+    T.house,
+    T.house + 0.008,
+    0.011,
+    10,
+    grey,
+  );
+  // The grip on its arm, out of the end and up to the curio's top.
+  const grip = { a: -hw + 0.0095, h: top - 0.0095 };
+  strut(
+    kitAt,
+    ORIGIN,
+    [T.a0 + 0.004, 0, 0.115],
+    [grip.a + 0.008, 0, grip.h - 0.006],
+    0.014,
+    alu,
+  );
+  for (const side of [-1, 1])
+    k.box(
+      T.a0 - 0.004,
+      T.a0,
+      side * 0.05 - 0.016,
+      side * 0.05 + 0.016,
+      0.05,
+      0.12,
+      alu,
+    );
   {
-    const axial = kitAt(yawed(ORIGIN, 0, 0, Math.PI / 2));
-    const beacon = s.blink(BEACON_RED, 3);
-    let outer = TRAP_D0;
-    for (const tier of BEACON_TIERS) {
-      const inner = outer - tier.depth;
-      axial.cylinderAlong(
-        inner,
-        outer,
-        -BEACON_A,
-        BEACON_AXIS_H,
-        tier.r,
-        8,
-        beacon,
-      );
-      outer = inner;
-    }
+    // Round, its top edge the curio's top.
+    const r = 0.0095;
+    const n = 8;
+    k.extrude(
+      Array.from({ length: n }, (_, i): [number, number] => {
+        const t = Math.PI / 2 + (2 * Math.PI * i) / n;
+        return [grip.a + r * Math.cos(t), grip.h + r * Math.sin(t)];
+      }),
+      -0.06,
+      0.06,
+      grey,
+    );
   }
-  // The pedal: a black wedge with a silver top pad, apart from the trap.
+  // The two sides alike, each in a frame that looks out of it.
+  for (const turn of [0, Math.PI]) {
+    const f = kitAt(yawed(ORIGIN, 0, 0, turn));
+    const flip = turn === 0 ? 1 : -1;
+    const P = T.plate;
+    const span = (x0: number, x1: number): [number, number] =>
+      flip > 0 ? [x0, x1] : [-x1, -x0];
+    const face = T.half + P.thick;
+    f.box(...span(P.a0, P.a1), T.half, face, P.h0, P.h1, alu);
+    const U = T.tube;
+    for (const h of U.h) {
+      f.box(
+        ...span(U.a0 - 0.008, U.a1 + 0.008),
+        face,
+        face + 0.002,
+        h - 0.012,
+        h + 0.012,
+        grey,
+      );
+      f.cylinderAlong(
+        ...span(U.a0, U.a1),
+        face + 0.005,
+        h,
+        U.r,
+        10,
+        s.tinted(TRAP_TUBE),
+      );
+    }
+    // The knob on its scale, the slits beside it and a screw in each corner.
+    const mid = (x: number) => (flip > 0 ? x : -x);
+    f.extrude(
+      discOutline(mid(-0.19), 0.08, 0.021, 14),
+      face,
+      face + 0.002,
+      grey,
+    );
+    f.extrude(
+      discOutline(mid(-0.19), 0.08, 0.014, 12),
+      face,
+      face + 0.014,
+      grey,
+    );
+    for (const h of [0.058, 0.07, 0.082, 0.094])
+      f.box(...span(-0.152, -0.112), face, face + 0.001, h, h + 0.005, grey);
+    for (const a of [P.a0 + 0.008, P.a1 - 0.008])
+      for (const h of [P.h0 + 0.008, P.h1 - 0.008])
+        f.extrude(discOutline(mid(a), h, 0.0035, 6), face, face + 0.0015, grey);
+  }
+  // The pedal: a black wedge with a ribbed tread, apart from the trap.
   const wedge: readonly (readonly [d: number, h: number])[] = [
     [PEDAL_D0, 0],
     [PEDAL_D0, PEDAL_LOW],
@@ -443,14 +543,7 @@ const trapBox: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     [PEDAL_D1, PEDAL_LOW],
     [PEDAL_D1, 0],
   ];
-  profileAlong(
-    kitAt,
-    ORIGIN,
-    wedge,
-    PEDAL_A0,
-    PEDAL_A1,
-    s.tinted(TRAP_BODY_BLACK),
-  );
+  profileAlong(kitAt, ORIGIN, wedge, PEDAL_A0, PEDAL_A1, black);
   k.box(
     PEDAL_A0 + PAD_INSET,
     PEDAL_A1 - PAD_INSET,
@@ -458,34 +551,52 @@ const trapBox: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
     PEDAL_D1 - PAD_INSET,
     PEDAL_HIGH,
     PEDAL_HIGH + PAD_THICK,
-    silver,
+    alu,
   );
-  // The cable: a few short segments lying on the floor between the two.
-  const span = PEDAL_A0 - TRAP_A1;
-  const step = span / CABLE_SEGMENTS;
-  const cable = s.tinted(TRAP_BODY_BLACK);
-  for (let i = 0; i < CABLE_SEGMENTS; i++)
+  for (let i = 0; i < 6; i++) {
+    const d = PEDAL_D0 + PAD_INSET + 0.009 + i * 0.0165;
     k.box(
-      TRAP_A1 + step * i,
-      TRAP_A1 + step * (i + 1),
-      -CABLE_HALF_D,
-      CABLE_HALF_D,
-      CABLE_H0,
-      CABLE_H1,
-      cable,
+      PEDAL_A0 + PAD_INSET + 0.005,
+      PEDAL_A1 - PAD_INSET - 0.005,
+      d,
+      d + 0.0085,
+      PEDAL_HIGH + PAD_THICK,
+      PEDAL_HIGH + PAD_THICK + 0.003,
+      grey,
     );
+  }
+  // The cable on the floor.
+  const way = PEDAL_A0 - T.a1;
+  CABLE_PATH.slice(1).forEach(([share, d], i) => {
+    const [from, e] = CABLE_PATH[i] ?? [0, 0];
+    const [x, y] = [(share - from) * way, d - e];
+    const long = Math.hypot(x, y);
+    // A corner's pieces run into each other; the two ends stop at the bodies.
+    const over = i === 0 || i === CABLE_PATH.length - 2 ? 0 : 0.002;
+    kitAt(yawed(ORIGIN, T.a1 + from * way, e, Math.atan2(y, x))).box(
+      -over,
+      long + over,
+      -CABLE_HALF,
+      CABLE_HALF,
+      0,
+      CABLE_H1,
+      black,
+    );
+  });
 };
 
 // --- Fuel case ------------------------------------------------------------
 
-/** The case's own aluminium shell. */
-const CASE_GREY: Rgb = [0.62, 0.63, 0.65];
-/** Every piece of steel hardware: the corner guards, the lid seam, the latches and the handle. */
-const STEEL_GREY: Rgb = [0.45, 0.46, 0.48];
-/** The red stripe band. Exported so the case's test can find the stripe. */
-export const STRIPE_RED: Rgb = [0.75, 0.1, 0.08];
-/** The label's backing plate. Exported so the case's test can find the label. */
-export const LABEL_YELLOW: Rgb = [0.95, 0.78, 0.05];
+/** The case's shell: a bright yellow. */
+const CASE_YELLOW: Rgb = [0.98, 0.74, 0.02];
+/** Every piece of metal on it: the edges, the corners, the latches and the handles. */
+const STEEL_GREY: Rgb = [0.66, 0.67, 0.7];
+/** The latches' levers and the hollows behind the grips. */
+const STEEL_DARK: Rgb = [0.3, 0.3, 0.32];
+/** The diamond label's paper. Exported so the case's test can find the label. */
+export const LABEL_WHITE: Rgb = [0.94, 0.94, 0.9];
+/** The label's upper half, behind the trefoil. */
+const LABEL_YELLOW: Rgb = [1.0, 0.8, 0.12];
 /** The trefoil on the label: black. */
 export const TREFOIL_BLACK: Rgb = [0.05, 0.05, 0.05];
 /** The three hazard lines' letters (`MARKS.caseLabels`): a black a shade deeper than the trefoil's. */
@@ -500,35 +611,28 @@ const CASE_HANDLE_ALLOW = 0.04;
 /** The case body's own bevel. */
 const CASE_BEVEL = 0.01;
 
-/** A corner guard's size along each of `a` and `d`, and how far it stands proud past the case body. */
-const GUARD_SIZE = 0.03;
-const GUARD_PROUD = 0.006;
-/** The red stripe's height range. */
-const STRIPE_H0 = 0.07;
-const STRIPE_H1 = 0.1;
-/** The lid seam's height range: a 7 mm band centred on the brief's 0.17. */
+/** A metal edge's width on each of its two faces, and how far it stands out. */
+const EDGE = 0.014;
+const EDGE_PROUD = 0.003;
+/** A corner ball's radius. */
+const CORNER_R = 0.013;
+/** The lid seam's height range: a 7 mm band centred on 0.17. */
 const SEAM_H0 = 0.1665;
 const SEAM_H1 = 0.1735;
-/** A latch's half width, its own depth and its lever's further depth. */
-const LATCH_HALF = 0.015;
-const LATCH_DEPTH = 0.012;
-const LEVER_DEPTH = 0.006;
-const LATCH_H0 = 0.11;
-const LATCH_H1 = 0.145;
-const LATCH_A = [-0.06, 0.06];
+/** The two latches' place along the front. */
+const LATCH_A = [-0.105, 0.105];
 /** The handle's two posts and its bar, all past the case body's own top. */
 const HANDLE_POST_A = 0.05;
 const HANDLE_POST_R2 = 0.006;
 const HANDLE_BAR_R2 = 0.008;
-/** The yellow label: a square, its own thickness and the trefoil's extra thickness on top of it. */
-const LABEL_SIDE = 0.09;
-const LABEL_H0 = 0.11;
-const LABEL_THICK = 0.001;
+/** The diamond label on the front: its middle, half its diagonal, its black rim's width and its thickness. */
+const LABEL = { h: 0.108, half: 0.054, rim: 0.004, thick: 0.001 } as const;
 const TREFOIL_THICK = 0.001;
-/** The trefoil's inner and outer radius, and its centre disc's radius. */
-const TREFOIL_R0 = 0.008;
-const TREFOIL_R1 = 0.035;
-const TREFOIL_CENTRE_R = 0.006;
+/** The trefoil's middle over the label's, its inner and outer radius, and its centre disc's radius. */
+const TREFOIL_UP = 0.019;
+const TREFOIL_R0 = 0.0042;
+const TREFOIL_R1 = 0.0195;
+const TREFOIL_CENTRE_R = 0.0032;
 /** The trefoil's three sectors' centre angles, in degrees: one straight up, two down at 120 degrees either side. */
 const TREFOIL_ANGLES = [90, 210, 330];
 /** Half a sector's angular width, in degrees. */
@@ -564,30 +668,22 @@ function sectorOutline(
 
 /**
  * Where the case's marks are fitted, each a box `[a0, a1, h0, h1]` on its
- * face, the pixel as large as the box allows (`fit`):
- * - `classLine`: the label's foot, under the trefoil's lowest blade tips
- *   (about 0.125), the hazard class line (`MARKS.caseLabels[0]`) at about
- *   1.4 mm;
- * - `handling`: the case's front under the red stripe (0.07) and over
- *   the lower corner guards (0.03), the handling line
- *   (`MARKS.caseLabels[2]`) at about 2.5 mm, as letters on the aluminium
- *   with no plate, the way a die-cut sticker reads;
- * - `sticker`: the cream sticker's plate on the `-a` side, `a` across the
- *   side (from `-d` to `+d`, as its reader sees it) between the side's
- *   corner guards, between the stripe and the seam;
- * - `caution`: the caution line (`MARKS.caseLabels[1]`) inside the
- *   sticker, at about 1.4 mm.
+ * face, the pixel as large as the box allows (`fit`): the hazard class line
+ * just under the diamond label's middle, where it is widest; the handling
+ * line along the front's foot, under the label; the cream sticker's plate on
+ * the `-a` side (`a` across the side, from `-d` to `+d`, as its reader sees
+ * it) and the caution line inside it.
  */
 const CASE_MARKS = {
-  classLine: [-0.041, 0.041, 0.1135, 0.1225],
-  handling: [-0.13, 0.13, 0.035, 0.06],
+  classLine: [-0.0405, 0.0405, 0.0965, 0.1045],
+  handling: [-0.13, 0.13, 0.022, 0.044],
   sticker: [-0.085, 0.085, 0.118, 0.148],
   caution: [-0.08, 0.08, 0.123, 0.143],
 } as const;
 
 /**
  * Draws a pixel picture fitted into `box` (`[a0, a1, h0, h1]`) as
- * `pixelPanel` quads facing `+d` at depth `d`, every lit cell in `ink`:
+ * quads facing `+d` at depth `d`, one per rectangle of lit cells, in `ink`:
  * one of the fuel case's marks.
  */
 function caseMark(
@@ -598,110 +694,155 @@ function caseMark(
   ink: Surface,
 ): void {
   const { px, left, top } = fit(rows, ...box);
-  pixelPanel(k, rows, left, top, px, d, (ch) => (ch === "#" ? ink : null));
+  for (const r of pixelRects(rows))
+    k.panel(
+      left + r.col * px,
+      left + (r.col + r.len) * px,
+      d,
+      top - (r.row + r.rows) * px,
+      top - r.row * px,
+      ink,
+    );
 }
 
 /**
- * The fuel case: a small aluminium hard case with steel corner guards, a
- * dark lid seam, a red stripe wrapped round all four faces, two latches
- * and a carry handle. On the front above the stripe sits the yellow
- * hazard label, a black radiation trefoil (three sectors and a centre
- * disc, each extruded proud of the label) over the hazard class line;
- * under the stripe runs the handling line; a cream sticker on the `-a`
- * side carries the caution line (module doc). No lights: the case's
- * bank is steady.
+ * The fuel case: a yellow transport case with metal edges and round metal
+ * corners, a metal band where the lid closes, two big latches over it, a
+ * handle on the lid and a grip on each side. On the front stands a diamond
+ * label, a black radiation trefoil (three sectors and a centre disc) on its
+ * yellow upper half over the hazard class line; along the foot runs the
+ * handling line; a cream sticker on the `-a` side carries the caution line,
+ * and a second diamond lies on the lid. No lights: the case's bank is
+ * steady.
  */
 const fuelCase: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   const { hw, hd, top } = curioHalf(kind, variant);
   const bw = hw - CASE_MARGIN;
   const bd = hd - CASE_MARGIN;
   const bh = top - CASE_HANDLE_ALLOW;
-  k.bevelBox(-bw, bw, -bd, bd, 0, bh, CASE_BEVEL, s.tinted(CASE_GREY));
+  const o = EDGE_PROUD;
+  k.bevelBox(-bw, bw, -bd, bd, o, bh - o, CASE_BEVEL, s.tinted(CASE_YELLOW));
 
+  // The metal edges: four upright, four round the foot and four round the lid.
   const steel = s.tinted(STEEL_GREY);
-  for (const sa of [-1, 1] as const)
-    for (const sd of [-1, 1] as const)
-      for (const sh of [0, 1] as const) {
-        const a0 = sa > 0 ? bw - GUARD_SIZE : -bw - GUARD_PROUD;
-        const a1 = sa > 0 ? bw + GUARD_PROUD : -bw + GUARD_SIZE;
-        const d0 = sd > 0 ? bd - GUARD_SIZE : -bd - GUARD_PROUD;
-        const d1 = sd > 0 ? bd + GUARD_PROUD : -bd + GUARD_SIZE;
-        const h0 = sh > 0 ? bh - GUARD_SIZE : 0;
-        const h1 = sh > 0 ? bh : GUARD_SIZE;
-        k.box(a0, a1, d0, d1, h0, h1, steel);
-      }
-
-  // A band wrapped round all four faces, shared by the lid seam and the red stripe.
-  const band = (h0: number, h1: number, tint: Surface) => {
-    k.box(-bw, bw, bd, bd + DECAL_LIFT, h0, h1, tint);
-    k.box(-bw, bw, -bd - DECAL_LIFT, -bd, h0, h1, tint);
-    k.box(bw, bw + DECAL_LIFT, -bd, bd, h0, h1, tint);
-    k.box(-bw - DECAL_LIFT, -bw, -bd, bd, h0, h1, tint);
-  };
-  band(SEAM_H0, SEAM_H1, steel);
-  band(STRIPE_H0, STRIPE_H1, s.tinted(STRIPE_RED));
-
-  // Two latches on the front face, each with a small lever.
-  for (const a of LATCH_A) {
-    k.box(
-      a - LATCH_HALF,
-      a + LATCH_HALF,
-      bd,
-      bd + LATCH_DEPTH,
-      LATCH_H0,
-      LATCH_H1,
-      steel,
-    );
-    k.box(
-      a - LATCH_HALF * 0.6,
-      a + LATCH_HALF * 0.6,
-      bd + LATCH_DEPTH,
-      bd + LATCH_DEPTH + LEVER_DEPTH,
-      LATCH_H0 + 0.008,
-      LATCH_H0 + 0.02,
-      steel,
-    );
+  const dark = s.tinted(STEEL_DARK);
+  const [x, z] = [bw + o, bd + o];
+  for (const sa of [-1, 1])
+    for (const sd of [-1, 1])
+      k.box(
+        sa * (x - EDGE),
+        sa * x,
+        sd * (z - EDGE),
+        sd * z,
+        EDGE,
+        bh - EDGE,
+        steel,
+      );
+  for (const [h0, h1] of [
+    [0, EDGE],
+    [bh - EDGE, bh],
+  ] as const) {
+    for (const side of [-1, 1]) {
+      k.box(-x, x, side * (z - EDGE), side * z, h0, h1, steel);
+      k.box(side * (x - EDGE), side * x, -z + EDGE, z - EDGE, h0, h1, steel);
+    }
+    // The round corners, on the front: the back stands to the wall.
+    for (const sa of [-1, 1])
+      smoothLathe(
+        kitAt,
+        sa * (x - 0.004),
+        z - 0.004,
+        sphereArc(h0 === 0 ? 0 : bh - 2 * CORNER_R + 0.004, CORNER_R, 4, 0, 4),
+        6,
+        facetTint(s, STEEL_GREY),
+      );
   }
 
-  // A carry handle on top: two posts and a grip bar.
-  handle(k, HANDLE_POST_A, bh, top, HANDLE_POST_R2, HANDLE_BAR_R2, 8, steel);
+  // The band where the lid closes, round all four faces.
+  k.box(-bw, bw, bd, z, SEAM_H0, SEAM_H1, steel);
+  k.box(-bw, bw, -z, -bd, SEAM_H0, SEAM_H1, steel);
+  k.box(bw, x, -bd, bd, SEAM_H0, SEAM_H1, steel);
+  k.box(-x, -bw, -bd, bd, SEAM_H0, SEAM_H1, steel);
 
-  // The yellow label on the front, above the stripe, and its trefoil.
-  const labelHalf = LABEL_SIDE / 2;
-  const labelD0 = bd + DECAL_LIFT;
-  k.box(
-    -labelHalf,
-    labelHalf,
-    labelD0,
-    labelD0 + LABEL_THICK,
-    LABEL_H0,
-    LABEL_H0 + LABEL_SIDE,
+  // Two latches over the band: a plate on the lid, one on the case, the
+  // hook between them and a lever.
+  for (const a of LATCH_A) {
+    k.box(a - 0.02, a + 0.02, bd, bd + 0.005, 0.176, bh - EDGE, steel);
+    k.box(a - 0.024, a + 0.024, bd, bd + 0.005, 0.098, 0.164, steel);
+    k.box(a - 0.013, a + 0.013, bd + 0.004, bd + 0.009, 0.135, 0.183, steel);
+    k.box(a - 0.009, a + 0.009, bd + 0.004, bd + 0.01, 0.106, 0.137, dark);
+    k.box(a - 0.005, a + 0.005, bd + 0.009, bd + 0.014, 0.11, 0.152, steel);
+  }
+
+  // The handle on the lid, on its plate, and a grip in a dark hollow on
+  // each side.
+  k.box(-0.066, 0.066, -0.022, 0.022, bh - o, bh + 0.002, steel);
+  handle(k, HANDLE_POST_A, bh, top, HANDLE_POST_R2, HANDLE_BAR_R2, 8, steel);
+  for (const side of [-1, 1]) {
+    const f = kitAt(yawed(ORIGIN, side * bw, 0, (side * -Math.PI) / 2));
+    f.box(-0.05, 0.05, 0, 0.003, 0.045, 0.103, steel);
+    f.box(-0.04, 0.04, 0.003, 0.0036, 0.055, 0.093, dark);
+    f.box(-0.034, 0.034, 0.0036, 0.011, 0.07, 0.08, steel);
+  }
+
+  // The diamond label on the front and its trefoil.
+  const L = LABEL;
+  const black = s.tinted(TREFOIL_BLACK);
+  const diamond = (half: number, d0: number, c: Surface) => {
+    k.extrude(discOutline(0, L.h, half, 4), d0, d0 + L.thick, c);
+  };
+  diamond(L.half + L.rim, bd, black);
+  diamond(L.half, bd + L.thick, s.tinted(LABEL_WHITE));
+  const labelD1 = bd + 2 * L.thick;
+  k.extrude(
+    [
+      [-L.half + 0.003, L.h + 0.0015],
+      [L.half - 0.003, L.h + 0.0015],
+      [0, L.h + L.half - 0.0015],
+    ],
+    labelD1,
+    labelD1 + 0.0005,
     s.tinted(LABEL_YELLOW),
   );
-  const trefoilD0 = labelD0 + LABEL_THICK;
-  const trefoil = s.tinted(TREFOIL_BLACK);
-  const cy = LABEL_H0 + labelHalf;
+  const trefoilD0 = labelD1 + 0.0005;
+  const cy = L.h + TREFOIL_UP;
   for (const deg of TREFOIL_ANGLES)
     k.extrude(
       sectorOutline(0, cy, TREFOIL_R0, TREFOIL_R1, deg, TREFOIL_HALF_DEG),
       trefoilD0,
       trefoilD0 + TREFOIL_THICK,
-      trefoil,
+      black,
     );
   k.extrude(
     discOutline(0, cy, TREFOIL_CENTRE_R, 10),
     trefoilD0,
     trefoilD0 + TREFOIL_THICK,
-    trefoil,
+    black,
   );
+  // The lid's diamond: the same one lying flat behind the handle.
+  const flat = (half: number, h: number, c: Rgb) => {
+    flatFace(
+      kitAt,
+      discOutline(0, 0, half, 4).map(([a, d]): Point => [a, d - 0.068, h]),
+      [0, 0, 0],
+      facetTint(s, c),
+    );
+  };
+  flat(0.034, bh - o + 0.0006, TREFOIL_BLACK);
+  flat(0.031, bh - o + 0.0014, LABEL_WHITE);
 
-  // The hazard class line on the label's foot, under the trefoil.
-  const onLabel = labelD0 + LABEL_THICK + MARK_PROUD;
+  // The hazard class line under the label's middle.
   const [classLine, cautionLine, handlingLine] = MARKS.caseLabels;
   const letters = s.tinted(CASE_LABEL_INK);
-  caseMark(k, textRows(classLine), CASE_MARKS.classLine, onLabel, letters);
+  caseMark(
+    k,
+    textRows(classLine),
+    CASE_MARKS.classLine,
+    labelD1 + MARK_PROUD,
+    letters,
+  );
 
-  // The handling line along the front, under the stripe.
+  // The handling line along the front's foot.
   caseMark(
     k,
     textRows(handlingLine),
@@ -714,12 +855,12 @@ const fuelCase: CurioRecipe = ({ k, kitAt, s, variant, kind }) => {
   // turned a quarter so its `d` points out of the side and its `a` runs
   // from `-d` to `+d`.
   const [s0, s1, sh0, sh1] = CASE_MARKS.sticker;
-  k.box(-bw - LABEL_THICK, -bw, s0, s1, sh0, sh1, s.tinted(STICKER_CREAM));
+  k.box(-bw - L.thick, -bw, s0, s1, sh0, sh1, s.tinted(STICKER_CREAM));
   caseMark(
     kitAt(yawed(ORIGIN, -bw, 0, Math.PI / 2)),
     textRows(cautionLine),
     CASE_MARKS.caution,
-    LABEL_THICK + MARK_PROUD,
+    L.thick + MARK_PROUD,
     letters,
   );
 };

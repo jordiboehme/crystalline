@@ -18,6 +18,10 @@ Retrieval is the easy half. A vector index finds similar text, but it does not k
 
 From psychology. Crystallized intelligence is the knowledge and skill a person accumulates through education and experience; its counterpart, fluid intelligence, is the on-the-spot reasoning applied to problems never seen before. A model ships with fluid intelligence in abundance and none of your crystallized kind: every session starts as a brilliant stranger. Crystalline is the crystallized half: the store of what an agent has learned, so experience compounds instead of evaporating. (An engram, fittingly, is neuroscience's word for the physical trace a memory leaves.)
 
+## Can Crystalline use my graphics card?
+
+On a Mac with Apple Silicon it uses the GPU on its own. On Windows x64 with a dedicated graphics card, install the optional add-on with `crystalline gpu install` (see [Windows with the GPU add-on](deployment.md#windows-with-the-gpu-add-on)). Without such a card the add-on makes the models faster on the CPU. Everywhere else the local models run on the CPU. The search results are the same on both. `crystalline status` shows where the models run.
+
 ## When does the daemon start?
 
 Two ways. Explicitly: `crystalline serve` runs it in the foreground, `crystalline serve --daemon` in the background. Implicitly: the first agent that connects through `crystalline mcp` attaches to a running daemon or starts one on the spot. Either way an advisory lock guarantees a single instance. Every later agent, terminal or CLI command attaches to that one.

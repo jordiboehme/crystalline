@@ -1,0 +1,31 @@
+# The files of the GPU add-on for Windows x64. scripts/gpu-addon.sh builds the
+# zip from this table and crates/core/src/addon.rs compiles it in, so both
+# always name the same files.
+#
+#   version <version of the add-on>
+#   package <url> <sha256>
+#   <sha256>  <bytes>  <name in the add-on>  <path in the package>
+#
+# A file comes from the package line above it. Change a package and the
+# version changes with it, and so may the oldest Visual C++ runtime its DLLs
+# work with: VC_RUNTIME_MINIMUM in crates/index/src/onnx/guard.rs. Never list anything from the plugin's D3D12
+# folder (a preview SDK that may not be passed on) or a Visual C++ runtime
+# file.
+version ort1.32.0-webgpu0.6.0
+
+package https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-win-x64-1.32.0.zip aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127
+348c3d29d6995eee37e3451825eaddb7ea7400be3afda6ca2286b12bc775f042  20602168  onnxruntime.dll  onnxruntime-win-x64-1.32.0/lib/onnxruntime.dll
+c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674  1094  LICENSE-onnxruntime.txt  onnxruntime-win-x64-1.32.0/LICENSE
+# The plugin's package has the same notices file, byte for byte.
+bf8073fd6a112ac2a656bb60799652127e881689e51d37ad20df446cd5188b2d  341120  ThirdPartyNotices-onnxruntime.txt  onnxruntime-win-x64-1.32.0/ThirdPartyNotices.txt
+
+package https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.ep.webgpu/0.6.0/microsoft.ml.onnxruntime.ep.webgpu.0.6.0.nupkg ec1123d85edff3dd4aa6ed40adcf55df6d69c60319f4430732d930e3db5f83e7
+6bf102c322d6bad5b1b5a04b0b0c3d43191f70f428ad1d6b4c43719674fc57d9  14026040  onnxruntime_providers_webgpu.dll  runtimes/win-x64/native/onnxruntime_providers_webgpu.dll
+d833eb71611ae86bcfe73092f8daf5d89c1c084f3b31719b53f9884da64842ba  17986360  dxcompiler.dll  runtimes/win-x64/native/dxcompiler.dll
+c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674  1094  LICENSE-webgpu-plugin.txt  LICENSE
+
+# The plugin's package does not carry the shader compiler's own licence.
+package https://raw.githubusercontent.com/microsoft/DirectXShaderCompiler/v1.8.2502/LICENSE.TXT 27a49e35d1da96eba18fba54bc882667ff0ff8c0254f16f2b6e165d605ba7df8
+27a49e35d1da96eba18fba54bc882667ff0ff8c0254f16f2b6e165d605ba7df8  29241  LICENSE-DirectXShaderCompiler.txt  LICENSE.TXT
+package https://raw.githubusercontent.com/microsoft/DirectXShaderCompiler/v1.8.2502/ThirdPartyNotices.txt 19512a5d0a015ef16d167272c164da49a604614a786206212a80ad486ed0be6d
+19512a5d0a015ef16d167272c164da49a604614a786206212a80ad486ed0be6d  11256  ThirdPartyNotices-DirectXShaderCompiler.txt  ThirdPartyNotices.txt

@@ -17,6 +17,44 @@ mod embed_model;
 mod idle_sync;
 mod lead_vectors;
 mod nli_model;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "testing",
+    feature = "local-embeddings"
+))]
+mod onnx_card;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "testing",
+    feature = "local-embeddings"
+))]
+mod onnx_cpu;
+mod onnx_guards;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "testing",
+    feature = "local-embeddings"
+))]
+mod onnx_models;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "testing",
+    feature = "local-embeddings"
+))]
+mod onnx_runner;
+#[cfg(all(windows, target_arch = "x86_64", feature = "testing"))]
+mod onnx_runtime;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "testing",
+    feature = "local-embeddings"
+))]
+mod onnx_telemetry;
 mod perf;
 mod perf_meta;
 #[cfg(feature = "postgres")]

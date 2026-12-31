@@ -71,7 +71,7 @@ export interface ModelContext {
  * console room's `rotor` (the mechanism that
  * rises and falls on the clock) and a `prop` (a hero, a curio or a part of
  * one that the session may move: the hoverboard, the flying cloud, a lit
- * sword's blade).
+ * sword's blade, a foam can's shell and what is in it).
  */
 export type MoverPart =
   | "leaf"
@@ -116,16 +116,17 @@ export function poseKey(list: "heroes" | "curios", index: number): string {
  *   world metres, by `swing * open`: `swing` the radians it turns when
  *   fully open (the sign picks the way it turns), 0 for every part but a
  *   wing. A prop is moved, turned, scaled and stretched about its pivot by
- *   the pose the session gives it, and is drawn as built without one.
- *   Every other part has pivot null and is never scaled or turned.
+ *   the pose the session gives it, and is drawn as built without one, or
+ *   not at all when its rest gain is 0. Every other part has pivot null and
+ *   is never scaled or turned.
  * - A rotor is drawn offset by `axis * travel` times its phase on the
  *   clock (`rotorPhase` in `render/parts.ts`), at rest at phase 0.
  * - Every part has a rest gain, `rest`: the gain it is drawn with while no
  *   fault frame names the fixture. It is 1 for a leaf, a lid or an open
  *   disc, the lamp's idle glow, 0 for sparks (which are then not drawn at
- *   all) and the dim glow of a sealed disc. A fault frame blinks the lamp,
- *   lights the sparks and flickers a disc, whose frame gain is scaled by
- *   its rest gain.
+ *   all) and for a prop that only a pose brings out, and the dim glow of a
+ *   sealed disc. A fault frame blinks the lamp, lights the sparks and
+ *   flickers a disc, whose frame gain is scaled by its rest gain.
  * - `bank` is the slot of the blink bank its blinking lights pulse with
  *   (`bankSlot`), as an instance's slot is: 0, the steady one, for every
  *   part but a lit blade.
@@ -141,6 +142,31 @@ export interface Mover {
   rest: number;
   swing: number;
   bank: number;
+}
+
+/**
+ * A hero's or a curio's moving part (`Mover`, part `prop`): `mesh` in world
+ * space under its pose `key`, moved about `pivot`. It pulses with the blink
+ * bank in slot `bank`, and with a rest gain of 0 only a pose brings it out.
+ */
+export function propMover(
+  key: string,
+  mesh: MeshData,
+  pivot: V3,
+  { rest = 1, bank = 0 }: { rest?: number; bank?: number } = {},
+): Mover {
+  return {
+    key,
+    part: "prop",
+    fixture: -1,
+    mesh,
+    axis: [0, 0, 0],
+    travel: 0,
+    pivot,
+    rest,
+    swing: 0,
+    bank,
+  };
 }
 
 /**
@@ -263,6 +289,37 @@ export function tiltedBar(
     [cx + dx - nx, cy + dy - ny],
     [cx - dx - nx, cy - dy - ny],
   ];
+}
+
+/**
+ * One straight square bar of `width` from `p` to `q` (each `[a, d, h]` in
+ * `f`'s terms): a bar extruded in the upright plane through both points, so
+ * it may run at any slope and heading. It runs half its width past each end,
+ * so two bars that meet at a point close the joint.
+ */
+export function strut(
+  kitAt: KitAt,
+  f: Frame,
+  p: readonly [a: number, d: number, h: number],
+  q: readonly [a: number, d: number, h: number],
+  width: number,
+  s: Surface,
+): void {
+  const [da, dd] = [q[0] - p[0], q[1] - p[1]];
+  const run = Math.hypot(da, dd);
+  const rise = q[2] - p[2];
+  kitAt(yawed(f, p[0], p[1], Math.atan2(dd, da))).extrude(
+    tiltedBar(
+      run / 2,
+      (p[2] + q[2]) / 2,
+      Math.atan2(rise, run),
+      Math.hypot(run, rise) + width,
+      width,
+    ),
+    -width / 2,
+    width / 2,
+    s,
+  );
 }
 
 /**

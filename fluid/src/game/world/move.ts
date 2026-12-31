@@ -14,7 +14,7 @@
  * machine sized by its kind (`FOOTPRINTS` in `footprints.ts`), each piece
  * of the archetype's furniture turned with it, the scaffold frames of a room
  * under construction, every floor prop of the set dressing and every hero
- * prop but the flush wall-mounted ones (`heroBlocker`), and in the console
+ * prop but the flush wall-mounted ones (`heroBlockers`), and in the console
  * room its free-standing console (`interiorFootprint`). The grid's
  * bounding rectangle is still clamped to as a backstop. The two axes are
  * resolved one after the other, which is what lets the player slide along a
@@ -32,7 +32,7 @@ import { forwardOf, rightOf } from "../gl/math";
 import {
   decorFootprint,
   footprintOf,
-  heroBlocker,
+  heroBlockers,
   propFootprint,
 } from "./footprints";
 import { interiorFootprint } from "./consoleRoom";
@@ -147,7 +147,7 @@ export function spawnPlayer(room: RoomSpec): Player {
  * The boxes the player collides with besides the grid: the terminals and
  * machines (`footprintOf`), the furniture (`decorFootprint`), the scaffold
  * frames the generator put up (`room.scaffold`), the floor props of the
- * set dressing (`propFootprint`), the heroes (`heroBlocker`) and the
+ * set dressing (`propFootprint`), the heroes (`heroBlockers`) and the
  * console room's fittings (`interiorFootprint`: the console's desk). Flush
  * fixtures, pipe runs, the wall and ceiling props, the flush wall heroes
  * and the flush fittings are left out: they hang on a wall or overhead.
@@ -175,8 +175,7 @@ export function blockersFor(
   }
   for (const [i, h] of room.heroes.entries()) {
     if (gone.has(i)) continue;
-    const box = heroBlocker(h);
-    if (box !== null) out.push(box);
+    out.push(...heroBlockers(h));
   }
   for (const p of room.interior ?? []) {
     const box = interiorFootprint(p);

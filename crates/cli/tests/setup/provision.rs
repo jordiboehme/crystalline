@@ -2638,3 +2638,371 @@ fn a_skill_engram_and_a_folder_of_one_name_are_told_apart_through_a_daemon() {
     assert!(ok, "{out}");
     assert_eq!(tree(&skills), BOTH_PREFIXED, "without a daemon");
 }
+
+// --- settings kept in a database (issue 280) ---------------------------------
+
+/// A machine whose settings are in a database, faked without one: the daemon
+/// serves the whole configuration, and the hook reads a `config.yaml` that
+/// names a Postgres nobody can reach and knows less. `team` is allowed in
+/// both, `harbor` is there without its decision and `cove` is missing.
+struct DatabaseSettings {
+    env: crate::daemon_env::DaemonEnv,
+    hook_config: PathBuf,
+}
+
+impl DatabaseSettings {
+    fn new(tag: &str) -> DatabaseSettings {
+        let env = crate::daemon_env::DaemonEnv::new(tag);
+        let mut whole = String::from("domains:\n");
+        let mut file = String::from("domains:\n");
+        for (domain, skill, decided) in [
+            ("team", "release-checks", true),
+            ("harbor", "tide-tables", false),
+            ("cove", "knot-tying", false),
+        ] {
+            let dir = env.dir.join(format!("kb-{domain}"));
+            write_manifest(
+                &dir,
+                "- skills: skills\n- commands: commands\n- agents: agents\n",
+            );
+            write(&dir, &format!("commands/{domain}-go.md"), "Go.\n");
+            write(
+                &dir,
+                &format!("agents/{domain}-mate.md"),
+                "---\nname: mate\ndescription: Helps.\n---\n\nHelp.\n",
+            );
+            write(
+                &dir,
+                &format!("skills/{skill}/SKILL.md"),
+                &format!("---\nname: {skill}\ndescription: The {skill} skill.\n---\n\nUse it.\n"),
+            );
+            let entry = format!("  {domain}:\n    path: {}\n", dir.display());
+            whole.push_str(&format!("{entry}    provision: true\n"));
+            if decided {
+                file.push_str(&format!("{entry}    provision: true\n"));
+            } else if domain == "harbor" {
+                file.push_str(&entry);
+            }
+        }
+        whole.push_str("embeddings:\n  provider: openai-compatible\n  model: stub-model\n");
+        file.push_str(
+            "database:\n  backend: postgres\n  url: postgres://nobody@127.0.0.1:1/none\n",
+        );
+        let config = env.config_path();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, whole).unwrap();
+        let hook_config = env.dir.join("base.yaml");
+        std::fs::write(&hook_config, file).unwrap();
+        bump_install_receipt_current(&env.dir);
+        DatabaseSettings { env, hook_config }
+    }
+
+    fn installed(&self, skill: &str) -> bool {
+        self.env
+            .dir
+            .join(".claude/skills")
+            .join(skill)
+            .join("SKILL.md")
+            .exists()
+    }
+
+    fn all_installed(&self) -> bool {
+        ["release-checks", "tide-tables", "knot-tying"]
+            .iter()
+            .all(|skill| self.installed(skill))
+    }
+
+    /// The commands and agents of all three domains, which no skill delivery
+    /// moves.
+    fn commands_and_agents_stay(&self) -> bool {
+        ["team", "harbor", "cove"].iter().all(|domain| {
+            let claude = self.env.dir.join(".claude");
+            claude.join(format!("commands/{domain}-go.md")).is_file()
+                && claude.join(format!("agents/{domain}-mate.md")).is_file()
+        })
+    }
+
+    fn ok(&self, args: &[&str]) {
+        let (ok, out) = self.env.run(args);
+        assert!(ok, "{args:?}: {out}");
+    }
+
+    /// One session start; its stdout and stderr.
+    fn session_start(&self) -> (String, String) {
+        let mut cmd = Command::from_std(crate::common::crystalline_std());
+        let mut std_cmd = crate::common::crystalline_std();
+        self.env.apply(&mut std_cmd);
+        for (name, value) in std_cmd.get_envs() {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
+        let out = cmd
+            .env("CRYSTALLINE_CONFIG", &self.hook_config)
+            .args(["prompt", "system", "--harness", "claude-code"])
+            .write_stdin(r#"{"hook_event_name":"SessionStart","source":"startup","session_id":"00000000-0000-4000-8000-000000000001","cwd":"."}"#)
+            .timeout(std::time::Duration::from_secs(15))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy_owned(out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        (String::from_utf8_lossy_owned(out.stdout), stderr)
+    }
+}
+
+/// Session start works with the daemon's configuration: it keeps what a
+/// decision in the database installed, brings it back when an older version
+/// removed it, and still removes what a deny, a removed domain or a MANIFEST
+/// without the skill takes away.
+#[test]
+fn session_start_reconciles_with_the_settings_in_the_database() {
+    let mut m = DatabaseSettings::new("dbset");
+    m.env.serve();
+    m.ok(&["provision"]);
+    assert!(m.all_installed());
+
+    let (block, notices) = m.session_start();
+    // No skill list was ever asked for over MCP, so the delivery is on files
+    // and explains no removal.
+    assert_ne!(claude_delivery(&m.env.dir), "mcp");
+    assert!(m.all_installed(), "{notices}");
+    assert!(m.commands_and_agents_stay(), "{notices}");
+    assert!(!notices.contains("Refreshed"), "{notices}");
+    assert!(!notices.contains("provision allow"), "{notices}");
+    assert!(
+        block.contains("cove"),
+        "a domain only the database has: {block}"
+    );
+
+    // What the bug left behind: the files and their rows are gone.
+    for skill in ["tide-tables", "knot-tying"] {
+        std::fs::remove_dir_all(m.env.dir.join(".claude/skills").join(skill)).unwrap();
+    }
+    let receipt_path = m.env.state_dir().join("provisions.json");
+    let mut receipt: Value =
+        serde_json::from_slice(&std::fs::read(&receipt_path).unwrap()).unwrap();
+    for domain in ["harbor", "cove"] {
+        receipt["sources"].as_object_mut().unwrap().remove(domain);
+        receipt["harnesses"]["claude-code"]["files"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, row| row["domain"] != domain);
+    }
+    std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+    let (_, notices) = m.session_start();
+    assert!(m.all_installed(), "they come back: {notices}");
+
+    // A MANIFEST that no longer ships the skill.
+    std::fs::remove_dir_all(m.env.dir.join("kb-harbor/skills/tide-tables")).unwrap();
+    m.session_start();
+    assert!(!m.installed("tide-tables"));
+    assert!(m.installed("knot-tying") && m.installed("release-checks"));
+
+    // A domain that was removed.
+    m.ok(&["domain", "remove", "cove", "--yes"]);
+    m.session_start();
+    assert!(!m.installed("knot-tying"));
+
+    m.ok(&["provision", "deny", "team"]);
+    m.session_start();
+    assert!(!m.installed("release-checks"));
+}
+
+/// With no daemon to ask, or one that does not answer, session start leaves
+/// everything as it is and says nothing about it.
+#[test]
+fn session_start_changes_nothing_when_the_settings_in_the_database_are_out_of_reach() {
+    let mut m = DatabaseSettings::new("dbout");
+    m.env.serve();
+    m.ok(&["provision"]);
+    m.env.shutdown();
+    assert!(m.all_installed());
+    // The built-in skills' delivery is a setting in the database too.
+    let installs = m.env.state_dir().join("installs.json");
+    let before = (
+        std::fs::read(&installs).unwrap(),
+        std::fs::read(m.env.state_dir().join("provisions.json")).unwrap(),
+    );
+    let unchanged = |notices: &str| {
+        assert!(m.all_installed(), "{notices}");
+        assert_eq!(notices, "", "nothing is said");
+        assert_eq!(before.0, std::fs::read(&installs).unwrap());
+        assert_eq!(
+            before.1,
+            std::fs::read(m.env.state_dir().join("provisions.json")).unwrap()
+        );
+    };
+    unchanged(&m.session_start().1);
+
+    // A daemon that takes the connection and never answers.
+    let listener =
+        std::os::unix::net::UnixListener::bind(m.env.state_dir().join("service.sock")).unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    let start = std::time::Instant::now();
+    let (_, notices) = m.session_start();
+    let elapsed = start.elapsed();
+    unchanged(&notices);
+    assert!(
+        elapsed < std::time::Duration::from_secs(6),
+        "a hook stays fast: {elapsed:?}"
+    );
+}
+
+/// A harness that reads its skills over MCP loses the skill files at session
+/// start on purpose, also when the decisions are in the database. Its commands
+/// and agents stay, and no domain is said to wait for a decision.
+#[test]
+fn a_move_to_mcp_with_the_settings_in_the_database_takes_the_skill_files_alone() {
+    let mut m = DatabaseSettings::new("dbmcp");
+    m.env.serve();
+    m.ok(&["provision"]);
+    assert!(m.all_installed() && m.commands_and_agents_stay());
+    record_claude_list(&m.env.dir, 300);
+
+    let (_, notices) = m.session_start();
+    assert_eq!(claude_delivery(&m.env.dir), "mcp", "{notices}");
+    for skill in ["release-checks", "tide-tables", "knot-tying"] {
+        assert!(!m.installed(skill), "{skill}: {notices}");
+    }
+    assert!(m.commands_and_agents_stay(), "{notices}");
+    assert!(!notices.contains("no decision yet"), "{notices}");
+}
+
+/// Something at the daemon's socket that gives each ctl command the reply
+/// `answer` has for it, and holds the connection without a word when it has
+/// none.
+fn listen_as_daemon(m: &DatabaseSettings, answer: impl Fn(&str) -> Option<Value> + Send + 'static) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener =
+        std::os::unix::net::UnixListener::bind(m.env.state_dir().join("service.sock")).unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            // The mode line, then the command.
+            let request = lines.nth(1).and_then(Result::ok).unwrap_or_default();
+            let request: Value = serde_json::from_str(&request).unwrap_or_default();
+            if let Some(reply) = answer(request["cmd"].as_str().unwrap_or_default()) {
+                let _ = writeln!(stream, "{reply}");
+            } else {
+                held.push(stream);
+            }
+        }
+    });
+}
+
+/// The artifacts are installed and the daemon that knew every decision is
+/// gone. The hook's file names no database, as when only the service has the
+/// variables of one.
+fn installed_with_a_file_that_names_no_database(tag: &str) -> DatabaseSettings {
+    let mut m = DatabaseSettings::new(tag);
+    m.env.serve();
+    m.ok(&["provision"]);
+    m.env.shutdown();
+    let file = std::fs::read_to_string(&m.hook_config).unwrap();
+    let (file, _) = file.split_once("database:").unwrap();
+    std::fs::write(&m.hook_config, file).unwrap();
+    m
+}
+
+/// A session start beside a daemon that listens but answers `reply`: the
+/// configuration is not known, so nothing changes and nothing is said.
+fn session_start_beside(tag: &str, reply: Option<Value>) {
+    let m = installed_with_a_file_that_names_no_database(tag);
+    listen_as_daemon(&m, move |_| reply.clone());
+    let (_, notices) = m.session_start();
+    assert!(m.all_installed(), "{notices}");
+    assert!(m.commands_and_agents_stay(), "{notices}");
+    assert_eq!(notices, "", "nothing is said");
+}
+
+#[test]
+fn session_start_changes_nothing_beside_a_silent_daemon() {
+    session_start_beside("dbsilent", None);
+}
+
+#[test]
+fn session_start_changes_nothing_beside_a_daemon_that_refuses() {
+    session_start_beside(
+        "dbrefuse",
+        Some(json!({ "v": 1, "ok": false, "error": "this daemon is a standby" })),
+    );
+}
+
+#[test]
+fn session_start_changes_nothing_beside_a_daemon_that_does_not_name_its_settings_place() {
+    let config = crystalline_core::config::GlobalConfig::default();
+    session_start_beside(
+        "dbolder",
+        Some(json!({ "v": 1, "ok": true, "data": { "config": config, "env_domains": [] } })),
+    );
+}
+
+/// A daemon takes its lock before it listens, and an autostarted one waits
+/// for the database in between: the lock alone says somebody is there.
+#[test]
+fn session_start_changes_nothing_while_a_daemon_starts() {
+    let m = installed_with_a_file_that_names_no_database("dbstarting");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(m.env.state_dir().join("service.lock"))
+        .unwrap();
+    fs4::FileExt::try_lock(&lock).expect("the test holds the service lock");
+    let (_, notices) = m.session_start();
+    drop(lock);
+    assert!(m.all_installed(), "{notices}");
+    assert!(m.commands_and_agents_stay(), "{notices}");
+    assert_eq!(notices, "", "nothing is said");
+}
+
+/// With nobody listening and a file that names no database, the file is the
+/// configuration, as ever.
+#[test]
+fn session_start_goes_by_the_file_when_no_daemon_listens() {
+    let m = installed_with_a_file_that_names_no_database("dbnobody");
+    let (_, notices) = m.session_start();
+    assert!(notices.contains("no decision yet"), "{notices}");
+    assert!(m.installed("release-checks") && !m.installed("tide-tables"));
+}
+
+/// A virtual domain's routing lines come from the daemon too, and one that
+/// stalls on that question must not hold the hook until the harness kills it.
+#[test]
+fn session_start_does_not_wait_for_the_routing_of_a_virtual_domain() {
+    let m = installed_with_a_file_that_names_no_database("dbvirtual");
+    let mut config = crystalline_core::config::GlobalConfig::default();
+    config.domains.insert(
+        "notes".to_string(),
+        serde_json::from_value(json!({ "kind": "virtual" })).unwrap(),
+    );
+    listen_as_daemon(&m, move |cmd| {
+        let data = match cmd {
+            "routing_config" => json!({
+                "config": config, "env_domains": [], "in_database": true
+            }),
+            "holder" => json!({
+                "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION")
+            }),
+            "routing_bullets" => return None,
+            _ => return Some(json!({ "v": 1, "ok": false, "error": "not here" })),
+        };
+        Some(json!({ "v": 1, "ok": true, "data": data }))
+    });
+    let start = std::time::Instant::now();
+    let (block, _) = m.session_start();
+    let elapsed = start.elapsed();
+    assert!(block.contains("notes"), "{block}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(8),
+        "a hook stays fast: {elapsed:?}"
+    );
+}

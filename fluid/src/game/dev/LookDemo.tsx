@@ -34,6 +34,10 @@
  * `CURIO <KIND>` once it lands; an unknown kind is ignored, same as an
  * absent `?curio=`.
  *
+ * `?thud=<seconds>`, read only alongside `?curio=water-cup`, holds the room's
+ * time at that many seconds for the cup's rings (`ripple.ts`), for a still of
+ * them at a thud or between two. The room's other lights and pictures run on.
+ *
  * `?prop=<kind>` (2.6d C20) does the same for a rare prop kind, the poster,
  * the canisters, the tower, the console or the marked crate
  * (`roomWithForcedProp`), so one can be judged in a real room although it
@@ -155,6 +159,7 @@ export default function LookDemo() {
     const curio = curioFor(params);
     const prop = propFor(params);
     const at = params.get("at") ?? undefined;
+    const thud = Number(params.get("thud") ?? NaN);
     const { session, stop } = startDemo(canvas, sink, {
       forceRgba8: params.get("bloom") === "rgba8",
       openFluid,
@@ -164,6 +169,7 @@ export default function LookDemo() {
       ...(curio === undefined ? {} : { curio }),
       ...(prop === undefined ? {} : { prop }),
       ...(at === undefined ? {} : { at }),
+      ...(Number.isFinite(thud) ? { thud } : {}),
     });
     sessionRef.current = session;
     return () => {

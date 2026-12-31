@@ -332,7 +332,7 @@ The token of a subscription is yours and for your own use (see [Legal and compli
 
 You need Docker 28 or newer and a Crystalline server that answers with https on port 443 and has `auth.mcp` on. Another port does not work, because the proxy opens port 443 only.
 
-1. Get the folder. It is part of the repository, so clone it at the tag of a release: `git clone --depth 1 --branch v0.42.1 https://github.com/jordiboehme/crystalline.git`. Keep `examples/runner/` beside `examples/docker-claude/`, because the runner image is built from it.
+1. Get the folder. It is part of the repository, so clone it at the tag of a release: `git clone --depth 1 --branch v0.43.0 https://github.com/jordiboehme/crystalline.git`. Keep `examples/runner/` beside `examples/docker-claude/`, because the runner image is built from it.
 2. On the server, make an agent of the loops: `crystalline agents add home-runner --loops reflect,evolve`. It prints its `cag_` token once.
 3. On a machine with a browser, run `claude setup-token`. It prints a token for your subscription.
 4. In `examples/docker-claude/`, make a folder for the two tokens with `mkdir -m 700 secrets`. Save them as `secrets/crystalline-token` and `secrets/claude-token` and run `chmod 644` on both files. The user in the containers must be able to read the files, and the folder keeps the other users of the machine out.

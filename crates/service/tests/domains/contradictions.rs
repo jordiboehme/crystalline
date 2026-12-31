@@ -839,6 +839,26 @@ impl ContradictionScorer for OnMetal {
     }
 }
 
+/// `crystalline gpu status` reads these names from the running daemon
+/// (`daemon_models` in the CLI's `gpu.rs`). A new name here is silent there:
+/// the model is then missing from its list.
+#[tokio::test]
+async fn the_status_keeps_the_names_that_gpu_status_reads() {
+    let loads = Arc::new(AtomicUsize::new(0));
+    let (_tmp, engine) = engine_with(loader_of(Arc::new(OnMetal(stub())), loads)).await;
+    set(&engine, "evolve.contradictions", "full").await;
+    three(&engine).await;
+    engine.score_contradictions().await.unwrap();
+    let status = engine.status_report().await.unwrap();
+    assert!(status["embeddings"]["active_model"].is_string(), "{status}");
+    assert!(
+        status["embeddings"].get("device").is_some(),
+        "null without a local model, and there: {status}"
+    );
+    assert!(status["contradictions"]["model"].is_string(), "{status}");
+    assert_eq!(status["contradictions"]["device"], "metal", "{status}");
+}
+
 /// The status block names the device of the model in memory, the way the
 /// embeddings line does, and nothing while no model is loaded: before the
 /// first pass, after the idle drop, and for a scorer that runs no model.
@@ -868,6 +888,68 @@ async fn the_status_names_the_device_only_while_the_model_is_loaded() {
         status["device"].is_null(),
         "the stub runs no model: {status}"
     );
+}
+
+/// A scorer whose end takes until it is let go, two seconds at most: the last
+/// model on a graphics card closes the card and writes a note to disk.
+struct SlowToGo {
+    scorer: Arc<StubScorer>,
+    let_go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    gone: Arc<AtomicUsize>,
+}
+
+impl ContradictionScorer for SlowToGo {
+    fn score(&self, pairs: &[(String, String)]) -> crystalline_index::Result<Vec<f32>> {
+        self.scorer.score(pairs)
+    }
+    fn model_repo(&self) -> &str {
+        self.scorer.model_repo()
+    }
+}
+
+impl Drop for SlowToGo {
+    fn drop(&mut self) {
+        let wait = std::time::Duration::from_secs(2);
+        let _ = self.let_go.get_mut().unwrap().recv_timeout(wait);
+        self.gone.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn the_status_answers_while_a_model_is_on_its_way_out() {
+    let now = tokio::time::Instant::now();
+    for off in [false, true] {
+        let gone = Arc::new(AtomicUsize::new(0));
+        let (let_go, wait) = std::sync::mpsc::channel();
+        let scorer: Arc<dyn ContradictionScorer> = Arc::new(SlowToGo {
+            scorer: stub(),
+            let_go: std::sync::Mutex::new(wait),
+            gone: gone.clone(),
+        });
+        // Only the engine holds the scorer after the load.
+        let once = std::sync::Mutex::new(Some(scorer));
+        let loader: ScorerLoader = Arc::new(move |_: &'static NliModel| {
+            ready(Ok(once.lock().unwrap().take().expect("one load")))
+        });
+        let (_tmp, engine) = engine_with(loader).await;
+        set(&engine, "evolve.contradictions", "full").await;
+        three(&engine).await;
+        engine.score_contradictions().await.unwrap();
+        assert!(engine.contradiction_scorer_loaded());
+        if off {
+            set(&engine, "evolve.contradictions", "off").await;
+            engine.score_contradictions().await.unwrap();
+        } else {
+            engine.drop_idle_scorer_at(now + NLI_IDLE_DROP * 2);
+        }
+        assert!(!engine.contradiction_scorer_loaded());
+        engine.contradictions_status().await.unwrap();
+        assert_eq!(gone.load(Ordering::SeqCst), 0, "off: {off}");
+        let_go.send(()).unwrap();
+        while gone.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -2684,6 +2766,7 @@ fn no_floor(cfg: &mut GlobalConfig) {
         region: None,
         dimensions: None,
         background_requests_per_minute: None,
+        acceleration: Default::default(),
     });
 }
 

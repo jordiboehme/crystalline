@@ -27,9 +27,9 @@ import {
   type Part,
 } from "../../modelChecks";
 import { yawed } from "../common";
-import { MARK_PROUD, textRows } from "../heroes/pixels";
+import { textRows, widened } from "../heroes/pixels";
 import { MARKS } from "../marks";
-import { curioHalf } from "./common";
+import { curioHalf, facetRgb } from "./common";
 import { buildCurio, buildCurioMesh } from "./index";
 import {
   COVER,
@@ -53,6 +53,7 @@ import {
   FLOPPY_PRINT,
   FLOPPY_PRINTED,
   FLOPPY_SHUTTER,
+  FLOPPY_WIDE,
   OPEN_BOX,
   PIZZA,
   PIZZA_LID,
@@ -61,6 +62,7 @@ import {
   SHEET_TURNS,
   STACK_PAPER,
   STACK_TURNS,
+  TICKET_FRAME,
   TICKET_INK,
   TICKET_SLOTS,
 } from "./office";
@@ -120,10 +122,14 @@ describe("the office models", () => {
     // Mutation caught: the label mirrored or turned about, the writing
     // off the label or floating over it, or under the 1 mm floor.
     const parts = partsOf("floppy-disk");
-    const ink = tinted(parts, FLOPPY_INK);
+    const ink = tinted(parts, facetRgb(FLOPPY_INK));
     expect(ink.length).toBeGreaterThan(0);
     const { rows, px } = cellsOf(ink, (q) => [q[0], q[1]]);
-    expect(rows).toEqual(trimmed(textRows(MARKS.floppyLabel)));
+    expect(rows).toEqual(
+      trimmed(
+        widened(MARKS.floppyLabel, textRows(MARKS.floppyLabel), FLOPPY_WIDE),
+      ),
+    );
     expect(px).toBeGreaterThanOrEqual(0.001 - 1e-9);
     const l = FLOPPY.label;
     for (const q of pointsOf(ink)) {
@@ -133,7 +139,7 @@ describe("the office models", () => {
       expect(q[1]).toBeLessThanOrEqual(l.d1 + 1e-9);
     }
     const hs = pointsOf(ink).map((q) => q[2]);
-    expect(Math.min(...hs)).toBeCloseTo(FLOPPY.labelTop, 9);
+    expect(Math.min(...hs)).toBeCloseTo(curioHalf("floppy-disk", 0).top, 9);
     expect(Math.max(...hs)).toBeCloseTo(curioHalf("floppy-disk", 0).top, 9);
     // The label is white and lies in front of the shutter's back quarter.
     expect(tinted(parts, FLOPPY_LABEL)).toHaveLength(1);
@@ -145,9 +151,9 @@ describe("the office models", () => {
     // or the print under the 1 mm floor. v0 keeps its handwriting alone.
     const v0 = partsOf("floppy-disk", 0);
     expect(tinted(v0, FLOPPY_BAND)).toHaveLength(0);
-    expect(tinted(v0, FLOPPY_PRINT)).toHaveLength(0);
+    expect(tinted(v0, facetRgb(FLOPPY_PRINT))).toHaveLength(0);
     const parts = partsOf("floppy-disk", 1);
-    expect(tinted(parts, FLOPPY_INK)).toHaveLength(0);
+    expect(tinted(parts, facetRgb(FLOPPY_INK))).toHaveLength(0);
     const l = FLOPPY.label;
     const p = FLOPPY_PRINTED;
     const band = tinted(parts, FLOPPY_BAND);
@@ -156,7 +162,7 @@ describe("the office models", () => {
     const white = tinted(parts, FLOPPY_LABEL);
     expect(white).toHaveLength(1);
     expect(within(white, [l.a0, l.a1, p.band, l.d1])).toHaveLength(1);
-    const print = tinted(parts, FLOPPY_PRINT);
+    const print = tinted(parts, facetRgb(FLOPPY_PRINT));
     const name = within(print, [l.a0, l.a1, l.d0, p.band]);
     const version = within(print, [l.a0, l.a1, p.band, l.d1]);
     expect(name.length + version.length).toBe(print.length);
@@ -166,11 +172,13 @@ describe("the office models", () => {
     ] as const) {
       expect(line.length, text).toBeGreaterThan(0);
       const { rows, px } = cellsOf(line, (q) => [q[0], q[1]]);
-      expect(rows, text).toEqual(trimmed(textRows(text)));
+      expect(rows, text).toEqual(
+        trimmed(widened(text, textRows(text), FLOPPY_WIDE)),
+      );
       expect(px, text).toBeGreaterThanOrEqual(0.001 - 1e-9);
     }
     const hs = pointsOf(print).map((q) => q[2]);
-    expect(Math.min(...hs)).toBeCloseTo(FLOPPY.labelTop, 9);
+    expect(Math.min(...hs)).toBeCloseTo(curioHalf("floppy-disk", 0).top, 9);
     expect(Math.max(...hs)).toBeCloseTo(curioHalf("floppy-disk", 1).top, 9);
   });
 
@@ -270,14 +278,14 @@ describe("the office models", () => {
     const label = tinted(parts, DISK_LABEL);
     expect(label).toHaveLength(1);
     expect(within(label, [l.a0, l.a1, l.d0, l.d1])).toHaveLength(1);
-    const print = tinted(parts, DISK_PRINT);
+    const print = tinted(parts, facetRgb(DISK_PRINT));
     expect(print.length).toBeGreaterThan(0);
     expect(within(print, [l.a0, l.a1, l.d0, l.d1])).toHaveLength(print.length);
     const { rows, px } = cellsOf(print, (q) => [q[0], q[1]]);
     expect(rows).toEqual(trimmed(textRows(MARKS.diskLabel)));
     expect(px).toBeGreaterThanOrEqual(0.001 - 1e-9);
     const hs = pointsOf(print).map((q) => q[2]);
-    expect(Math.min(...hs)).toBeCloseTo(DISK.labelTop, 9);
+    expect(Math.min(...hs)).toBeCloseTo(top, 9);
     expect(Math.max(...hs)).toBeCloseTo(top, 9);
     const globe = tinted(parts, DISK_GLOBE);
     expect(globe).toHaveLength(1);
@@ -291,15 +299,15 @@ describe("the office models", () => {
       const top = v + 1;
       const turn = STACK_TURNS[v] ?? 0;
       const parts = partsOf("pizza-box", v, yawed(ORIGIN, 0, 0, turn));
-      const ink = tinted(parts, PIZZA_PRINT);
+      const ink = tinted(parts, facetRgb(PIZZA_PRINT));
       expect(ink.length, `v${String(v)}`).toBeGreaterThan(0);
       const { rows } = cellsOf(ink, (q) => [q[0], q[1]]);
       expect(rows, `v${String(v)}`).toEqual(trimmed(textRows(MARKS.pizzaLid)));
       const hs = pointsOf(ink).map((q) => q[2]);
-      expect(Math.min(...hs)).toBeCloseTo(top * PIZZA.height - MARK_PROUD, 9);
+      expect(Math.min(...hs)).toBeCloseTo(top * PIZZA.height, 9);
       expect(Math.max(...hs)).toBeCloseTo(top * PIZZA.height, 9);
-      // One lid per box.
-      expect(tinted(parts, PIZZA_LID), `v${String(v)}`).toHaveLength(top);
+      // One lid and its flap per box.
+      expect(tinted(parts, PIZZA_LID), `v${String(v)}`).toHaveLength(2 * top);
     }
   });
 
@@ -308,7 +316,7 @@ describe("the office models", () => {
     // of the tray, the print on the open lid.
     const parts = partsOf("pizza-box", 3);
     expect(tinted(parts, PIZZA_SLICE)).toHaveLength(1);
-    expect(tinted(parts, PIZZA_PRINT)).toHaveLength(0);
+    expect(tinted(parts, facetRgb(PIZZA_PRINT))).toHaveLength(0);
     const lid = pointsOf(tinted(parts, PIZZA_LID));
     expect(Math.max(...lid.map((q) => q[2]))).toBeCloseTo(
       curioHalf("pizza-box", 3).top,
@@ -324,11 +332,26 @@ describe("the office models", () => {
     expect(Math.max(...slice.map((q) => q[2]))).toBeLessThan(OPEN_BOX.trayTop);
   });
 
+  it("prints the ticket's numbers and the frame at one height, close over the paper", () => {
+    // Mutation caught: the numbers higher than the frame, which shifts them
+    // into it and into the band as soon as one looks at a slant.
+    const parts = partsOf("lottery-ticket");
+    const heights = (c: Rgb) => [
+      ...new Set(
+        tinted(parts, facetRgb(c)).flatMap((p) => p.points.map((q) => q[2])),
+      ),
+    ];
+    const ink = heights(TICKET_INK);
+    expect(ink).toHaveLength(1);
+    expect(heights(TICKET_FRAME)).toEqual(ink);
+    expect(ink[0]).toBeLessThan(0.0013);
+  });
+
   it("sets the ticket's six numbers in two rows of three, in order", () => {
     // Mutation caught: the numbers out of order, a row reversed, a number
     // mirrored, the rows swapped, a number set at its own pixel.
     const parts = partsOf("lottery-ticket");
-    const ink = tinted(parts, TICKET_INK);
+    const ink = tinted(parts, facetRgb(TICKET_INK));
     expect(TICKET_SLOTS).toHaveLength(MARKS.numbers.length);
     const sizes = new Set<number>();
     MARKS.numbers.forEach((n, i) => {
@@ -390,7 +413,7 @@ describe("the office models", () => {
     // under the 1 mm floor, the date word moved off its line, or its rule
     // dropped.
     const parts = sheetsOf(0);
-    const print = tinted(parts, COVER_PRINT);
+    const print = tinted(parts, facetRgb(COVER_PRINT));
     const title = within(print, COVER.title);
     const date = within(print, COVER.date);
     expect(title.length + date.length).toBe(print.length);
@@ -411,15 +434,19 @@ describe("the office models", () => {
     // The rule after it: starting right of the word, along its foot.
     const foot = Math.max(...pointsOf(date).map((q) => q[1]));
     const right = Math.max(...pointsOf(date).map((q) => q[0]));
-    const rules = tinted(parts, COVER_RULE).filter((p) => {
+    const rules = tinted(parts, facetRgb(COVER_RULE)).filter((p) => {
       const ds = p.points.map((q) => q[1]);
       const as = p.points.map((q) => q[0]);
       return Math.abs(Math.max(...ds) - foot) < 1e-9 && Math.min(...as) > right;
     });
-    expect(rules).toHaveLength(1);
+    // One rule, of two pieces.
+    expect(rules).toHaveLength(2);
     // Every print and rule lies on the top sheet, up to the catalogue's top.
     const top = curioHalf("report-sheets", 0).top;
-    for (const q of pointsOf([...print, ...tinted(parts, COVER_RULE)])) {
+    for (const q of pointsOf([
+      ...print,
+      ...tinted(parts, facetRgb(COVER_RULE)),
+    ])) {
       expect(q[2]).toBeGreaterThanOrEqual(top - COVER.print - 1e-9);
       expect(q[2]).toBeLessThanOrEqual(top + 1e-9);
     }
@@ -431,8 +458,9 @@ describe("the office models", () => {
     expect(a0).toBeGreaterThan(0);
     expect(d0).toBeGreaterThan(COVER.depth / 4);
     const parts = sheetsOf(0);
-    const box = within(tinted(parts, COVER_RULE), COVER.stamp);
-    expect(box).toHaveLength(4);
+    const box = within(tinted(parts, facetRgb(COVER_RULE)), COVER.stamp);
+    // Four strips of two pieces each.
+    expect(box).toHaveLength(8);
     for (const p of box) {
       const as = p.points.map((q) => q[0]);
       const ds = p.points.map((q) => q[1]);
@@ -448,7 +476,9 @@ describe("the office models", () => {
     expect(Math.min(...all.map((q) => q[1]))).toBeCloseTo(d0, 9);
     expect(Math.max(...all.map((q) => q[1]))).toBeCloseTo(d1, 9);
     // Nothing else is printed inside it.
-    expect(within(tinted(parts, COVER_PRINT), COVER.stamp)).toHaveLength(0);
+    expect(
+      within(tinted(parts, facetRgb(COVER_PRINT)), COVER.stamp),
+    ).toHaveLength(0);
   });
 
   it("puts the cover sheet on top of each stack alone, the stacks askew inside their box", () => {
@@ -461,7 +491,7 @@ describe("the office models", () => {
       expect(tinted(parts, STACK_PAPER), `v${String(v)}`).toHaveLength(
         SHEET_TURNS[v]?.length ?? -1,
       );
-      const print = tinted(parts, COVER_PRINT);
+      const print = tinted(parts, facetRgb(COVER_PRINT));
       expect(print.length).toBeGreaterThan(0);
       const { rows } = cellsOf(within(print, COVER.title), (q) => [q[0], q[1]]);
       expect(rows, `v${String(v)}`).toEqual(
@@ -487,21 +517,20 @@ describe("the office models", () => {
     }
   });
 
-  it("keeps every report sheet variant under 1000 triangles", () => {
-    // Mutation caught: a print laid run by run instead of merged.
-    for (let v = 0; v < 3; v++)
-      expect(triangles("report-sheets", v), `v${String(v)}`).toBeLessThan(1000);
-  });
-
-  it("keeps the floppy under 800 triangles (its second label under 1350), the ticket under 650, every pizza box under 900 and the 5.25 inch disk under 800", () => {
-    // Every print is thin boxes on a face that looks up (12 triangles a
-    // piece), which no budget under the label's own 56 pieces could hold.
-    // Mutation caught: a print laid run by run instead of merged.
-    expect(triangles("floppy-disk")).toBeLessThan(800);
-    expect(triangles("floppy-disk", 1)).toBeLessThan(1350);
-    expect(triangles("disk-525")).toBeLessThan(800);
-    expect(triangles("lottery-ticket")).toBeLessThan(650);
-    for (let v = 0; v < 4; v++)
-      expect(triangles("pizza-box", v), `v${String(v)}`).toBeLessThan(900);
+  it("lays every print in merged pieces: few triangles for each kind and variant", () => {
+    // Mutation caught: a print laid run by run (`pixelRuns`) instead of
+    // merged (`pixelRects`), in any row but the open pizza box, which
+    // carries no print.
+    const limits = [
+      ["report-sheets", [190, 225, 300]],
+      ["floppy-disk", [230, 370]],
+      ["disk-525", [592]],
+      ["lottery-ticket", [157]],
+      ["pizza-box", [228, 264, 300, 420]],
+    ] as const satisfies readonly (readonly [CurioKind, readonly number[]])[];
+    for (const [kind, most] of limits)
+      most.forEach((n, v) => {
+        expect(triangles(kind, v), `${kind} v${String(v)}`).toBeLessThan(n);
+      });
   });
 });

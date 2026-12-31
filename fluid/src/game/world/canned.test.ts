@@ -20,6 +20,7 @@ import {
   propFootprint,
 } from "./footprints";
 import {
+  HANGAR_HERO_KINDS,
   HERO_CATALOGUE,
   HERO_KINDS,
   faceCentre,
@@ -49,7 +50,11 @@ import {
 } from "./sites";
 import { spotView } from "../dev/spots";
 import {
+  CANNED_DECK,
+  CANNED_HANGAR,
   GALLERY_HALL_PROPS,
+  cannedDeckRoom,
+  cannedHangarRoom,
   galleryRoom,
   heroHallRoom,
   liftsHallRoom,
@@ -64,6 +69,7 @@ import { VARIANT_COUNTS } from "./variants";
 import { ACCENT_STRIPE } from "../render/geometry";
 import { DECAL_TILES } from "../render/textures";
 import { bayNumber, deckNumber } from "./decals";
+import { generateDeck } from "./deck";
 import { escapeFits } from "./escape";
 import { CELL } from "./units";
 import type {
@@ -542,7 +548,9 @@ describe("heroHallRoom", () => {
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     const expected = new Map<string, number>();
-    for (const kind of HERO_KINDS)
+    // The hangar kinds are too tall for this hall: the canned hangar shows
+    // them.
+    for (const kind of HERO_KINDS.filter((k) => !HANGAR_HERO_KINDS.includes(k)))
       for (let variant = 0; variant < HERO_CATALOGUE[kind].variants; variant++)
         expected.set(`${kind}:${String(variant)}`, 1);
     expect(counts).toEqual(expected);
@@ -600,10 +608,10 @@ describe("heroHallRoom", () => {
     // Mutation caught: a table or the island moved into a hero's reserve
     // or onto a lane (the entrance lane up column 11), or two pieces
     // overlapping.
-    expect(hall.decor.filter((d) => d.kind === "round-table")).toHaveLength(4);
+    expect(hall.decor.filter((d) => d.kind === "round-table")).toHaveLength(5);
     expect(hall.decor.filter((d) => d.kind === "lab-island")).toHaveLength(1);
     const tables = hall.decor;
-    expect(tables).toHaveLength(5);
+    expect(tables).toHaveLength(6);
     const reserve = heroReserve(hall.heroes).boxes;
     const heroBoxes = hall.heroes.flatMap((h) => {
       const blocker = heroBlocker(h);
@@ -704,6 +712,60 @@ describe("heroHallRoom", () => {
     // one (the gun bench, the first round table's places 1 and 3, the
     // pizza boxes) has nothing to compare.
     expect(rowsChecked).toBe(7);
+  });
+});
+
+describe("the canned hangar and the canned deck as the gallery shows them", () => {
+  it("stands every hangar hero in the canned hangar, whatever its seed draws", () => {
+    // Mutation caught: the hall left to the seed, or its own heroes dropped.
+    const room = cannedHangarRoom();
+    const plain = generateDeck(CANNED_HANGAR, 0);
+    const isPad = (h: Hero) => HANGAR_HERO_KINDS.includes(h.kind);
+    expect(
+      room.heroes
+        .filter(isPad)
+        .map((h) => h.kind)
+        .sort(),
+    ).toEqual([...HANGAR_HERO_KINDS].sort());
+    expect(room.heroes.filter((h) => !isPad(h))).toEqual(
+      plain.heroes.filter((h) => !isPad(h)),
+    );
+    expect(room.fixtures).toEqual(plain.fixtures);
+    expect(cannedHangarRoom()).toEqual(room);
+    for (const h of room.heroes)
+      for (const p of room.props) {
+        const foot = propFootprint(p);
+        if (foot !== null)
+          expect(overlaps(foot, heroFootprint(h)), `${h.kind} ${p.kind}`).toBe(
+            false,
+          );
+      }
+  });
+
+  it("stands one snow screen on either section of the canned deck, clear of its lane", () => {
+    // Mutation caught: the gallery's deck left without the screen, since the
+    // canned folder is no root.
+    for (const section of [0, 1]) {
+      const room = cannedDeckRoom(section);
+      const plain = generateDeck(CANNED_DECK, section);
+      const screens = room.heroes.filter((h) => h.kind === "snow-screen");
+      expect(screens).toHaveLength(1);
+      expect(room.heroes.filter((h) => h.kind !== "snow-screen")).toEqual(
+        plain.heroes,
+      );
+      const lane = {
+        x0: room.entrance.x * CELL,
+        x1: (room.entrance.x + 1) * CELL,
+        z0: 0,
+        z1: room.depth * CELL,
+      };
+      for (const h of screens)
+        expect(overlaps(heroFootprint(h), lane)).toBe(false);
+      for (const p of room.props) {
+        const foot = propFootprint(p);
+        if (foot !== null) expect(overlaps(foot, lane), p.kind).toBe(false);
+      }
+    }
   });
 });
 

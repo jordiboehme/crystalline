@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.42.1"
+version = "0.43.0"
 authors = ["Jordi Böhme <jordi@boehme-lopez.de>"]
 edition = "2024"
 license = "MPL-2.0"
@@ -37,6 +37,11 @@ clap = { version = "4.6.10", features = ["derive"] }
 tokio = { version = "1.55.0", features = ["full"] }
 rmcp = "3.17.0"
 turso = "0.8.3"
+# The evolve sweep's pairwise passes in crates/index run on a pool of their
+# own (crates/index/src/sweep/pool.rs) with half the threads of the global one,
+# which the embedding model uses. `RAYON_NUM_THREADS` or the cores the process
+# may use size the global one.
+rayon = "1.12.0"
 # The allocator turso installs as the global one (its default `mimalloc`
 # feature), reached directly only for `mi_collect` on the read connections'
 # threads (crates/index/src/reader.rs). Kept at the version turso's mimalloc
@@ -212,6 +217,14 @@ futures = "0.3.34"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# The list of graphics cards (DXGI) and Direct3D 12 on Windows, for the
+# optional GPU add-on.
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+# ONNX Runtime for the optional GPU add-on on Windows x64. `load-dynamic`
+# links nothing: the library is loaded from the installed add-on at run time.
+# `api-24` refuses a library older than 1.24; the add-on has 1.32. No download
+# feature is on.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
 
 # GitHub collaboration (crates/remote): plain-text three-way merge, the
 # GitHub-issued token in the OS keychain and repository tarball extraction.

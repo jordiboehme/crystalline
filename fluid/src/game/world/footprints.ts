@@ -3,9 +3,10 @@
  * with, what the detailed models must stay inside and what the generator
  * keeps clear when it puts up scaffolding, places heroes or dresses a room.
  * The things are fixtures, decor, floor props and the hero props
- * (`FOOTPRINTS.hero`, `heroFootprint`, `heroBlocker`), whose sizes stand
- * apart from the floor props' so `MAX_FLOOR_PROP` stays true of every
- * floor prop kind (H2). The three hovering heroes' lifts (`HERO_LIFT`,
+ * (`FOOTPRINTS.hero`, `heroFootprint`; `heroBlockers` is what blocks), whose
+ * sizes stand apart from the floor props' so `MAX_FLOOR_PROP` stays true of every
+ * floor prop kind (H2). The three hovering heroes' lifts and the hanging
+ * one's (`HERO_LIFT`,
  * `heroLift`, C4) live here too, since collision reads them: a hero lifted
  * to `HERO_WALK_UNDER` or more hangs over the player's head and does not
  * block.
@@ -224,7 +225,12 @@ export const FOOTPRINTS: Footprints = {
       { width: 1.0, depth: 0.8 },
       { width: 0.8, depth: 0.7 },
     ],
-    "designer-tower": [{ width: 0.25, depth: 0.43 }],
+    // Variant 1 is the tower and, on the side away from its desk, a small
+    // table with a monitor.
+    "designer-tower": [
+      { width: 0.25, depth: 0.43 },
+      { width: 0.95, depth: 0.45 },
+    ],
     "gravity-console": [{ width: 0.6, depth: 0.5 }],
     "marked-crate": [
       { width: 1.0, depth: 0.8 },
@@ -276,6 +282,16 @@ export const FOOTPRINTS: Footprints = {
       { width: 3.0, depth: 0.8 },
       { width: 3.0, depth: 0.8 },
     ],
+    "snow-screen": [{ width: 0.9, depth: 0.6 }],
+    "gold-chest": [
+      { width: 2.2, depth: 0.95 },
+      { width: 1.8, depth: 1.25 },
+    ],
+    "hanging-eye": [{ width: 3.2, depth: 3.2 }],
+    "steel-skeleton": [{ width: 0.8, depth: 0.5 }],
+    "arm-case": [{ width: 0.5, depth: 0.5 }],
+    "sphere-ship": [{ width: 9.0, depth: 9.0 }],
+    "recruit-fighter": [{ width: 10.0, depth: 12.5 }],
   },
 };
 
@@ -430,20 +446,29 @@ export const HERO_FOOTING = {
   turntable: "free",
   camera: "free",
   "neon-bike": "free",
+  "snow-screen": "backed",
+  "gold-chest": "free",
+  "hanging-eye": "free",
+  "steel-skeleton": "free",
+  "arm-case": "free",
+  "sphere-ship": "free",
+  "recruit-fighter": "free",
 } as const satisfies Record<HeroKind, "flush" | "backed" | "free">;
 
 /**
  * The heroes that hover (C4): each one's underside, in metres above the
  * floor. Its mesh is built at that height (the instance still stands at
  * `y` 0), the model test's float check starts from it (`looseParts`'
- * `floor`), and its lowest vertex is exactly this height. These three
+ * `floor`), and its lowest vertex is exactly this height. These four
  * are the only exceptions to the float check, and `heroes.test.ts` names
- * them, so a fourth is a conscious change.
+ * them, so a fifth is a conscious change. The fourth does not hover but
+ * hangs, from a hangar's ceiling.
  */
 export const HERO_LIFT = {
   "question-block": 2.3,
   hoverboard: 0.25,
   "flying-cloud": 0.4,
+  "hanging-eye": 3.4,
 } as const satisfies Partial<Record<HeroKind, number>>;
 
 /** A hero kind that hovers. */
@@ -460,8 +485,8 @@ export function heroLift(kind: HeroKind): number {
 /**
  * The lift from which a hero hangs over a walking player's head and
  * stops blocking (C5), in metres: well over the eye (1.6 m) and a head.
- * Only the question block (2.3) reaches it; the hoverboard and the cloud
- * block by their footprint.
+ * Only the question block (2.3) and the hanging one (3.4) reach it; the
+ * hoverboard and the cloud block by their footprint.
  */
 export const HERO_WALK_UNDER = 2.0;
 
@@ -580,9 +605,43 @@ export function heroFootprint(h: Hero, depth?: number): Box {
 }
 
 /**
- * What the player collides with: `heroFootprint`, or null for a flush
- * hero and for one that hovers over the player's head (`heroLift` at
- * least `HERO_WALK_UNDER`, C5).
+ * The heroes that stand on a few legs with room to walk between them: the
+ * parts of each that come down lower than `HERO_WALK_UNDER`, as rectangles
+ * in its own terms (`turnedBox`), which block in place of its footprint. Its
+ * footprint still keeps the furniture out from under it. The recruit's
+ * fighter: its two lower engines and the low corner of the rim beside each.
+ */
+const HERO_SOLIDS: Partial<
+  Record<
+    HeroKind,
+    readonly { a0: number; a1: number; d0: number; d1: number }[]
+  >
+> = {
+  "recruit-fighter": [
+    { a0: -3.55, a1: -1.9, d0: -4.9, d1: 0.75 },
+    { a0: 1.9, a1: 3.55, d0: -4.9, d1: 0.75 },
+    { a0: -4.35, a1: -3.5, d0: -5.0, d1: -1.4 },
+    { a0: 3.5, a1: 4.35, d0: -5.0, d1: -1.4 },
+  ],
+};
+
+/**
+ * What the player collides with: the parts of a hero a player walks under
+ * (`HERO_SOLIDS`), else its one box (`heroBlocker`), if it has one.
+ */
+export function heroBlockers(h: Hero): Box[] {
+  const solids = HERO_SOLIDS[h.kind];
+  if (solids !== undefined)
+    return solids.map((r) => turnedBox(h.x, h.y, h.turn, r));
+  const box = heroBlocker(h);
+  return box === null ? [] : [box];
+}
+
+/**
+ * A hero's whole footprint as one box, wider than what blocks the player
+ * under a hero in `HERO_SOLIDS` (`heroBlockers`): `heroFootprint`, or null
+ * for a flush hero and for one that hovers over the player's head
+ * (`heroLift` at least `HERO_WALK_UNDER`, C5).
  */
 export function heroBlocker(h: Hero): Box | null {
   if (HERO_FOOTING[h.kind] === "flush") return null;

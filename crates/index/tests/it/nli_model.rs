@@ -24,7 +24,7 @@
 use crystalline_index::nli::local::LocalNli;
 use crystalline_index::nli::{ContradictionScorer, NLI_MODELS, NliProfile, nli_model};
 use crystalline_index::sweep::{CONTRADICTION_STORE_FLOOR, ORDER_AGGREGATION};
-use crystalline_index::{ACCELERATION_ENV, CpuReason, DeviceKind, DeviceReport};
+use crystalline_index::{ACCELERATION_ENV, CpuReason, DeviceKind, DeviceReport, OffBy};
 
 /// Whether the real-model tests run. Asked for without a dedicated model
 /// directory, they fail loudly rather than download into the user's cache.
@@ -54,7 +54,11 @@ fn expected_device(nli: &LocalNli) -> DeviceReport {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         if off {
             assert_eq!(device.kind, DeviceKind::Cpu, "{device}");
-            assert_eq!(device.reason, Some(CpuReason::Off), "{device}");
+            assert_eq!(
+                device.reason,
+                Some(CpuReason::Off(OffBy::Environment)),
+                "{device}"
+            );
         } else {
             assert_eq!(device, DeviceReport::metal(), "no silent CPU fallback");
         }

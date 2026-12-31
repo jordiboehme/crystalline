@@ -29,6 +29,7 @@
 //! rescoring of the candidate pairs above; a pair the two rules both reach is
 //! reported once, as `V201`.
 
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crystalline_core::similarity::{near_duplicate, normalize};
@@ -69,8 +70,11 @@ pub struct DuplicateClusters {
 /// [`SHINGLE_WORDS`] words, is skipped: below that length the Dice coefficient
 /// is noise and two short stubs would cluster on nothing.
 pub fn cluster_near_duplicates(bodies: &[&str], options: &SweepOptions) -> DuplicateClusters {
+    // Each body's and each pair's work stands alone, so it is spread over the
+    // pool. Collecting keeps the input order, so the result does not depend on
+    // the number of threads.
     let normalized: Vec<Option<String>> = bodies
-        .iter()
+        .par_iter()
         .map(|b| {
             let text = normalize(b);
             if text.chars().count() < options.min_dup_body_chars {
@@ -82,7 +86,7 @@ pub fn cluster_near_duplicates(bodies: &[&str], options: &SweepOptions) -> Dupli
         .collect();
 
     let signatures: Vec<Option<Vec<u64>>> = normalized
-        .iter()
+        .par_iter()
         .map(|t| {
             t.as_deref()
                 .and_then(|t| minhash(t, options.minhash_hashes))
@@ -94,14 +98,18 @@ pub fn cluster_near_duplicates(bodies: &[&str], options: &SweepOptions) -> Dupli
     let pairs = candidate_pairs(&buckets, options, &mut out);
     out.candidate_pairs = pairs.len();
 
+    let pairs: Vec<(usize, usize)> = pairs.into_iter().collect();
+    let duplicates: Vec<(usize, usize)> = pairs
+        .par_iter()
+        .copied()
+        .filter(|&(a, b)| match (&normalized[a], &normalized[b]) {
+            (Some(ta), Some(tb)) => near_duplicate(ta, tb, options.dup_threshold).is_some(),
+            _ => false,
+        })
+        .collect();
     let mut uf = UnionFind::new(bodies.len());
-    for (a, b) in &pairs {
-        let (Some(ta), Some(tb)) = (&normalized[*a], &normalized[*b]) else {
-            continue;
-        };
-        if near_duplicate(ta, tb, options.dup_threshold).is_some() {
-            uf.union(*a, *b);
-        }
+    for (a, b) in duplicates {
+        uf.union(a, b);
     }
 
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -411,6 +419,44 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(cluster(&bodies), first);
         }
+    }
+
+    #[test]
+    fn clustering_is_the_same_on_any_number_of_threads() {
+        // Forty subjects with words of their own, each with an exact copy and
+        // an edited one.
+        let bodies: Vec<String> = (0..120)
+            .map(|i| {
+                let words: Vec<String> = (0..60)
+                    .map(|k| format!("w{}x{}", i % 40, k * k % 37))
+                    .collect();
+                let edit = if i < 80 { "" } else { " and a line more" };
+                format!("{}{edit}", words.join(" "))
+            })
+            .collect();
+        let refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let on = |threads: usize, options: &SweepOptions| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| cluster_near_duplicates(&refs, options))
+        };
+        let whole = SweepOptions::default();
+        let capped = SweepOptions {
+            max_candidate_pairs: 25,
+            ..SweepOptions::default()
+        };
+        for (options, hits_cap) in [(&whole, false), (&capped, true)] {
+            let one = on(1, options);
+            assert_eq!(one.capped, hits_cap);
+            for threads in [3, 8] {
+                assert_eq!(on(threads, options), one, "{threads} threads");
+            }
+        }
+        let copies: Vec<Vec<usize>> = (0..40).map(|i| vec![i, i + 40, i + 80]).collect();
+        assert_eq!(on(1, &whole).clusters, copies);
+        assert!(!on(1, &capped).clusters.is_empty());
     }
 
     #[test]

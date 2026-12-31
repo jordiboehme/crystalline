@@ -100,6 +100,23 @@ pub(crate) fn contradiction_index(
     }
 }
 
+/// Fetch the files of `model` into the model cache at its pinned commit, with
+/// the usual notice and progress line. Loads nothing. A build without the
+/// `local-embeddings` feature refuses with [`NLI_FEATURE_MISSING`].
+pub async fn download_model(models_dir: &std::path::Path, model: &'static NliModel) -> Result<()> {
+    #[cfg(feature = "local-embeddings")]
+    {
+        local::download(models_dir, model).await
+    }
+    #[cfg(not(feature = "local-embeddings"))]
+    {
+        let _ = (models_dir, model);
+        Err(crate::error::IndexError::Unsupported(
+            NLI_FEATURE_MISSING.to_string(),
+        ))
+    }
+}
+
 /// Load `model`, downloading it on first use. A build without the
 /// `local-embeddings` feature refuses with [`NLI_FEATURE_MISSING`].
 #[cfg(feature = "local-embeddings")]

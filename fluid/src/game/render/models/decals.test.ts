@@ -212,9 +212,9 @@ function coplanarOverlap(p: Flat, q: Flat, tolerance: number): boolean {
   );
 }
 
-/** The derelict hub the cap cuts (`hub-4` since GAME_VERSION 5, `hub-3` before; the first over the cap with no tag of its own), at 160 decals. */
+/** The derelict hub the cap cuts (`hub-2` since GAME_VERSION 6, `hub-4` before; the first over the cap with no tag, scribble or plate of its own), at 160 decals. */
 const cappedHub = () =>
-  generateRoom({ ...CANNED_HUB, status: "archived", permalink: "hub-4" });
+  generateRoom({ ...CANNED_HUB, status: "archived", permalink: "hub-2" });
 
 describe("the decal recipe", () => {
   it("lifts every decal off its surface and maps it to its kind's tile (2.7 C21)", () => {
