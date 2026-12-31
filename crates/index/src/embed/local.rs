@@ -18,10 +18,13 @@
 //! the async runtime; the download itself is async and is awaited before that
 //! thread starts. A load
 //! failure of the pinned snapshot self-heals: that snapshot is removed and
-//! fetched once more before giving up.
+//! fetched once more before giving up. The move to the CPU after a GPU failure
+//! does the same, because it reads weights that a load on a graphics card
+//! never opened.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use candle_core::{DType, Device, Tensor};
@@ -318,7 +321,7 @@ async fn load_encoder_with(
     } = choice
     {
         let snapshot = files.snapshot_dir()?;
-        match build_on_blocking(files, model).await {
+        match build_on_blocking(files, model, None).await {
             Ok(encoder) => {
                 note_loaded_snapshot(&snapshot);
                 return Ok(encoder);
@@ -359,7 +362,8 @@ async fn load_pinned(
     files: HubFiles,
 ) -> Result<ModelSlot<Encoder>> {
     let snapshot = files.snapshot_dir()?;
-    match build_on_blocking(files, model).await {
+    let heal = Heal::new(client, cache_dir);
+    match build_on_blocking(files, model, Some(heal)).await {
         Ok(encoder) => {
             note_loaded_snapshot(&snapshot);
             Ok(encoder)
@@ -377,7 +381,8 @@ async fn load_pinned(
             remove_failed_pinned_snapshot(cache_dir, model, config::models_dir_is_user_provided());
             let files = ensure_files_with(client, cache_dir, model, true).await?;
             let snapshot = files.snapshot_dir()?;
-            let encoder = build_on_blocking(files, model).await?;
+            // This was the one download, so the slot does not do another.
+            let encoder = build_on_blocking(files, model, None).await?;
             note_loaded_snapshot(&snapshot);
             Ok(encoder)
         }
@@ -403,11 +408,13 @@ fn check_files(files: &HubFiles, model: &LocalModel) -> Result<String> {
 /// CPU's.
 ///
 /// The slot keeps the files to build the model once more on the CPU when the
-/// GPU fails after this load. That rebuild runs no warm-up and never reaches
-/// the self-heal: its error is returned to the call that needed it.
+/// GPU fails after this load. That rebuild runs no warm-up. With `heal` it
+/// may download the files again once, see [`rebuild`]; its error is returned
+/// to the call that needed it.
 async fn build_on_blocking(
     files: HubFiles,
     model: &'static LocalModel,
+    heal: Option<Heal>,
 ) -> Result<ModelSlot<Encoder>> {
     tokio::task::spawn_blocking(move || {
         let config_text = check_files(&files, model)?;
@@ -431,16 +438,78 @@ async fn build_on_blocking(
         #[cfg(not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")))]
         let loaded = first_that_works(EMBEDDING_MODEL, candle, last);
         let (encoder, report) = loaded?;
-        Ok(ModelSlot::new(
-            EMBEDDING_MODEL,
-            encoder,
-            report,
-            IndexError::Embedding,
-            move || build_encoder(&files, &config_text, model, &Device::Cpu),
-        ))
+        Ok(slot(encoder, report, files, config_text, model, heal))
     })
     .await
     .map_err(|e| IndexError::Embedding(format!("model load task failed: {e}")))?
+}
+
+/// The loaded encoder, with [`rebuild`] for the time when its GPU fails.
+fn slot(
+    encoder: Encoder,
+    report: DeviceReport,
+    files: HubFiles,
+    config_text: String,
+    model: &'static LocalModel,
+    heal: Option<Heal>,
+) -> ModelSlot<Encoder> {
+    ModelSlot::new(
+        EMBEDDING_MODEL,
+        encoder,
+        report,
+        IndexError::Embedding,
+        move || rebuild(&files, &config_text, model, heal.as_ref()),
+    )
+}
+
+/// What a later build needs to download the pinned snapshot again. Only for a
+/// slot that was loaded from that snapshot: an older one is never removed.
+struct Heal {
+    client: HFClient,
+    cache_dir: PathBuf,
+    runtime: tokio::runtime::Handle,
+    /// One download for each load of the model.
+    done: AtomicBool,
+}
+
+impl Heal {
+    fn new(client: &HFClient, cache_dir: &Path) -> Heal {
+        Heal {
+            client: client.clone(),
+            cache_dir: cache_dir.to_path_buf(),
+            runtime: tokio::runtime::Handle::current(),
+            done: AtomicBool::new(false),
+        }
+    }
+}
+
+/// The encoder on the CPU after its GPU failed. A graphics card has its own
+/// file of the model, so nobody may have read these weights yet. When they do
+/// not load, the pinned snapshot is removed and fetched again once, as in
+/// [`load_pinned`]. Runs on a blocking thread.
+fn rebuild(
+    files: &HubFiles,
+    config_text: &str,
+    model: &'static LocalModel,
+    heal: Option<&Heal>,
+) -> Result<Encoder> {
+    let build = |files: &HubFiles| build_encoder(files, config_text, model, &Device::Cpu);
+    let first = match build(files) {
+        Ok(encoder) => return Ok(encoder),
+        Err(error) => error,
+    };
+    let Some(heal) = heal.filter(|heal| !heal.done.swap(true, Ordering::SeqCst)) else {
+        return Err(first);
+    };
+    tracing::warn!(
+        model = model.id,
+        error = %first,
+        "the embedding model failed to load on the CPU; downloading it again once"
+    );
+    let user_dir = config::models_dir_is_user_provided();
+    remove_failed_pinned_snapshot(&heal.cache_dir, model, user_dir);
+    let fetch = ensure_files_with(&heal.client, &heal.cache_dir, model, true);
+    build(&heal.runtime.block_on(fetch)?)
 }
 
 /// The encoder from the first of these ways that works, or from `last`, and
@@ -1447,7 +1516,7 @@ mod tests {
         let older = "1111111111111111111111111111111111111111";
         cache_from_main(tmp.path(), granite, older);
         let files = HubFiles::from_snapshot(tmp.path(), &hub_repo(granite), older);
-        let err = build_on_blocking(files, granite)
+        let err = build_on_blocking(files, granite, None)
             .await
             .err()
             .unwrap()
@@ -1546,6 +1615,14 @@ mod tests {
     /// commit, then GET with the bytes), and counts the GETs. What it serves
     /// is not a model, so every build of it fails.
     fn serving_hub(revision: &'static str) -> (String, Arc<AtomicU64>) {
+        serving_hub_with(revision, |_| b"x".to_vec())
+    }
+
+    /// [`serving_hub`] with the content of each file by its name.
+    fn serving_hub_with(
+        revision: &'static str,
+        content: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    ) -> (String, Arc<AtomicU64>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let gets = Arc::new(AtomicU64::new(0));
@@ -1572,14 +1649,16 @@ mod tests {
                     use sha2::{Digest, Sha256};
                     crate::hex_lower(&Sha256::digest(file.as_bytes()))
                 };
+                let body = content(file);
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nETag: \"{etag}\"\r\nX-Repo-Commit: {revision}\r\n\
-                     Content-Length: 1\r\nConnection: close\r\n\r\n"
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
                 if line.starts_with("GET") {
                     counter.fetch_add(1, Ordering::SeqCst);
-                    let _ = stream.write_all(b"x");
+                    let _ = stream.write_all(&body);
                 }
             }
         });
@@ -1663,17 +1742,18 @@ mod tests {
     mod onnx_add_on {
         use std::cell::Cell;
         use std::path::Path;
-        use std::sync::LazyLock;
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{Arc, LazyLock};
 
         use candle_core::{DType, Device, Tensor};
         use candle_nn::VarBuilder;
 
         use super::super::onnx::{CARD_ATTENTION_BUDGET, Source, candidate, cls_vectors, load};
         use super::super::{
-            ATTENTION_BUDGET, Encoder, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
+            ATTENTION_BUDGET, Encoder, Heal, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
             embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
         };
+        use super::{serving_hub_with, test_client};
         use crate::device::{
             Candidate, CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, failed_at_runtime,
             load_on_best,
@@ -2168,6 +2248,91 @@ mod tests {
                 // The gate keeps it off the card, not a failure of the model.
                 assert_eq!(failed_at_runtime(WHAT), None);
             }
+        }
+
+        /// A model whose card fails later, beside weights that nobody has read
+        /// and that are damaged. `with_heal` says whether it came from the
+        /// pinned download.
+        async fn a_card_fails_beside_damaged_weights(
+            with_heal: bool,
+            good: bool,
+        ) -> (tempfile::TempDir, ModelSlot<Encoder>, Arc<AtomicU64>) {
+            let model = small_granite();
+            let source = tempfile::tempdir().unwrap();
+            let files_there = files(source.path(), None);
+            write_weights(&files_there);
+            std::fs::write(files_there.config().unwrap(), CONFIG).unwrap();
+            let there = files_there.snapshot_dir().unwrap();
+            let (endpoint, gets) = serving_hub_with(model.revision, move |name| {
+                let _source = &source;
+                if name == "model.safetensors" && !good {
+                    return b"x".to_vec();
+                }
+                // One that the encoder does not read is not there.
+                std::fs::read(there.join(name)).unwrap_or_else(|_| b"{}".to_vec())
+            });
+
+            let cache = tempfile::tempdir().unwrap();
+            let here = files(cache.path(), None);
+            std::fs::write(here.config().unwrap(), CONFIG).unwrap();
+            write_weights(&here);
+            let encoder = on_candle(&here).unwrap();
+            std::fs::remove_file(here.weights().unwrap()).unwrap();
+            std::fs::write(here.weights().unwrap(), "damaged").unwrap();
+            let heal = Heal::new(&test_client(cache.path(), &endpoint), cache.path());
+            let slot = super::super::slot(
+                encoder,
+                DeviceReport::webgpu("Big Card"),
+                here,
+                CONFIG.to_string(),
+                model,
+                with_heal.then_some(heal),
+            );
+            slot.inject_runtime_failure(1);
+            (cache, slot, gets)
+        }
+
+        /// Two calls after another, each with the error that it ends with.
+        async fn two_calls(slot: ModelSlot<Encoder>) -> [Option<String>; 2] {
+            tokio::task::spawn_blocking(move || {
+                [(); 2].map(|()| {
+                    let texts = ["one two".to_string()];
+                    let vectors = slot.run(|encoder| embed_texts(encoder, &texts));
+                    vectors.err().map(|error| error.to_string())
+                })
+            })
+            .await
+            .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_failed_card_beside_damaged_weights_downloads_them_again() {
+            let (_cache, slot, gets) = a_card_fails_beside_damaged_weights(true, true).await;
+            assert_eq!(two_calls(slot).await, [None, None]);
+            let files = small_granite().files.len() as u64;
+            assert_eq!(gets.load(Ordering::SeqCst), files);
+        }
+
+        #[tokio::test]
+        async fn weights_that_stay_damaged_are_downloaded_again_only_once() {
+            let (_cache, slot, gets) = a_card_fails_beside_damaged_weights(true, false).await;
+            for error in two_calls(slot).await {
+                let error = error.unwrap();
+                assert!(error.contains("loading weights"), "{error}");
+            }
+            let files = small_granite().files.len() as u64;
+            assert_eq!(gets.load(Ordering::SeqCst), files);
+        }
+
+        /// An older snapshot may be the only copy on the machine.
+        #[tokio::test]
+        async fn a_failed_card_beside_an_older_snapshot_removes_nothing() {
+            let (cache, slot, gets) = a_card_fails_beside_damaged_weights(false, true).await;
+            for error in two_calls(slot).await {
+                assert!(error.unwrap().contains("loading weights"));
+            }
+            assert_eq!(gets.load(Ordering::SeqCst), 0);
+            assert!(files(cache.path(), None).weights().unwrap().is_file());
         }
 
         fn developer_mode_closes_the_gate(mode: DeveloperMode, why: DeveloperModeWhy) {
