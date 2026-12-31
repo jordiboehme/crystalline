@@ -21,7 +21,7 @@ Graphics cards:
   The dedicated card (0x10de): dedicated, 7956 MB of video memory, place 1 for high performance, adapter 120327
   The integrated card (0x8086): integrated, 128 MB of video memory, place 2 for high performance, adapter 114516
   The integrated card (0x8086): not said whether dedicated, 128 MB of video memory, place 4 for high performance, adapter 252475
-Card for the embedding model: none, could not read whether Windows Developer Mode is on
+Card for the embedding model: none, could not read whether Windows Developer Mode is on. ONNX Runtime runs it on the CPU.
 Running Crystalline: none
 
 {

@@ -24,6 +24,13 @@ mod nli_model;
     feature = "local-embeddings"
 ))]
 mod onnx_card;
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "testing",
+    feature = "local-embeddings"
+))]
+mod onnx_cpu;
 mod onnx_guards;
 #[cfg(all(
     windows,

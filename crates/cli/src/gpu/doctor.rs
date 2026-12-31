@@ -174,14 +174,7 @@ fn device(can: BuildUse, reasons: &[CpuReason]) -> String {
             false => DeviceReport::onnx_cpu().to_string(),
         };
     };
-    // These close the card and leave the add-on itself usable.
-    let only_the_card = |reason: &CpuReason| {
-        matches!(
-            reason,
-            CpuReason::BadEnds | CpuReason::DeveloperMode(_) | CpuReason::NoCard(_)
-        )
-    };
-    let engine = if can.onnx_cpu && reasons.iter().all(only_the_card) {
+    let engine = if can.onnx_cpu && reasons.iter().all(CpuReason::closes_only_the_card) {
         Engine::OnnxRuntime
     } else {
         Engine::Candle

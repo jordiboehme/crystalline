@@ -258,9 +258,10 @@ enum Command {
     },
     /// Manage the optional GPU add-on (Windows on x64 processors only).
     ///
-    /// The add-on is there to run the local embedding model on a dedicated
-    /// graphics card. Crystalline works without it, and whenever something
-    /// about the add-on or the card is not right the model runs on the CPU.
+    /// The add-on is there to run the local models on a dedicated graphics
+    /// card, and faster on the CPU where no card fits. Crystalline works
+    /// without it, and whenever something about the add-on or the card is not
+    /// right the models run on the CPU.
     /// `crystalline gpu status` says what is used and why.
     ///
     /// On every other system each of these commands says so in one line,

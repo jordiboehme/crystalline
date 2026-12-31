@@ -708,10 +708,14 @@ jobs:
       matrix:
         include:
           - leg: add-on
-            filter: package(crystalline-index) & test(/onnx/) & !test(/^onnx_(card|models|telemetry)::/)
+            filter: package(crystalline-index) & test(/onnx/) & !test(/^onnx_(card|cpu|models|telemetry)::/)
             threads: 4
           - leg: card
             filter: package(crystalline-index) & test(/^onnx_card::/)
+            threads: 1
+          # Both models on the CPU. It downloads what no cache holds.
+          - leg: cpu
+            filter: package(crystalline-index) & test(/^onnx_cpu::/)
             threads: 1
           - leg: telemetry
             filter: package(crystalline-index) & test(/^onnx_telemetry::/)
