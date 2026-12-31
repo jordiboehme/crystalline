@@ -28,7 +28,7 @@ use crystalline_index::addon_facts::{
     self, ADDON_EXISTS_HERE, BuildUse, CONTRADICTION_CARD_MEMORY_MB, EMBEDDING_CARD_MEMORY_MB,
     Known, Measured, VcRuntime,
 };
-use crystalline_index::device::{CpuReason, DeveloperModeWhy, OffBy};
+use crystalline_index::device::{CpuReason, DeveloperModeWhy, DeviceReport, OffBy};
 use crystalline_index::nli::{NLI_MODELS, NliModel, NliProfile, nli_model, weights_cached};
 use crystalline_index::onnx::card::{Card, CardChoice, ListedDevice, choose_card};
 use crystalline_index::onnx::guard::{
@@ -249,6 +249,21 @@ enum Daemon {
     /// It runs and does not say its status.
     Silent,
     Answers(Vec<DaemonModel>),
+}
+
+impl Daemon {
+    /// Whether it says that ONNX Runtime runs its model of this kind on the
+    /// CPU.
+    fn runs_on_onnx_cpu(&self, kind: &str) -> bool {
+        let Daemon::Answers(models) = self else {
+            return false;
+        };
+        models
+            .iter()
+            .filter(|model| model.kind == kind)
+            .filter_map(|model| model.device.as_deref())
+            .any(DeviceReport::text_says_onnx_cpu)
+    }
 }
 
 /// What the graphics cards were asked. It is also the answer of the process
@@ -960,10 +975,9 @@ fn render_devices(facts: &Facts, devices: &Devices) -> String {
                         card.name
                     ),
                     Err(why) => {
-                        let on_cpu = cpu_engine_open(facts)
-                            && matches!(file, ModelFile::File { .. })
-                            && file.problem().is_none();
-                        let then = if on_cpu {
+                        // Only the daemon knows: a load can fail that nothing
+                        // here is against.
+                        let then = if facts.daemon.runs_on_onnx_cpu(kind) {
                             ". ONNX Runtime runs it on the CPU."
                         } else {
                             ""

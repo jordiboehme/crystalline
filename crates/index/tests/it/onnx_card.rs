@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crystalline_core::addon::{addon_dir, read_marker};
 use crystalline_index::CpuReason;
-use crystalline_index::onnx::guard::Reads;
+use crystalline_index::onnx::guard::{PLUGIN_DLL, Reads};
 use crystalline_index::onnx::runtime::{Runtime, load_with, runtime};
 use crystalline_index::onnx::testing::{
     SKIP_DEVELOPER_MODE_ENV, count_as_the_daemon, run_on_the_card,
@@ -237,13 +237,17 @@ fn an_add_on_folder_outside_the_code_page_works_through_its_short_path() {
             let runtime = load_with(&reads).unwrap();
             return tiny_on_the_card(&runtime, || {}).unwrap();
         }
-        let loaded = load_with(&Reads {
+        // The library takes any path, so only the card is out.
+        let runtime = load_with(&Reads {
             short_path: Box::new(|_| None),
             ..reads
-        });
-        let Err(CpuReason::Fallback(why)) = loaded else {
-            panic!("{loaded:?}")
+        })
+        .unwrap();
+        let Err(CpuReason::PlugIn(why)) = runtime.devices() else {
+            panic!("{:?}", runtime.devices());
         };
+        assert!(!win::is_loaded(PLUGIN_DLL));
+        assert!(runtime.cpu_device().is_ok());
         let folder = addon_dir(&state_dir);
         assert!(why.contains(&folder.display().to_string()), "{why}");
         assert!(why.contains("cannot read"), "{why}");

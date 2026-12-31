@@ -111,7 +111,7 @@ pub enum CpuReason {
     /// This machine has no card that may run the model: why, one line. Normal
     /// on many machines, so it is no warning.
     NoCard(String),
-    /// This process is not the daemon, and only that one uses the card.
+    /// This process is not the daemon, and only that one uses the add-on.
     /// Normal for a command, so it is no warning.
     OnlyDaemon,
     /// Windows Developer Mode is on, and a card would end the process.
@@ -143,9 +143,7 @@ impl fmt::Display for CpuReason {
             CpuReason::Off(OffBy::Setting) => write!(f, "off by {ACCELERATION_SETTING}"),
             CpuReason::NoAddon => Ok(()),
             CpuReason::NoCard(why) => write!(f, "no dedicated card: {why}"),
-            CpuReason::OnlyDaemon => {
-                f.write_str("only the running Crystalline uses the graphics card")
-            }
+            CpuReason::OnlyDaemon => f.write_str("only the running Crystalline uses the add-on"),
             CpuReason::DeveloperMode(DeveloperModeWhy::On) => f.write_str(
                 "Windows Developer Mode is on, the graphics card cannot be used with it",
             ),
@@ -218,6 +216,9 @@ pub struct DeviceReport {
     pub card: Option<String>,
     pub engine: Engine,
     pub reason: Option<CpuReason>,
+    /// A second reason: the graphics card and ONNX Runtime on the CPU can be
+    /// out for one each, and somebody may have to act on both.
+    pub also: Option<CpuReason>,
 }
 
 impl DeviceReport {
@@ -228,6 +229,7 @@ impl DeviceReport {
             card: None,
             engine: Engine::Candle,
             reason: None,
+            also: None,
         }
     }
 
@@ -256,6 +258,13 @@ impl DeviceReport {
         }
     }
 
+    /// Whether a report that was printed says ONNX Runtime on the CPU, for a
+    /// reader of the daemon's status. A reason can begin with the same words.
+    pub fn text_says_onnx_cpu(text: &str) -> bool {
+        text.strip_prefix("cpu (onnx runtime")
+            .is_some_and(|rest| rest.starts_with([')', ';']))
+    }
+
     /// The fallback reason, when the GPU was tried and refused at load.
     pub fn fallback(&self) -> Option<&str> {
         match &self.reason {
@@ -280,11 +289,12 @@ impl fmt::Display for DeviceReport {
         if self.kind == DeviceKind::Cpu && self.engine == Engine::OnnxRuntime {
             notes.push("onnx runtime".to_string());
         }
-        if let Some(reason) = &self.reason
-            && *reason != CpuReason::NoAddon
-        {
-            notes.push(reason.to_string());
-        }
+        let reasons = self.reason.iter().chain(&self.also);
+        notes.extend(
+            reasons
+                .filter(|reason| **reason != CpuReason::NoAddon)
+                .map(ToString::to_string),
+        );
         f.write_str(self.kind.as_str())?;
         if !notes.is_empty() {
             write!(f, " ({})", notes.join("; "))?;
@@ -528,9 +538,12 @@ mod loader {
     /// gives it as [`IndexError::Device`]; any other error is a fallback that
     /// names the candidate.
     ///
-    /// Each problem is one warn line: the kept one is in the line that says
-    /// where the model runs, and every other one has a line of its own. When
-    /// `last` fails there is no such line, only the error.
+    /// When ONNX Runtime on the CPU is out for a problem of its own, its reason
+    /// goes beside the kept one ([`DeviceReport::also`]).
+    ///
+    /// Each problem is one warn line: those of the report are in the line that
+    /// says where the model runs, and every other one has a line of its own.
+    /// When `last` fails there is no such line, only the error.
     ///
     /// Only a failure of `last` is returned as an error, so a caller's
     /// recovery (the corrupt-cache self-heal) never runs because of a GPU or
@@ -544,7 +557,12 @@ mod loader {
     ) -> Result<(T, DeviceReport)> {
         let mut kept = failed_at_runtime(what).map(CpuReason::Runtime);
         let gpu_given_up = kept.is_some();
+        let mut also = None;
         for candidate in candidates {
+            let is_onnx_cpu = candidate.as_ref().is_ok_and(|candidate| {
+                candidate.report.kind == DeviceKind::Cpu
+                    && candidate.report.engine == Engine::OnnxRuntime
+            });
             let reason = match candidate {
                 Err(reason) => reason,
                 Ok(Candidate { report, .. }) if gpu_given_up && report.kind != DeviceKind::Cpu => {
@@ -559,7 +577,7 @@ mod loader {
                         build().and_then(|model| warm(&model, &report).map(|()| model))
                     }));
                     match attempt {
-                        Ok(Ok(model)) => return Ok((model, announced(what, report, kept))),
+                        Ok(Ok(model)) => return Ok((model, announced(what, report, kept, also))),
                         Ok(Err(IndexError::Device(reason))) => reason,
                         Ok(Err(e)) => CpuReason::Fallback(format!(
                             "{} failed: {}",
@@ -574,10 +592,15 @@ mod loader {
                     }
                 }
             };
-            keep(what, &mut kept, reason);
+            match &kept {
+                Some(first) if is_onnx_cpu && !is_normal(first) && *first != reason => {
+                    also = Some(reason);
+                }
+                _ => keep(what, &mut kept, reason),
+            }
         }
         let model = last()?;
-        Ok((model, announced(what, DeviceReport::cpu(), kept)))
+        Ok((model, announced(what, DeviceReport::cpu(), kept, also)))
     }
 
     /// What a failed candidate is called in the reason.
@@ -589,7 +612,7 @@ mod loader {
     }
 
     /// Nothing went wrong and nobody chose it: the machine is just like that.
-    fn is_normal(reason: &CpuReason) -> bool {
+    pub(super) fn is_normal(reason: &CpuReason) -> bool {
         matches!(
             reason,
             CpuReason::NoAddon | CpuReason::NoCard(_) | CpuReason::OnlyDaemon
@@ -629,18 +652,24 @@ mod loader {
     }
 
     /// The report of what won, after the log line that names it.
-    fn announced(what: &str, won: DeviceReport, kept: Option<CpuReason>) -> DeviceReport {
-        let warning = kept.as_ref().is_some_and(is_warning);
+    fn announced(
+        what: &str,
+        won: DeviceReport,
+        kept: Option<CpuReason>,
+        also: Option<CpuReason>,
+    ) -> DeviceReport {
         if won.kind != DeviceKind::Cpu {
             // A GPU has no reason to be the CPU, so the log has to say it.
-            if let Some(reason) = kept.filter(|_| warning) {
+            for reason in kept.iter().chain(&also).filter(|r| is_warning(r)) {
                 tracing::warn!("{what}: {reason}");
             }
             tracing::info!("{what}: running on {won}");
             return won;
         }
+        let warning = kept.iter().chain(&also).any(is_warning);
         let report = DeviceReport {
             reason: kept,
+            also,
             ..won
         };
         if warning {
@@ -699,7 +728,7 @@ mod slot {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-    use super::loader::{one_line, panic_text, tried};
+    use super::loader::{is_normal, one_line, panic_text, tried};
     use super::{CpuReason, DeviceKind, DeviceReport, Engine};
     use crate::error::{IndexError, Result};
 
@@ -1048,6 +1077,8 @@ mod slot {
                     live.model = None;
                     live.report = DeviceReport {
                         reason: Some(CpuReason::Runtime(reason)),
+                        // Why ONNX Runtime had it on the CPU and not on a card.
+                        also: live.report.reason.take().filter(|r| !is_normal(r)),
                         ..DeviceReport::cpu()
                     };
                 }
@@ -1105,7 +1136,7 @@ mod tests {
             ),
             (
                 CpuReason::OnlyDaemon,
-                Some("only the running Crystalline uses the graphics card"),
+                Some("only the running Crystalline uses the add-on"),
             ),
             (
                 CpuReason::DeveloperMode(DeveloperModeWhy::On),
@@ -1133,6 +1164,10 @@ mod tests {
             (
                 CpuReason::Runtime("metal failed at runtime: inference: lost".to_string()),
                 Some("metal failed at runtime: inference: lost"),
+            ),
+            (
+                CpuReason::Runtime("onnx runtime failed at runtime: lost".to_string()),
+                Some("onnx runtime failed at runtime: lost"),
             ),
         ]
     }
@@ -1166,6 +1201,8 @@ mod tests {
             };
             assert_eq!(report(Engine::Candle).to_string(), candle);
             assert_eq!(report(Engine::OnnxRuntime).to_string(), onnx);
+            assert!(!DeviceReport::text_says_onnx_cpu(&candle));
+            assert!(DeviceReport::text_says_onnx_cpu(&onnx));
         }
     }
 
@@ -1625,20 +1662,61 @@ mod tests {
         }
 
         #[test]
-        fn when_every_candidate_fails_candle_wins_with_the_first_reason() {
+        fn when_every_candidate_fails_candle_wins_with_both_reasons() {
             let (model, report, log) =
                 load(vec![card(|| error("first")), onnx_cpu(|| error("second"))]);
-            let text = "cpu (fallback: webgpu failed: embedding error: first)";
+            let text = "cpu (fallback: webgpu failed: embedding error: first; \
+                        fallback: onnx runtime failed: embedding error: second)";
             assert_eq!((model, report.as_str()), ("candle", text));
+            assert_eq!(log, [format!("WARN a model: running on {text}")]);
+        }
+
+        /// Both ways of the add-on are out, and candle's own GPU works.
+        #[test]
+        fn both_reasons_are_logged_before_a_working_gpu() {
+            let metal = Ok(Candidate {
+                report: DeviceReport::metal(),
+                build: Box::new(|| Ok("metal")),
+            });
+            let (_, report, log) = load(vec![
+                Err(CpuReason::BadEnds),
+                onnx_cpu(|| error("broken")),
+                metal,
+            ]);
+            assert_eq!(report, "metal");
             assert_eq!(
                 log,
                 [
-                    "WARN a model: fallback: onnx runtime failed: embedding error: second"
-                        .to_string(),
-                    format!("WARN a model: running on {text}"),
-                ],
-                "one warning for each failure"
+                    format!("WARN a model: {}", CpuReason::BadEnds),
+                    "WARN a model: fallback: onnx runtime failed: embedding error: broken".into(),
+                    "INFO a model: running on metal".into(),
+                ]
             );
+        }
+
+        #[test]
+        fn onnx_runtime_that_fails_later_leaves_the_reason_of_the_card_beside_its_own() {
+            for (card, says) in [
+                (CpuReason::BadEnds, format!("; {}", CpuReason::BadEnds)),
+                (no_card(), String::new()),
+            ] {
+                let report = DeviceReport {
+                    reason: Some(card),
+                    ..DeviceReport::onnx_cpu()
+                };
+                let slot = ModelSlot::new(
+                    "onnx runtime that fails later",
+                    "onnx",
+                    report,
+                    IndexError::Embedding,
+                    || Ok("candle"),
+                );
+                slot.inject_runtime_failure(1);
+                assert_eq!(slot.run(|model| Ok(*model)).unwrap(), "candle");
+                let why = "onnx runtime failed at runtime: embedding error: \
+                           injected runtime failure";
+                assert_eq!(slot.report().to_string(), format!("cpu ({why}{says})"));
+            }
         }
 
         #[test]
@@ -1754,14 +1832,11 @@ mod tests {
             let (model, report) = won.unwrap();
             let why = "webgpu failed at runtime: embedding error: device lost";
             assert_eq!(model, "candle");
-            assert_eq!(report.to_string(), format!("cpu ({why})"));
-            assert_eq!(
-                log,
-                [
-                    format!("WARN {WHAT}: fallback: onnx runtime failed: embedding error: broken"),
-                    format!("INFO {WHAT}: running on cpu ({why})"),
-                ]
-            );
+            let both =
+                format!("cpu ({why}; fallback: onnx runtime failed: embedding error: broken)");
+            assert_eq!(report.to_string(), both);
+            assert_eq!(report.runtime_failure(), Some(why));
+            assert_eq!(log, [format!("WARN {WHAT}: running on {both}")]);
         }
 
         /// The card fails after a good load: candle takes over at once, and a

@@ -129,13 +129,13 @@ This section is about the optional add-on that lets the local models run on a gr
 
 To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason until then, also after you fixed the cause. The last row of the table has the one exception.
 
-`crystalline status` shows the device of each model. When a model is not on the card, the reason stands in brackets after `cpu`. Search still works in all these cases, because the model then runs on the CPU. `cpu (onnx runtime; <reason>)` means that the add-on runs the model on the CPU, and the reason says why it is not on the card. `cpu (<reason>)` without `onnx runtime` means that the built-in engine runs it and the add-on does not. Plain `device: cpu` means that the add-on is not installed.
+`crystalline status` shows the device of each model. When a model is not on the card, the reason stands in brackets after `cpu`. Search still works in all these cases, because the model then runs on the CPU. `cpu (onnx runtime; <reason>)` means that the add-on runs the model on the CPU, and the reason says why it is not on the card. `cpu (<reason>)` without `onnx runtime` means that the built-in engine runs it and the add-on does not. When the card and ONNX Runtime on the CPU are out for different reasons, both stand there, with a `;` between them. Plain `device: cpu` means that the add-on is not installed.
 
 | Reason in `crystalline status` | What to do |
 |---|---|
 | `off by CRYSTALLINE_ACCELERATION`, `off by embeddings.acceleration` | Somebody switched it off. Remove the variable, or run `crystalline config unset embeddings.acceleration`, and restart Crystalline |
 | `no dedicated card: <why>` | Nothing. The computer has no card that fits: it is integrated, it has too little video memory, or Windows does not rank it first for high performance. `crystalline gpu status` lists all cards. The contradiction model needs 6144 MB, so it can stay on the CPU while the embedding model is on the card. ONNX Runtime runs it there |
-| `only the running Crystalline uses the graphics card` | Nothing. A command that runs a model on its own always uses the CPU |
+| `only the running Crystalline uses the add-on` | Nothing. A command that runs a model on its own always uses the CPU and the built-in engine |
 | `Windows Developer Mode is on, the graphics card cannot be used with it` | Turn Developer Mode off in the Windows settings and restart Crystalline |
 | `could not read whether Windows Developer Mode is on` | This counts as on. Check that the user of the daemon may read the setting (`AllowDevelopmentWithoutDevLicense` in the registry) |
 | `could not confirm which graphics card ran: <why>` | The memory use of the cards did not show which one did the work. This can happen on a remote desktop, in a virtual machine or when another program uses the card heavily at that moment. Restart Crystalline when the computer is quiet |

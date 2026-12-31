@@ -29,6 +29,8 @@ use super::guard::{
 use super::win;
 use super::{meta, names_the_library_log};
 use crate::device::{CpuReason, acceleration_off};
+#[cfg(feature = "local-embeddings")]
+use {super::gpu::AddOn, std::sync::atomic::Ordering};
 
 const CPU_PROVIDER: &str = "CPUExecutionProvider";
 
@@ -56,6 +58,24 @@ impl std::fmt::Debug for Runtime {
             .field("devices", &self.devices)
             .finish_non_exhaustive()
     }
+}
+
+/// The add-on for the load of a model. A process that is not the daemon gets
+/// the reason at once, without a look into the add-on's files: reading them
+/// takes longer than most commands need for their one text with candle, and an
+/// open library would be in the way of a `gpu install`.
+#[cfg(feature = "local-embeddings")]
+pub(crate) fn for_a_load<'a>() -> Result<&'a dyn AddOn, CpuReason> {
+    let there = || {
+        config::state_dir()
+            .is_ok_and(|dir| std::path::absolute(addon::addon_dir(&dir)).is_ok_and(|a| a.is_dir()))
+    };
+    super::candidate::only_in_the_daemon(
+        super::CARD_ALLOWED.load(Ordering::Relaxed),
+        acceleration_off(),
+        there,
+        || runtime().map(|runtime| runtime as &dyn AddOn),
+    )
 }
 
 /// The runtime of this process. The first call checks and loads the add-on,
@@ -408,6 +428,20 @@ pub(crate) mod tests {
     #[cfg(feature = "local-embeddings")]
     pub(crate) fn as_the_daemon() {
         super::super::CARD_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "local-embeddings")]
+    #[test]
+    fn a_load_in_a_process_that_is_not_the_daemon_loads_nothing() {
+        // In a test this is a folder of this process. The load would find the
+        // add-on damaged.
+        let folder = addon::addon_dir(&config::state_dir().unwrap());
+        std::fs::create_dir_all(&folder).unwrap();
+        let reason = super::for_a_load().err().unwrap();
+        assert!(
+            matches!(reason, CpuReason::OnlyDaemon | CpuReason::Off(_)),
+            "{reason:?}"
+        );
     }
 
     /// Runs `body` with the real library in a child process that runs only

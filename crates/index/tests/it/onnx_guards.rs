@@ -183,6 +183,8 @@ fn both_models_pass_the_same_gate() {
             .unwrap();
         let code = code.split("mod tests {").next().unwrap();
         assert_eq!(count(code, "Gate::new"), 0, "{load}");
+        // The way that asks first whether this is the daemon.
+        assert_eq!(count(code, "runtime::runtime("), 0, "{load}");
         let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(count(&code, told), 1, "{load}");
     }

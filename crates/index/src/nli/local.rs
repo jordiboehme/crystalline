@@ -381,7 +381,7 @@ async fn build_on_blocking(
         #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
         let loaded = onnx::load(
             CONTRADICTION_MODEL,
-            || crate::onnx::runtime::runtime().map(|r| r as &dyn crate::onnx::gpu::AddOn),
+            crate::onnx::runtime::for_a_load,
             &crate::onnx::gpu::CARD_GATE,
             onnx::Source {
                 files: &files,
@@ -555,7 +555,7 @@ mod onnx {
     use crate::onnx::card::CONTRADICTION_CARD_MEMORY_MB;
     use crate::onnx::gpu::{AddOn, Checked, Gate, TokenModel};
     use crate::onnx::parity::{Pair, largest_logit_difference, wrong_logits};
-    use crate::onnx::turns::{CARD_TURNS, PATIENCE};
+    use crate::onnx::turns::{CARD_TURNS, CPU_TURNS, PATIENCE, Turns};
 
     /// Whether the model asks for the graphics card when nobody says
     /// otherwise. A real card scored 173 to 177 pairs a second, 3.9 times what
@@ -604,9 +604,20 @@ mod onnx {
         pub(super) engine: &'static str,
         /// How much one pass may hold, see [`PASS_BUDGET`].
         pub(super) pass_budget: usize,
-        /// Whether a pass lets the embedding calls go first, because they run
-        /// on the same card.
+        /// Whether the model is on the card, see [`Way::turns`].
         pub(super) shares_card: bool,
+    }
+
+    impl Way {
+        /// Where a pass lets others go first: every embedding call on the
+        /// card, and a search on the CPU.
+        fn turns(self) -> &'static Turns {
+            if self.shares_card {
+                &CARD_TURNS
+            } else {
+                &CPU_TURNS
+            }
+        }
     }
 
     /// On a graphics card.
@@ -730,9 +741,7 @@ mod onnx {
             .collect();
         let mut logits = vec![Vec::new(); encodings.len()];
         for mut rows in plan_passes(&lengths, way.pass_budget) {
-            if way.shares_card {
-                CARD_TURNS.wait(PATIENCE);
-            }
+            way.turns().wait(PATIENCE);
             rows.sort_unstable();
             let len = rows.iter().map(|&row| lengths[row]).max().unwrap_or(0);
             let [ids, types, mask] = lists(encodings, rows.iter().copied(), len)
@@ -1535,8 +1544,16 @@ mod tests {
                     .1
                     .to_string()
             };
-            assert_eq!(load(), "cpu (fallback: webgpu logits differ by 1.3e-2)");
-            assert_eq!(load(), "cpu (webgpu logits differ by 1.3e-2)");
+            assert_eq!(
+                load(),
+                "cpu (fallback: webgpu logits differ by 1.3e-2; \
+                 fallback: onnx runtime failed: no cpu in this test)"
+            );
+            assert_eq!(
+                load(),
+                "cpu (webgpu logits differ by 1.3e-2; \
+                 onnx runtime failed: no cpu in this test)"
+            );
             assert_eq!(addon.sessions.borrow().len(), 1, "no second session");
         }
 
@@ -1613,8 +1630,14 @@ mod tests {
                 let Head::Onnx(_, way) = &model.head else {
                     panic!("candle");
                 };
-                // Nobody waits for a card there.
+                // Nobody waits for a card there, and a search goes first.
                 assert!(!way.shares_card);
+                let pairs = [pair("one", "two")];
+                let started = Instant::now();
+                let search = crate::onnx::turns::CPU_TURNS.first();
+                assert_eq!(model.logits(&pairs).unwrap().len(), 1);
+                assert!(started.elapsed() >= PATIENCE);
+                drop(search);
 
                 // Wrong numbers end on candle, with their reason.
                 let mut reference = REFERENCE.clone();
