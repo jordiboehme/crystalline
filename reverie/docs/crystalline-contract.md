@@ -35,6 +35,11 @@ people, and the server sends them. Every other fact below is the same, and the l
 Read against v0.42.1 on 2026-12-29: none of the files named below changed since v0.42.0. Every fact below is the same,
 and the line numbers are still those of v0.40.2.
 
+Read against v0.43.0 on 2026-12-31: of the files named below only `run.rs` and `logging.rs` changed since v0.42.1. Both
+only print in another way: a line that cannot be printed no longer stops the process, and an answer for a script (`--json`,
+a dry run) that cannot be written ends with code 2. Every fact below is the same, and the line numbers are still those of
+v0.40.2.
+
 Every new Crystalline version needs this read again: read each line below at that version. Where a fact changed, change
 the runner file named in the last column and the tests that port it. Then set `CHECKED_AGAINST` in `contract.py` to the
 version. The release's pull request fails without it (`scripts/version-pins.sh`).
