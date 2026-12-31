@@ -59,9 +59,8 @@ pub struct TwinPairs {
 /// a mismatch means two models' vectors met, and those must never score.
 ///
 /// A NaN component gives NaN, which is the right answer rather than an
-/// accident: NaN fails every threshold comparison, so a corrupt vector drops
-/// its pairs instead of ranking them, and [`find_twins`] orders with
-/// `total_cmp`, so one can never destabilize the sort.
+/// accident: it is at or above no threshold, so [`find_twins`] drops the pairs
+/// of a corrupt vector instead of ranking them.
 pub fn cosine(a: &[f32], b: &[f32]) -> f64 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
@@ -85,7 +84,7 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f64 {
 /// Wrapping [`TwinPair`] rather than ordering it directly keeps the public
 /// type a plain record: the ranking is this module's retention policy, not a
 /// property of a pair. `Eq` is sound here because a NaN cosine never reaches
-/// the heap, having failed the threshold comparison first.
+/// the heap, [`find_twins_where`] drops it first.
 #[derive(Debug, Clone, PartialEq)]
 struct Ranked(TwinPair);
 
@@ -207,7 +206,8 @@ pub fn find_twins_where(
                     continue;
                 }
                 let sim = cosine(a, b);
-                if sim < options.twin_threshold || !keep(i, j) {
+                // NaN is on neither side of a threshold, so it is asked for.
+                if sim.is_nan() || sim < options.twin_threshold || !keep(i, j) {
                     continue;
                 }
                 let pair = Ranked(TwinPair {
@@ -349,5 +349,25 @@ mod tests {
             assert!(at(pair.cosine), "{pair:?}");
             assert!(!at(pair.cosine.next_up()), "{pair:?}");
         }
+    }
+
+    #[test]
+    fn a_vector_with_nan_in_it_is_nobodys_twin() {
+        let owned = [
+            vec![f32::NAN, 0.0],
+            vec![1.0, 0.0],
+            vec![1.0, 0.0],
+            vec![f32::INFINITY, 0.0],
+        ];
+        let found = find_twins(&present(&owned), &SweepOptions::default());
+        assert_eq!(found.compared, 4);
+        assert_eq!(
+            found.pairs,
+            [TwinPair {
+                a: 1,
+                b: 2,
+                cosine: 1.0
+            }]
+        );
     }
 }
