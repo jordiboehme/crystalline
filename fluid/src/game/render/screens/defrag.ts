@@ -445,7 +445,7 @@ export function defrag(ctx: Ctx, t: number): void {
   write(ctx, `${unmovable} ${words.unmovable}`, 28, 13, WHITE);
   write(ctx, words.drive, 21, 14, WHITE);
 
-  // The last line: what it does, and room for the program's own words.
+  // The last line: what it does, and the program's name.
   write(ctx, reading ? words.reading : words.writing, 1, 15, RED);
   ctx.fillStyle = BLACK;
   ctx.fillRect(colX(22.5), 15 * CELL_H, 1, CELL_H);

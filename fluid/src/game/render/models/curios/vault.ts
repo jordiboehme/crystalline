@@ -18,7 +18,8 @@
  *   is one leaning quad (`slanted`), so the stripes run round as a true
  *   spiral, and their ends are hidden in the shoulder's rim and the can's
  *   lip. The print has one seam, at the back, as a real can has. The dark
- *   blue field over the stripes (`CAN.field`) is the wordmark's place.
+ *   blue field over the stripes (`CAN.field`) carries the
+ *   wordmark (`CAN_WORDMARK`), bent round the front with the can.
  * - Shut, the can stands on its silver foot with a thin dark seam between
  *   them. Open, the same can stands 7 cm higher on a silver column, and a
  *   ring of ten vials stands round the column in two discs, over a fluted
@@ -54,12 +55,14 @@ import {
 import {
   MARK_PROUD,
   pixelPanel,
+  pixelRuns,
+  type PixelRun,
   textRows,
   WIDE_M,
   WIDE_N,
   widened,
 } from "../heroes/pixels";
-import { MARKS } from "../marks";
+import { CAN_WORDMARK, MARKS } from "../marks";
 import type { CurioRecipe } from "./common";
 import { GLASS_EDGE } from "./finds";
 
@@ -306,11 +309,13 @@ const chipFlask: CurioRecipe = ({ k, kitAt, s }) => {
 export const CAN = {
   /** Over this height no stripe runs. */
   stripes: 0.115,
-  /** The wordmark's field on the front, plain dark blue: its bottom and top. */
+  /** The wordmark's field on the front, dark blue: its bottom and top. */
   field: [0.093, 0.128],
   navy: [0.07, 0.1, 0.3],
   red: [0.78, 0.09, 0.1],
   white: [0.93, 0.93, 0.92],
+  /** The wordmark's letters. */
+  letters: [0.95, 0.95, 0.95],
   /** The shoulder, and the cap with its nozzle. */
   shoulder: [0.95, 0.95, 0.94],
   nozzle: [0.08, 0.12, 0.34],
@@ -359,6 +364,14 @@ const WALL_HIGH = 0.149;
 /** The red flag's bottom and top: it hangs from the rim, its top just behind the rim's widest part. */
 const FLAG = [0.131, 0.147] as const;
 
+/**
+ * The width and height of a pixel of the wordmark: its letters are tall and
+ * narrow, as the original's are. The word goes about 100 degrees round: wider,
+ * its last letter is seen from the side and reads as a slash, and narrower,
+ * strokes get lost from a metre away.
+ */
+export const BRAND = { px: 0.0013, tall: 0.0036 } as const;
+
 /** Where on the wall texture a quad of the print starts: clear of the texture's lines, which run at 0. */
 const CLEAR = 0.2;
 /** The frame the round parts of a can in `from` are built in, so their texture's line is at the back, on the print's seam. */
@@ -368,6 +381,49 @@ const backOf = (from: Frame): Frame => yawed(from, 0, 0, Math.PI);
 function slanted(from: Frame, angle: number, slope: number): Frame {
   const f = yawed(from, 0, 0, -angle);
   return { ...f, along: [f.along[0], slope, f.along[2]] };
+}
+
+/**
+ * The wordmark round the front of the can in `from`, in the middle of its
+ * field. It is set as on the print laid flat, and cut where two sides meet,
+ * so the letters bend with the can.
+ */
+function canWord(kitAt: KitAt, s: Surfaces, from: Frame): void {
+  const rows = CAN_WORDMARK;
+  const letters = s.tinted(CAN.letters);
+  const { px, tall } = BRAND;
+  const face = WALL_FACE + MARK_PROUD;
+  const side = 2 * face * Math.tan(Math.PI / SIDES);
+  const left = -((rows[0]?.length ?? 0) * px) / 2;
+  const top = (CAN.field[0] + CAN.field[1] + rows.length * tall) / 2;
+  const runs = pixelRuns(rows);
+  const same = (p: PixelRun, row: number) =>
+    runs.some((q) => q.row === row && q.col === p.col && q.len === p.len);
+  for (const run of runs) {
+    const { col, row, len } = run;
+    // Equal runs one over the other are one quad, from the uppermost down.
+    if (same(run, row - 1)) continue;
+    let end = row + 1;
+    while (same(run, end)) end++;
+    const a0 = left + col * px;
+    const a1 = a0 + len * px;
+    for (let i = Math.floor(a0 / side); i * side < a1 - 1e-6; i++) {
+      const [low, high] = [
+        Math.max(a0, i * side),
+        Math.min(a1, (i + 1) * side),
+      ];
+      if (high - low < 1e-6) continue;
+      const mid = (i + 0.5) * side;
+      kitAt(slanted(from, ((i + 0.5) * 2 * Math.PI) / SIDES, 0)).panel(
+        low - mid,
+        high - mid,
+        face,
+        top - end * tall,
+        top - row * tall,
+        letters,
+      );
+    }
+  }
 }
 
 /** The can from its lip up, its print and all, in the frame `from`: what moves as it opens. */
@@ -426,6 +482,7 @@ export function canShell(kitAt: KitAt, s: Surfaces, from: Frame): void {
       );
     }
   }
+  canWord(kitAt, s, from);
   const turned = (
     profile: readonly (readonly [number, number])[],
     sides: number,

@@ -337,7 +337,7 @@ describe("the hero catalogue", () => {
       ["steel-skeleton", "open", [[0.8, 0.5]], 1.85],
       ["arm-case", "open", [[0.5, 0.5]], 1.75],
       ["sphere-ship", "set", [[9, 9]], 7.3],
-      ["recruit-fighter", "set", [[12.5, 12.5]], 3.6],
+      ["recruit-fighter", "set", [[10, 12.5]], 7.3],
     ];
     expect(HERO_KINDS.slice(-7)).toEqual(want.map(([k]) => k));
     for (const [kind, placement, sizes, top] of want) {

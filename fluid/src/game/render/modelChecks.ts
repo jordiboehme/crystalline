@@ -311,7 +311,7 @@ function sleeve(p: Shape, q: Shape): boolean {
 /**
  * Whether two shapes overlap in volume: their bounds overlap on every axis
  * by more than 1 cm. Catches a part built to run through another on
- * purpose (the laser desk's arm through the emitter housing) that neither
+ * purpose (an arm through its housing) that neither
  * `sleeve` nor a vertex-to-triangle distance would call touching, without
  * loosening the check for a true floater, whose bounds miss every part it
  * should be resting on entirely.

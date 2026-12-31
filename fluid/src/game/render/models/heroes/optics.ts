@@ -16,8 +16,8 @@
  *   and on the eye panel's small plate, which keeps a bevel of its own.
  * - Round parts use few facets: 10 to 16 around a body, a housing or a
  *   drum, 6 to 8 around a small post, pad or caster, 4 around a ring's
- *   tube, so every hero stays well under the 4000 hero cap and its own
- *   triangle pin.
+ *   tube, so every hero stays under the 4000 hero cap and its own triangle
+ *   pin.
  * - A lens is always `lens`: a dark bezel ring with a glowing disc set just
  *   in front of its middle, so every eye in the station is built the same
  *   way and blinks with its kind's bank. Extras may sit on top of a `lens`
@@ -28,6 +28,7 @@
  */
 
 import type { HeroKind } from "../../../world/types";
+import type { Surface } from "../../geometry";
 import { DECAL_LIFT, frameAt, type Frame, type Kit } from "../../kit";
 import { LAYER } from "../../layers";
 import type { Rgb } from "../../looks";
@@ -151,15 +152,15 @@ const BOTTLE_GREY: Rgb = [0.55, 0.62, 0.6];
 const WHISKY: Rgb = [0.6, 0.32, 0.08];
 
 /**
- * The laser desk's laser and its pedestal, cabinet and stool seat: an
+ * The laser desk's laser pedestals, white can and stool seat: an
  * off-white, a little warm, like painted lab equipment.
  */
 const LAB_WHITE: Rgb = [0.86, 0.86, 0.83];
 
-/** The laser's vacuum chamber and ports: a polished stainless steel. */
-const STAINLESS: Rgb = [0.74, 0.75, 0.77];
+/** The laser's barrel and screws and the rack's frame: a polished stainless steel. */
+export const STAINLESS: Rgb = [0.74, 0.75, 0.77];
 
-/** The laser's tall can, the stool's post and the beam pipe's bands: chrome. */
+/** The laser's rods, bars and knob and the stool's post: chrome. */
 const CHROME: Rgb = [0.84, 0.85, 0.87];
 
 /** The red band round the laser's pedestal post. */
@@ -171,11 +172,8 @@ const CONTROL_CREAM: Rgb = [0.85, 0.82, 0.72];
 /** The control box's post: a dark blue steel. */
 const POST_BLUE: Rgb = [0.12, 0.2, 0.42];
 
-/** The yellow tape round the beam pipe's post. */
-const TAPE_YELLOW: Rgb = [0.92, 0.78, 0.15];
-
-/** The white hose that loops from the laser's head to its foot. */
-const HOSE_WHITE: Rgb = [0.9, 0.9, 0.88];
+/** The long tube that feeds the laser: a white enamel. */
+export const LINE_WHITE: Rgb = [0.9, 0.9, 0.88];
 
 /** The laser's beam guide: a cyan blue-white. */
 const BEAM_CYAN: Rgb = [0.45, 0.85, 1.0];
@@ -1308,145 +1306,189 @@ const photoConsole: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
 const LIGHT_DEPTH = 0.01;
 
 /**
- * The laser desk's measures, in metres (0.25.1, after the film's frames).
- * The desk: its top's depth range, underside and top, the legs' inset and
- * half side, and the rails' height band. The terminal: the front case and
- * the deeper, narrower back, the screen glass, the text's pixel size and
- * places (the first line's left edge and top, the gap before the second
- * line), the mark's pixel size and its box's right and bottom edges and
- * line; the keyboard and its key field; the low side unit and its green
- * readout. The stool's place. The laser: its place (`a`, `d`), the foot,
- * column and post of its pedestal and the red band, the port axis height
- * `axis`, the chamber and its two rims, the front port and its flange (the flange's front
- * is the lens plane), the lens, the two angled ports (angle in the `a, h`
- * plane, length, width) and the side port, the top block, its valves, the
- * neck, the can and its flanges; the beam guide (how far into the lens it
- * starts, and its width: it runs level from there to the stool's back); the hose's points; the beam
- * pipe (its `a` range, height, radius, the bands' places) and its post;
- * the control box and its post; and the tall cabinet with its round port.
+ * The laser desk's measures, in metres, after the film's frames.
+ * - The desk: its top's depth range, underside and top, the legs' inset and
+ *   half side, the rails' height band.
+ * - The terminal, one cream machine: the `deck` in its side view, the
+ *   keyboard's place on the deck's slope (`keys`), the head's front case and
+ *   its narrower back, the bezel round the glass (its outer edge, its front
+ *   edge and how far it stands out), the glass, the text's pixel size and
+ *   places and the mark's; and the side unit with its green readout.
+ * - The stool's place.
+ * - The laser: its place, the turned `pedestal` (`[radius, height]`) that it
+ *   and the beam line share, the red band, the `axis` height, the parts of
+ *   the barrel along `d` (`barrel`: radius, from, to), the lens and the
+ *   violet ring round it, the black `works`, the block and the rods on them.
+ * - The beam: how far into the lens it starts, and its width. It runs level
+ *   to the stool's back.
+ * - The `line`: the long tube that feeds the laser from the left (its parts
+ *   along `a`: radius, from, to) and its pedestal's place.
+ * - The control box on its post, and the instrument rack in the corner.
  */
 export const LASER_DESK = {
   desk: { d0: -0.3, d1: 0.5, under: 0.7, top: 0.74, leg: 0.05, legHalf: 0.02 },
   rails: { h0: 0.12, h1: 0.15 },
-  monitor: { a0: 0.1, a1: 0.7, d0: -0.02, d1: 0.16, top: 1.22 },
-  monitorBack: { a0: 0.18, a1: 0.62, d0: -0.27, top: 1.12 },
-  screen: { a0: 0.15, a1: 0.65, h0: 0.8, h1: 1.17, depth: 0.004 },
-  text: { px: 0.005, a0: 0.2, top: 1.11, gap: 0.01, indent: 0.015 },
-  mark: { px: 0.004, a1: 0.625, h0: 0.83, pad: 0.005, line: 0.003 },
-  keyboard: { a0: 0.15, a1: 0.65, d0: 0.2, d1: 0.42, h: 0.025 },
-  keys: { inset: 0.02, d0: 0.23, d1: 0.38, h: 0.01 },
-  unit: { a0: 0.78, a1: 1.12, d0: -0.2, d1: 0.3, top: 0.86 },
-  readout: { a0: 1.0, a1: 1.07, h0: 0.8, h1: 0.825 },
-  stool: { a: 0.4, d: 0.66 },
-  laser: { a: 0.4, d: 1.3 },
-  foot: { r: 0.16, h: 0.035, bolts: 6, boltAt: 0.13, boltR: 0.012 },
-  column: [
-    [0, 0.035],
-    [0.08, 0.035],
-    [0.06, 0.09],
-    [0.055, 0.38],
-    [0.07, 0.38],
-    [0.07, 0.42],
-    [0, 0.42],
-  ],
-  post: { r: 0.035, h1: 0.78 },
-  band: { r: 0.04, h0: 0.6, h1: 0.63 },
-  axis: 0.86,
-  chamber: { r: 0.08, h0: 0.76, h1: 0.98, rim: 0.095, rimT: 0.015 },
-  port: { r: 0.05, d1: 1.25 },
-  flange: { r: 0.085, d0: 1.12, d1: 1.155 },
-  lensR: 0.045,
-  arms: [
-    { angle: (3 * Math.PI) / 4, length: 0.2 },
-    { angle: (-3 * Math.PI) / 4, length: 0.24 },
-  ],
-  armWidth: 0.05,
-  armHalfDepth: 0.025,
-  armFlange: { length: 0.025, width: 0.09, halfDepth: 0.045 },
-  sidePort: { a1: 0.6, r: 0.03, h: 0.84, flange: 0.048, flangeLength: 0.025 },
-  block: { half: 0.08, d0: 1.22, d1: 1.38, h1: 1.06 },
-  valves: [
-    [0.05, -0.04],
-    [-0.05, 0.04],
-  ],
-  valve: { r: 0.015, h1: 1.11, capR: 0.018, cap: 0.015 },
-  neck: { r: 0.045, h1: 1.14 },
-  canFlange: { r: 0.075, t: 0.025 },
-  can: { r: 0.065, h1: 1.4 },
-  beam: { into: 0.005, width: 0.02 },
-  hose: [
-    [0.05, 0, 0.79],
-    [0.14, -0.03, 0.68],
-    [0.17, -0.04, 0.48],
-    [0.15, -0.03, 0.25],
-    [0.1, 0, 0.03],
-  ],
-  hoseWidth: 0.022,
-  pipe: {
-    a0: -0.95,
-    a1: 0.33,
-    h: 1.02,
-    r: 0.035,
-    bands: [-0.7, -0.45, -0.2, 0.05],
-    band: 0.03,
+  deck: {
+    a0: 0.06,
+    a1: 0.74,
+    side: [
+      [-0.27, 0.74],
+      [0.46, 0.74],
+      [0.46, 0.765],
+      [0.2, 0.805],
+      [-0.27, 0.805],
+    ],
   },
-  pipePost: { a: -0.9, r: 0.045, foot: 0.09, tape: [0.4, 0.75], tapeH: 0.03 },
-  control: { a0: 0.63, a1: 0.86, d0: 1.26, d1: 1.42, h0: 0.72, h1: 0.89 },
-  controlPost: { a: 0.745, d: 1.36, r: 0.025, foot: 0.06 },
-  controlLights: { a0: 0.67, pitch: 0.05, w: 0.03, h0: 0.83, h1: 0.855 },
-  buttons: { a0: 0.67, pitch: 0.035, w: 0.022, h0: 0.76, h1: 0.782, n: 5 },
-  card: { a0: 0.68, a1: 0.8, d0: 1.33, d1: 1.34, h1: 0.96 },
-  cabinet: { a0: 0.86, a1: 1.18, d0: 1.34, d1: 1.48, top: 2.15 },
-  drum: { a: 1.03, h: 1.55, r: 0.11, inner: 0.065, out: 0.04 },
-  seams: [0.9, 1.9],
+  keys: {
+    a0: 0.17,
+    d0: 0.44,
+    pitch: 0.033,
+    deep: 0.042,
+    gap: 0.006,
+    tall: 0.008,
+  },
+  monitor: { a0: 0.1, a1: 0.7, d0: -0.04, d1: 0.16, h0: 0.82, top: 1.21 },
+  monitorBack: { a0: 0.17, a1: 0.63, d0: -0.25, top: 1.13 },
+  bezel: { out: 0.01, rim: 0.022, d: 0.205, cut: 0.03 },
+  screen: { a0: 0.15, a1: 0.65, h0: 0.855, h1: 1.17, depth: 0.004 },
+  text: { px: 0.005, a0: 0.2, top: 1.12, gap: 0.01, indent: 0.015 },
+  mark: { px: 0.004, a1: 0.62, h0: 0.89, pad: 0.005, line: 0.003 },
+  unit: { a0: 0.8, a1: 1.14, d0: -0.2, d1: 0.34, top: 0.9 },
+  readout: { a0: 1.02, a1: 1.09, h0: 0.845, h1: 0.87 },
+  stool: { a: 0.4, d: 0.62 },
+  laser: { a: 0.4, d: 1.3 },
+  foot: { r: 0.16, h: 0.035 },
+  pedestal: [
+    [0.118, 0.034],
+    [0.108, 0.115],
+    [0.096, 0.13],
+    [0.052, 0.135],
+    [0.048, 0.43],
+    [0.038, 0.44],
+    [0.036, 0.76],
+  ],
+  band: { r: 0.043, h0: 0.57, h1: 0.6 },
+  axis: 0.86,
+  barrel: {
+    nose: [0.1, 1.142, 1.165],
+    tube: [0.064, 1.16, 1.23],
+    collar: [0.08, 1.185, 1.205],
+    rear: [0.09, 1.395, 1.415],
+    plate: [0.074, 1.41, 1.428],
+    knob: [0.026, 1.42, 1.465],
+  },
+  lensR: 0.052,
+  halo: { r: 0.088, d0: 1.134, d1: 1.146 },
+  works: { half: 0.098, d0: 1.225, d1: 1.4, h0: 0.755, h1: 0.965 },
+  block: { half: 0.066, d0: 1.245, d1: 1.37, h1: 1.05 },
+  rods: [
+    [-0.036, 1.285, 1.31],
+    [0.03, 1.33, 1.25],
+  ],
+  rod: 0.011,
+  can: { r: 0.026, h0: 1.17, h1: 1.27 },
+  beam: { into: 0.005, width: 0.022 },
+  line: {
+    glass: [0.068, -1.0, 0.12],
+    collars: [
+      [0.086, -1.03, -0.96],
+      [0.086, -0.5, -0.43],
+      [0.086, 0.06, 0.13],
+    ],
+    ends: [
+      [0.045, -1.15, -1.02],
+      [0.034, 0.12, 0.31],
+    ],
+    foot: -0.73,
+  },
+  control: { a0: 0.58, a1: 0.8, d0: 1.28, d1: 1.42, h0: 0.7, h1: 0.88 },
+  controlPost: { a: 0.69, d: 1.35, r: 0.025, foot: 0.07 },
+  controlLights: { a0: 0.615, pitch: 0.055, w: 0.035, h0: 0.82, h1: 0.848 },
+  buttons: { a0: 0.61, pitch: 0.035, w: 0.022, h0: 0.75, h1: 0.772, n: 5 },
+  card: { a0: 0.62, a1: 0.74, d0: 1.34, d1: 1.35, h1: 0.96 },
+  rack: {
+    a: 1.01,
+    d: 1.31,
+    half: 0.17,
+    deep: 0.15,
+    post: 0.024,
+    h0: 0.05,
+    h1: 1.36,
+    top: 2.12,
+    shelf: 1.72,
+  },
 } as const;
 
+/** The black of the laser's works: machined parts, not rubber. */
+export const WORKS_BLACK: Rgb = [0.09, 0.09, 0.1];
+
+/** The violet ring round the laser's lens. */
+const HALO_VIOLET: Rgb = [0.24, 0.2, 0.95];
+
+/** The instrument rack's paint, and its instruments' black faces. */
+const RACK_BLUE: Rgb = [0.31, 0.37, 0.43];
+const RACK_FACE: Rgb = [0.07, 0.075, 0.085];
+
+/** The hoses of the laser: black cables and one tan air hose. */
+export const CABLE_BLACK: Rgb = [0.07, 0.07, 0.075];
+const HOSE_TAN: Rgb = [0.72, 0.55, 0.38];
+
+/** The terminal's keys: dark ones, the pale ones at the left and the red one among them. */
+const KEY_WELL: Rgb = [0.03, 0.03, 0.035];
+const KEY_DARK: Rgb = [0.17, 0.17, 0.19];
+const KEY_PALE: Rgb = [0.7, 0.69, 0.64];
+
+/** A place on the panel texture clear of its lines. */
+const EVEN = [0.2, 0.2] as const;
+
+/** A four-cornered face, counter-clockwise from outside, in one even tone: too small for the texture's lines. */
+function evenFace(k: Kit, p: P3, q: P3, r: P3, t: P3, s: Surface): void {
+  k.facet(p, q, r, s, EVEN);
+  k.facet(p, r, t, s, EVEN);
+}
+
+/** A hose or cable through `points`, square in section and `width` thick. */
+function run(
+  kitAt: KitAt,
+  points: readonly P3[],
+  width: number,
+  s: Surface,
+): void {
+  points.slice(1).forEach((q, i) => {
+    const p = points[i];
+    if (p) strut(kitAt, ORIGIN, p, q, width, s);
+  });
+}
+
 /**
- * The laser desk, standing free: `d` from -1.5 to 1.5, its front at `+d`.
- * Rebuilt in 0.25.1 after the film's laser bay: the laser stands on the
- * floor behind the person at the terminal and fires into their back.
- * - A lab table: a thin light-grey top (h 0.70 to 0.74) over `a` -1.2 to
- *   1.2 and `d` -0.3 to 0.5 on four slim legs with side and back rails
- *   low down. The top from `a` -1.1 to -0.35 stays clear, and so does the
- *   space under it: they are the catalogue's surface and under space.
- * - A chunky cream terminal on its right (`a` 0.1 to 0.7) facing `+d`: a
- *   black screen glass with two lines of blue text and the light-grey
- *   mark in a thin box in its lower right corner, a cream keyboard with a
- *   dark key field in front, and a low cream unit with a green readout
- *   at the table's right end.
- * - A lab stool at `a` 0.4, `d` 0.66, facing the terminal (`-d`), its
- *   back towards the laser.
- * - The laser at `a` 0.4, `d` 1.3, right behind the stool: a white
- *   pedestal (a flanged foot with bolt heads, a column, a post with a red
- *   band) under a stainless vacuum chamber. Its front port looks along
- *   `-d` at the stool's back, its flange ringing a violet-white lens; two
- *   ports stand out at angles on its left and one to its right; on top a
- *   block with two valves, a neck and a tall chrome can. The port's axis
- *   is at a sitter's mid back (h 0.86), level with the stool's back. A
- *   thin cyan beam guide runs level along `-d` from inside the lens to
- *   the rear face of the stool's back, where a sitter's back would be,
- *   and a white hose loops from the chamber down to the foot.
- * - On the laser's left a long beam pipe with chrome bands runs into its
- *   top block from a grey post with yellow tape; on its right a cream
- *   control box on a blue post, with three status lights, a row of
- *   buttons and a white card on top; behind that, in the corner, a tall
- *   off-white cabinet with a round dark port, which takes the model to
- *   its catalogue top.
- * Lights: the lens is blink group 0, the beam guide group 1 and the
- * control box's lights groups 2 to 4, all in the breathe bank. The
- * screen's text and the readout glow steadily.
+ * The laser desk, standing free: `d` from -1.5 to 1.5, its front at `+d`,
+ * after the film's laser bay: the laser stands on the floor behind the
+ * person at the terminal and fires into their back.
+ * - A lab table: a thin light-grey top over `a` -1.2 to 1.2 on four slim
+ *   legs with rails low down. The top from `a` -1.1 to -0.35 stays clear,
+ *   and so does the space under it: they are the catalogue's surface and
+ *   under space.
+ * - The terminal (`terminal`) on its right, facing `+d`.
+ * - A lab stool facing the terminal (`-d`), its back towards the laser.
+ * - The laser (`laserHead`), right behind the stool, its lens at a sitter's
+ *   mid back. A cyan beam runs level along `-d` from inside the lens to the
+ *   rear face of the stool's back, where a sitter's back would be.
+ * - On the laser's left the long tube that feeds it lies on a pedestal of
+ *   its own, low enough that the desk's top is seen over it. On its right a
+ *   cream control box on a blue post, its three status lights, a row of
+ *   buttons and a white card turned to the front; and in the corner the
+ *   instrument rack (`instrumentRack`), which takes the model to its
+ *   catalogue top. Cables hang from the rack to the laser.
+ * Lights: the lens is blink group 0, the beam group 1 and the control
+ * box's lights groups 2 to 4, all in the breathe bank. The screen's text,
+ * the readout, the ring round the lens and the rack's lamps are steady.
  */
 const laserDesk: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const L = LASER_DESK;
   const { hw } = heroHalf(kind, variant);
-  const white = s.tinted(LAB_WHITE);
-  const steel = s.tinted(STAINLESS, LAYER.metal);
-  const chrome = s.tinted(CHROME, LAYER.metal);
-  const cream = s.tinted(TERMINAL_CREAM);
   // The table.
   const D = L.desk;
-  const grey = s.tinted(DESK_GREY);
-  k.bevelBox(-hw, hw, D.d0, D.d1, D.under, D.top, 0.008, grey);
+  k.bevelBox(-hw, hw, D.d0, D.d1, D.under, D.top, 0.008, s.tinted(DESK_GREY));
   const legA = hw - D.leg;
   const legDs = [D.d0 + D.leg, D.d1 - D.leg] as const;
   const q = D.legHalf;
@@ -1457,14 +1499,297 @@ const laserDesk: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   for (const a of [-legA, legA])
     k.box(a - q, a + q, legDs[0] + q, legDs[1] - q, R.h0, R.h1, s.metal);
   k.box(-legA + q, legA - q, legDs[0] - q, legDs[0] + q, R.h0, R.h1, s.metal);
-  // The terminal: front case, deeper back, screen glass, text and mark.
+  terminal(k, kitAt, s);
+  // The stool, pulled in to the terminal, its back to the laser.
+  labStool(kitAt, ORIGIN, s, L.stool.a, L.stool.d, 2);
+  laserHead(k, kitAt, s);
+  // The beam: one level line of light along -d, from inside the lens to the
+  // rear face of the stool's back.
+  const { a: la, d: ld } = L.laser;
+  const H = L.axis;
+  const w = L.beam.width / 2;
+  k.box(
+    la - w,
+    la + w,
+    L.stool.d - LAB_STOOL.back.d0,
+    L.halo.d0 + L.beam.into,
+    H - w,
+    H + w,
+    s.blink(BEAM_CYAN, 1),
+  );
+  // The tube that feeds the laser, on its pedestal.
+  const N = L.line;
+  const along = (
+    [r, a0, a1]: readonly [number, number, number],
+    ink: Surface,
+  ) => {
+    k.cylinderAlong(a0, a1, ld, H, r, 12, ink);
+  };
+  along(N.glass, s.tinted(LINE_WHITE));
+  for (const c of N.collars) along(c, s.tinted(WORKS_BLACK));
+  for (const e of N.ends) along(e, s.tinted(STAINLESS, LAYER.metal));
+  pedestal(k, s, N.foot, ld);
+  // The control box on its blue post, its lights, buttons and card.
+  const CP = L.controlPost;
+  const CB = L.control;
+  k.cylinder(CP.a, CP.d, 0, 0.02, CP.foot, 10, s.dark);
+  k.cylinder(CP.a, CP.d, 0.02, CB.h0, CP.r, 8, s.tinted(POST_BLUE), false);
+  k.bevelBox(
+    CB.a0,
+    CB.a1,
+    CB.d0,
+    CB.d1,
+    CB.h0,
+    CB.h1,
+    0.01,
+    s.tinted(CONTROL_CREAM),
+  );
+  const CL = L.controlLights;
+  [STATUS_GREEN, STATUS_AMBER, SIGNAL_RED].forEach((tint, i) => {
+    const a = CL.a0 + i * CL.pitch;
+    k.box(
+      a,
+      a + CL.w,
+      CB.d1,
+      CB.d1 + LIGHT_DEPTH,
+      CL.h0,
+      CL.h1,
+      s.blink(tint, 2 + i),
+    );
+  });
+  const BT = L.buttons;
+  for (let i = 0; i < BT.n; i++) {
+    const a = BT.a0 + i * BT.pitch;
+    k.box(a, a + BT.w, CB.d1, CB.d1 + LIGHT_DEPTH, BT.h0, BT.h1, s.dark);
+  }
+  const CD = L.card;
+  k.box(CD.a0, CD.a1, CD.d0, CD.d1, CB.h1, CD.h1, s.tinted(STOOL_WHITE));
+  instrumentRack(kitAt, s);
+  // The cables that hang from the rack to the laser, and the hose from the
+  // laser to the control box's foot.
+  const black = s.tinted(CABLE_BLACK);
+  run(
+    kitAt,
+    [
+      [0.86, 1.2, 2.1],
+      [0.78, 1.22, 1.72],
+      [0.66, 1.25, 1.36],
+      [0.53, 1.28, 1.12],
+      [0.45, 1.3, 1.03],
+    ],
+    0.016,
+    black,
+  );
+  run(
+    kitAt,
+    [
+      [0.86, 1.42, 1.2],
+      [0.76, 1.44, 1.06],
+      [0.62, 1.43, 1.02],
+      [0.49, 1.38, 0.95],
+    ],
+    0.014,
+    black,
+  );
+  run(
+    kitAt,
+    [
+      [la + 0.04, ld - 0.04, 0.77],
+      [la + 0.13, ld - 0.06, 0.66],
+      [la + 0.19, ld - 0.05, 0.46],
+      [la + 0.2, ld - 0.02, 0.22],
+      [la + 0.25, ld + 0.02, 0.02],
+    ],
+    0.022,
+    s.tinted(HOSE_TAN),
+  );
+};
+
+/** A white turned pedestal at `(a, d)`: a round foot, a stepped base and a post up to the laser's axis, with a red band. */
+function pedestal(k: Kit, s: Surfaces, a: number, d: number): void {
+  const { foot, band, pedestal: profile } = LASER_DESK;
+  const white = s.tinted(LAB_WHITE);
+  k.cylinder(a, d, 0, foot.h, foot.r, 16, white);
+  k.lathe(a, d, profile, 12, white);
+  k.cylinder(a, d, band.h0, band.h1, band.r, 12, s.tinted(BAND_RED));
+  // The cradle on the post, under what it carries.
+  const post = profile[profile.length - 1]?.[1] ?? 0;
+  k.box(
+    a - 0.06,
+    a + 0.06,
+    d - 0.05,
+    d + 0.05,
+    post - 0.01,
+    post + 0.045,
+    s.tinted(WORKS_BLACK),
+  );
+}
+
+/**
+ * The terminal: one cream machine as deep as the table. A deck slopes down
+ * to the front, with rows of dark keys in a black well, pale ones and a red
+ * one at their left. On it stands the head: a case with a deep back and a
+ * bezel with cut corners that slopes in to the black glass, with the two
+ * lines of blue text and the light-grey mark in a thin box in its lower
+ * right corner. The side unit has a dark front with a slot and the green
+ * readout.
+ */
+function terminal(k: Kit, kitAt: KitAt, s: Surfaces): void {
+  const L = LASER_DESK;
+  const top = L.desk.top;
+  const cream = s.tinted(TERMINAL_CREAM);
+  const DK = L.deck;
+  profileAlong(kitAt, ORIGIN, DK.side, DK.a0, DK.a1, cream);
+  // The keys, on the deck's slope: `on(d, up)` is a height over it.
+  const [, , [fd, fh], [bd, bh]] = DK.side;
+  const on = (d: number, up: number) =>
+    fh + ((bh - fh) * (fd - d)) / (fd - bd) + up;
+  const K = L.keys;
+  const flat = (
+    a0: number,
+    a1: number,
+    d0: number,
+    d1: number,
+    up: number,
+    ink: Surface,
+  ) => {
+    evenFace(
+      k,
+      [a0, d1, on(d1, up)],
+      [a1, d1, on(d1, up)],
+      [a1, d0, on(d0, up)],
+      [a0, d0, on(d0, up)],
+      ink,
+    );
+  };
+  const rows = 5;
+  const cols = 14;
+  const well = K.d0 - rows * K.deep;
+  flat(
+    K.a0 - 0.01,
+    K.a0 + cols * K.pitch + 0.004,
+    well - 0.004,
+    K.d0 + 0.004,
+    MARK_PROUD,
+    s.tinted(KEY_WELL),
+  );
+  const key = (col: number, wide: number, row: number, tint: Rgb) => {
+    const a0 = K.a0 + col * K.pitch;
+    const a1 = a0 + wide * K.pitch - K.gap;
+    const d1 = K.d0 - row * K.deep;
+    const ink = s.tinted(tint);
+    flat(a0, a1, d1 - K.deep + K.gap, d1, K.tall, ink);
+    evenFace(
+      k,
+      [a0, d1, on(d1, 0)],
+      [a1, d1, on(d1, 0)],
+      [a1, d1, on(d1, K.tall)],
+      [a0, d1, on(d1, K.tall)],
+      ink,
+    );
+  };
+  key(3, 8, 0, KEY_DARK);
+  for (let row = 1; row < rows; row++)
+    for (let col = 0; col < cols; col++)
+      key(
+        col,
+        1,
+        row,
+        col > 1 ? KEY_DARK : row === 1 && col === 1 ? BAND_RED : KEY_PALE,
+      );
+  // The head: a dark joint on the deck, the deep back and the front case.
   const M = L.monitor;
   const MB = L.monitorBack;
-  k.bevelBox(MB.a0, MB.a1, MB.d0, M.d0, D.top, MB.top, HOUSING_BEVEL, cream);
-  k.bevelBox(M.a0, M.a1, M.d0, M.d1, D.top, M.top, HOUSING_BEVEL, cream);
+  const deck = bh;
+  k.box(
+    MB.a0 + 0.02,
+    MB.a1 - 0.02,
+    MB.d0 + 0.03,
+    M.d1 - 0.02,
+    deck - 0.005,
+    M.h0 + 0.005,
+    s.dark,
+  );
+  k.bevelBox(MB.a0, MB.a1, MB.d0, M.d0, M.h0, MB.top, HOUSING_BEVEL, cream);
+  k.bevelBox(M.a0, M.a1, M.d0 - 0.01, M.d1, M.h0, M.top, HOUSING_BEVEL, cream);
+  // Vents in the back's rear and top, and the cable to the side unit.
+  for (let i = 0; i < 5; i++) {
+    const h = 0.94 + i * 0.026;
+    k.box(
+      MB.a0 + 0.07,
+      MB.a1 - 0.07,
+      MB.d0 - 0.003,
+      MB.d0 + 0.01,
+      h,
+      h + 0.011,
+      s.dark,
+    );
+  }
+  run(
+    kitAt,
+    [
+      [0.55, -0.245, 0.88],
+      [0.6, -0.285, 0.83],
+      [0.86, -0.285, 0.78],
+      [0.9, -0.19, 0.8],
+    ],
+    0.014,
+    s.tinted(CABLE_BLACK),
+  );
+  // The bezel: outer side, front edge and the slope in to the glass.
   const sc = L.screen;
+  const Z = L.bezel;
+  const outline = (
+    a0: number,
+    a1: number,
+    h0: number,
+    h1: number,
+    cut: number,
+    d: number,
+  ): P3[] => [
+    [a0 + cut, d, h0],
+    [a1 - cut, d, h0],
+    [a1, d, h0 + cut],
+    [a1, d, h1 - cut],
+    [a1 - cut, d, h1],
+    [a0 + cut, d, h1],
+    [a0, d, h1 - cut],
+    [a0, d, h0 + cut],
+  ];
+  const outer = (d: number) =>
+    outline(M.a0 - Z.out, M.a1 + Z.out, M.h0 - Z.out, M.top + Z.out, Z.cut, d);
+  const loops = [
+    // Inside the case, so that no slit opens behind the bezel.
+    outline(
+      M.a0 + 0.003,
+      M.a1 - 0.003,
+      M.h0 + 0.003,
+      M.top - 0.003,
+      0.02,
+      M.d1 - 0.05,
+    ),
+    outer(Z.d),
+    outline(
+      M.a0 - Z.out + Z.rim,
+      M.a1 + Z.out - Z.rim,
+      M.h0 - Z.out + Z.rim,
+      M.top + Z.out - Z.rim,
+      Z.cut * 0.8,
+      Z.d,
+    ),
+    outline(sc.a0, sc.a1, sc.h0, sc.h1, 0.014, M.d1 - 0.002),
+  ];
+  loops.slice(1).forEach((loop, j) => {
+    const before = loops[j] ?? loop;
+    loop.forEach((_, i) => {
+      const n = (i + 1) % loop.length;
+      const [p, q2, r, t] = [before[i], before[n], loop[n], loop[i]];
+      if (p && q2 && r && t) evenFace(k, p, q2, r, t, cream);
+    });
+  });
+  // The glass, its text and its mark.
   const glass = M.d1 + sc.depth;
-  k.box(sc.a0, sc.a1, M.d1, glass, sc.h0, sc.h1, s.tinted(SCREEN_BLACK));
+  k.box(sc.a0, sc.a1, M.d1 - 0.01, glass, sc.h0, sc.h1, s.tinted(SCREEN_BLACK));
   const T = L.text;
   const ink = s.glow(SCREEN_BLUE);
   const [first, second] = MARKS.terminalLines;
@@ -1485,73 +1810,91 @@ const laserDesk: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
   const markRows = textRows(MARKS.terminalMark);
   const markA0 = MK.a1 - (markRows[0]?.length ?? 0) * MK.px;
   const markH1 = MK.h0 + markRows.length * MK.px;
-  const grey2 = s.tinted(MARK_GREY);
+  const grey = s.tinted(MARK_GREY);
   pixelPanel(k, markRows, markA0, markH1, MK.px, glass + MARK_PROUD, (ch) =>
-    ch === "#" ? grey2 : null,
+    ch === "#" ? grey : null,
   );
   // The mark's thin box, a line `MK.line` wide `MK.pad` outside its letters.
   const [ba0, ba1] = [markA0 - MK.pad, MK.a1 + MK.pad];
   const [bh0, bh1] = [MK.h0 - MK.pad, markH1 + MK.pad];
   const line = MK.line;
   const lineD = glass + MARK_PROUD;
-  k.panel(ba0, ba1, lineD, bh0, bh0 + line, grey2);
-  k.panel(ba0, ba1, lineD, bh1 - line, bh1, grey2);
-  k.panel(ba0, ba0 + line, lineD, bh0 + line, bh1 - line, grey2);
-  k.panel(ba1 - line, ba1, lineD, bh0 + line, bh1 - line, grey2);
-  // The keyboard and the side unit.
-  const kb = L.keyboard;
-  k.box(kb.a0, kb.a1, kb.d0, kb.d1, D.top, D.top + kb.h, cream);
-  const ky = L.keys;
-  k.box(
-    kb.a0 + ky.inset,
-    kb.a1 - ky.inset,
-    ky.d0,
-    ky.d1,
-    D.top + kb.h,
-    D.top + kb.h + ky.h,
-    s.dark,
-  );
+  k.panel(ba0, ba1, lineD, bh0, bh0 + line, grey);
+  k.panel(ba0, ba1, lineD, bh1 - line, bh1, grey);
+  k.panel(ba0, ba0 + line, lineD, bh0 + line, bh1 - line, grey);
+  k.panel(ba1 - line, ba1, lineD, bh0 + line, bh1 - line, grey);
+  // The side unit: a dark front with a slot and the readout, vents on top.
   const U = L.unit;
-  k.bevelBox(U.a0, U.a1, U.d0, U.d1, D.top, U.top, 0.01, cream);
-  const ro = L.readout;
-  k.panel(ro.a0, ro.a1, U.d1 + DECAL_LIFT, ro.h0, ro.h1, s.glow(STATUS_GREEN));
-  // The stool, pulled in to the terminal, its back to the laser.
-  labStool(kitAt, ORIGIN, s, L.stool.a, L.stool.d, 2);
-  // The laser's pedestal.
-  const { a: la, d: ld } = L.laser;
-  const F = L.foot;
-  k.cylinder(la, ld, 0, F.h, F.r, 16, white);
-  for (let i = 0; i < F.bolts; i++) {
-    const t = (2 * Math.PI * (i + 0.5)) / F.bolts;
-    k.cylinder(
-      la + F.boltAt * Math.cos(t),
-      ld + F.boltAt * Math.sin(t),
-      F.h,
-      F.h + 0.012,
-      F.boltR,
-      6,
-      steel,
+  k.bevelBox(U.a0, U.a1, U.d0, U.d1, top, U.top, 0.012, cream);
+  const face = U.d1 + 0.004;
+  k.box(
+    U.a0 + 0.03,
+    U.a1 - 0.03,
+    U.d1 - 0.01,
+    face,
+    top + 0.035,
+    U.top - 0.02,
+    s.tinted(RACK_FACE),
+  );
+  k.box(
+    U.a0 + 0.05,
+    U.a0 + 0.19,
+    face - 0.004,
+    face + 0.004,
+    top + 0.075,
+    top + 0.087,
+    s.tinted(STAINLESS),
+  );
+  for (let i = 0; i < 4; i++) {
+    const d = -0.13 + i * 0.03;
+    k.box(
+      U.a0 + 0.06,
+      U.a1 - 0.06,
+      d,
+      d + 0.012,
+      U.top - 0.01,
+      U.top + 0.003,
+      s.dark,
     );
   }
-  k.lathe(la, ld, L.column, 12, white);
-  const lastColumn = L.column[L.column.length - 1];
-  k.cylinder(la, ld, lastColumn?.[1] ?? 0, L.post.h1, L.post.r, 12, white);
-  k.cylinder(la, ld, L.band.h0, L.band.h1, L.band.r, 12, s.tinted(BAND_RED));
-  // The chamber, its front port and flange, and the lens looking at -d.
+  const ro = L.readout;
+  k.panel(ro.a0, ro.a1, face + DECAL_LIFT, ro.h0, ro.h1, s.glow(STATUS_GREEN));
+}
+
+/**
+ * The laser: black machined works on a white turned pedestal. In front a
+ * short steel barrel looks along `-d` at the stool's back, a glowing violet
+ * ring in its black nose round a violet-white lens; behind, a black plate
+ * with a chrome knob; on top a smaller block with two chrome rods, a clamp
+ * and a white can; screws at its sides and two chrome bars slanting down.
+ */
+function laserHead(k: Kit, kitAt: KitAt, s: Surfaces): void {
+  const L = LASER_DESK;
+  const { a: la, d: ld } = L.laser;
   const H = L.axis;
-  const ch = L.chamber;
-  k.cylinder(la, ld, ch.h0, ch.h1, ch.r, 12, steel);
-  k.cylinder(la, ld, ch.h0, ch.h0 + ch.rimT, ch.rim, 12, steel);
-  k.cylinder(la, ld, ch.h1 - ch.rimT, ch.h1, ch.rim, 12, steel);
-  k.extrude(discOutline(la, H, L.port.r, 12), L.flange.d1, L.port.d1, steel);
-  k.extrude(
-    discOutline(la, H, L.flange.r, 12),
-    L.flange.d0,
-    L.flange.d1,
-    steel,
-  );
+  const black = s.tinted(WORKS_BLACK);
+  const steel = s.tinted(STAINLESS, LAYER.metal);
+  const chrome = s.tinted(CHROME, LAYER.metal);
+  pedestal(k, s, la, ld);
+  const W = L.works;
+  k.bevelBox(la - W.half, la + W.half, W.d0, W.d1, W.h0, W.h1, 0.014, black);
+  const disc = (
+    [r, d0, d1]: readonly [number, number, number],
+    ink: Surface,
+    sides = 12,
+  ) => {
+    k.extrude(discOutline(la, H, r, sides), d0, d1, ink);
+  };
+  const B = L.barrel;
+  disc(B.nose, black);
+  disc(B.tube, steel);
+  disc(B.collar, black);
+  disc(B.rear, steel);
+  disc(B.plate, black);
+  disc(B.knob, chrome, 8);
+  disc([L.halo.r, L.halo.d0, L.halo.d1], s.glow(HALO_VIOLET));
   lens(
-    kitAt(yawed(ORIGIN, la, L.flange.d0, Math.PI)),
+    kitAt(yawed(ORIGIN, la, L.halo.d0, Math.PI)),
     s,
     0,
     0,
@@ -1560,184 +1903,199 @@ const laserDesk: HeroRecipe = ({ k, kitAt, s, variant, kind }) => {
     GLARE_VIOLET,
     0,
   );
-  // The angled ports on the left, each with a square flange at its end.
-  for (const { angle, length } of L.arms) {
-    const [ca, sa] = [Math.cos(angle), Math.sin(angle)];
-    k.extrude(
-      tiltedBar(
-        la + (ca * length) / 2,
-        H + (sa * length) / 2,
-        angle,
-        length,
-        L.armWidth,
-      ),
-      ld - L.armHalfDepth,
-      ld + L.armHalfDepth,
-      steel,
-    );
-    const AF = L.armFlange;
-    k.extrude(
-      tiltedBar(la + ca * length, H + sa * length, angle, AF.length, AF.width),
-      ld - AF.halfDepth,
-      ld + AF.halfDepth,
-      steel,
-    );
-  }
-  // The side port on the right.
-  const SP = L.sidePort;
-  k.cylinderAlong(la, SP.a1, ld, SP.h, SP.r, 10, steel);
-  k.cylinderAlong(
-    SP.a1,
-    SP.a1 + SP.flangeLength,
-    ld,
-    SP.h,
-    SP.flange,
-    12,
-    steel,
-  );
-  // The top block, its valves, the neck and the can.
+  // The block on top, its rods, the clamp between them and the can.
   const BK = L.block;
   k.bevelBox(
     la - BK.half,
     la + BK.half,
     BK.d0,
     BK.d1,
-    ch.h1,
+    W.h1 - 0.01,
     BK.h1,
     0.01,
-    steel,
+    black,
   );
-  const V = L.valve;
-  for (const [va, vd] of L.valves) {
-    k.cylinder(la + va, ld + vd, BK.h1, V.h1, V.r, 8, chrome);
-    k.cylinder(
-      la + va,
-      ld + vd,
-      V.h1,
-      V.h1 + V.cap,
-      V.capR,
+  for (const [a, d, h1] of L.rods)
+    k.cylinder(la + a, d, BK.h1 - 0.01, h1, L.rod, 8, chrome);
+  const [[ra, rd]] = L.rods;
+  strut(
+    kitAt,
+    ORIGIN,
+    [la - 0.036, 1.285, 1.11],
+    [la + 0.03, 1.33, 1.11],
+    0.03,
+    black,
+  );
+  k.cylinder(la + ra, rd, L.can.h0, L.can.h1, L.can.r, 10, s.tinted(LAB_WHITE));
+  // The screws at the sides, and the two bars that slant down in front.
+  for (const side of [-1, 1] as const) {
+    const at = (x: number) => la + side * x;
+    k.cylinderAlong(at(W.half - 0.01), at(0.135), 1.265, 0.92, 0.011, 6, steel);
+    k.cylinderAlong(
+      at(0.13),
+      at(0.155),
+      1.265,
+      0.92,
+      0.022,
       8,
-      s.tinted(BAND_RED),
+      side === 1 ? s.tinted(BAND_RED) : chrome,
     );
-  }
-  const N = L.neck;
-  k.cylinder(la, ld, BK.h1, N.h1, N.r, 12, steel);
-  const CF = L.canFlange;
-  k.cylinder(la, ld, N.h1, N.h1 + CF.t, CF.r, 12, steel);
-  k.cylinder(la, ld, N.h1 + CF.t, L.can.h1, L.can.r, 12, chrome);
-  k.cylinder(la, ld, L.can.h1, L.can.h1 + CF.t, CF.r, 12, steel);
-  // The beam guide: one level line of light along -d, from inside the
-  // lens to the rear face of the stool's back.
-  const B = L.beam;
-  const backFace = L.stool.d - LAB_STOOL.back.d0;
-  const w = B.width / 2;
-  k.box(
-    la - w,
-    la + w,
-    backFace,
-    L.flange.d0 + B.into,
-    H - w,
-    H + w,
-    s.blink(BEAM_CYAN, 1),
-  );
-  // The hose, from the chamber's underside in a loop down to the foot.
-  const hose = s.tinted(HOSE_WHITE);
-  for (let i = 0; i + 1 < L.hose.length; i++) {
-    const p = L.hose[i];
-    const q2 = L.hose[i + 1];
-    if (!p || !q2) continue;
     strut(
       kitAt,
       ORIGIN,
-      [la + p[0], ld + p[1], p[2]],
-      [la + q2[0], ld + q2[1], q2[2]],
-      L.hoseWidth,
-      hose,
+      [at(0.07), 1.25, 0.775],
+      [at(0.15), 1.17, 0.66],
+      0.018,
+      chrome,
     );
   }
-  // The beam pipe, its chrome bands and its taped post.
-  const PP = L.pipe;
-  k.cylinderAlong(PP.a0, PP.a1, ld, PP.h, PP.r, 10, steel);
-  for (const a of PP.bands)
-    k.cylinderAlong(a, a + PP.band, ld, PP.h, PP.r + 0.006, 10, chrome);
-  const PO = L.pipePost;
-  k.cylinder(PO.a, ld, 0, 0.02, PO.foot, 10, s.dark);
-  k.cylinder(PO.a, ld, 0.02, PP.h - PP.r + 0.005, PO.r, 10, s.metal);
-  for (const h of PO.tape)
-    k.cylinder(
-      PO.a,
-      ld,
-      h,
-      h + PO.tapeH,
-      PO.r + 0.004,
-      10,
-      s.tinted(TAPE_YELLOW),
+}
+
+/**
+ * The instrument rack: a blue-grey cabinet in an open frame of four posts.
+ * To the front it shows black instruments, two meters and rows of knobs with
+ * three steady lamps, a vent and a door with a handle; to the terminal a
+ * vent and a door. A power supply stands on a shelf in the open top.
+ */
+function instrumentRack(kitAt: KitAt, s: Surfaces): void {
+  const C = LASER_DESK.rack;
+  const blue = s.tinted(RACK_BLUE);
+  const face = s.tinted(RACK_FACE);
+  const steel = s.tinted(STAINLESS, LAYER.metal);
+  const at = kitAt(yawed(ORIGIN, C.a, C.d, 0));
+  const p = C.post;
+  for (const a of [-1, 1] as const)
+    for (const d of [-1, 1] as const)
+      at.box(
+        a * C.half,
+        a * (C.half - p),
+        d * C.deep,
+        d * (C.deep - p),
+        0,
+        C.top,
+        steel,
+      );
+  const [ia, id] = [C.half - 0.006, C.deep - 0.006];
+  at.box(-ia, ia, -id, id, C.h0, C.h1, blue);
+  // The frame's upper beams, between the posts, and the shelf.
+  const [b0, b1] = [C.top - p - 0.004, C.top - 0.004];
+  for (const d of [-1, 1] as const)
+    at.box(
+      -C.half + p,
+      C.half - p,
+      d * (C.deep - 0.003),
+      d * (C.deep - p + 0.003),
+      b0,
+      b1,
+      steel,
     );
-  // The control box on its blue post, its lights, buttons and card.
-  const CP = L.controlPost;
-  const CB = L.control;
-  k.box(
-    CP.a - CP.foot,
-    CP.a + CP.foot,
-    CP.d - CP.foot,
-    CP.d + CP.foot,
-    0,
-    0.02,
-    s.dark,
+  for (const a of [-1, 1] as const)
+    at.box(
+      a * (C.half - 0.003),
+      a * (C.half - p + 0.003),
+      -C.deep + p,
+      C.deep - p,
+      b0,
+      b1,
+      steel,
+    );
+  const { shelf } = C;
+  at.box(
+    -C.half + 0.004,
+    C.half - 0.004,
+    -C.deep + 0.004,
+    C.deep - 0.004,
+    shelf,
+    shelf + 0.018,
+    blue,
   );
-  k.cylinder(CP.a, CP.d, 0.02, CB.h0, CP.r, 8, s.tinted(POST_BLUE));
-  k.bevelBox(
-    CB.a0,
-    CB.a1,
-    CB.d0,
-    CB.d1,
-    CB.h0,
-    CB.h1,
-    0.01,
+  at.box(
+    -0.12,
+    0.12,
+    -0.1,
+    0.11,
+    shelf + 0.014,
+    shelf + 0.17,
     s.tinted(CONTROL_CREAM),
   );
-  const CL = L.controlLights;
-  [STATUS_GREEN, STATUS_AMBER, SIGNAL_RED].forEach((tint, i) => {
-    const a = CL.a0 + i * CL.pitch;
-    k.box(
-      a,
-      a + CL.w,
-      CB.d0 - LIGHT_DEPTH,
-      CB.d0,
-      CL.h0,
-      CL.h1,
-      s.blink(tint, 2 + i),
+  at.box(-0.1, 0.1, 0.1, 0.114, shelf + 0.03, shelf + 0.15, face);
+  const wide = C.half - p - 0.008;
+  const front = kitAt(yawed(ORIGIN, C.a, C.d, 0));
+  const back = kitAt(yawed(ORIGIN, C.a, C.d, Math.PI));
+  const out = id + 0.008;
+  const knob = (a: number, h: number, r: number) => {
+    front.extrude(discOutline(a, h, r, 7), out - 0.002, out + 0.018, steel);
+  };
+  const meter = (a: number, h: number) => {
+    front.box(
+      a - 0.045,
+      a + 0.045,
+      out - 0.002,
+      out + 0.005,
+      h - 0.03,
+      h + 0.03,
+      s.tinted(PRINT_WHITE),
+    );
+    front.extrude(
+      tiltedBar(a + 0.008, h, 1.1, 0.045, 0.005),
+      out + 0.003,
+      out + 0.008,
+      s.tinted(BAND_RED),
+    );
+  };
+  front.box(-wide, wide, id - 0.01, out, 1.1, 1.32, face);
+  for (const a of [-0.065, 0.065]) {
+    meter(a, 1.265);
+    knob(a, 1.165, 0.024);
+  }
+  front.box(-wide, wide, id - 0.01, out, 0.86, 1.075, face);
+  for (let i = 0; i < 4; i++) knob(-0.09 + i * 0.06, 0.915, 0.017);
+  [STATUS_GREEN, STATUS_GREEN, STATUS_AMBER].forEach((tint, i) => {
+    front.box(
+      -0.1 + i * 0.05,
+      -0.075 + i * 0.05,
+      out - 0.002,
+      out + 0.006,
+      1.0,
+      1.02,
+      s.glow(tint),
     );
   });
-  const BT = L.buttons;
-  for (let i = 0; i < BT.n; i++) {
-    const a = BT.a0 + i * BT.pitch;
-    k.box(a, a + BT.w, CB.d0 - LIGHT_DEPTH, CB.d0, BT.h0, BT.h1, s.dark);
-  }
-  const CD = L.card;
-  k.box(CD.a0, CD.a1, CD.d0, CD.d1, CB.h1, CD.h1, s.tinted(STOOL_WHITE));
-  // The tall cabinet in the corner, its seams and its round port.
-  const CA = L.cabinet;
-  k.bevelBox(CA.a0, CA.a1, CA.d0, CA.d1, 0, CA.top, HOUSING_BEVEL, white);
-  for (const h of L.seams)
-    k.box(
-      CA.a0 + 0.02,
-      CA.a1 - 0.02,
-      CA.d0 - 0.003,
-      CA.d0,
-      h,
-      h + 0.006,
-      s.dark,
+  // The vents and the doors, on both faces.
+  for (const [f, low] of [
+    [front, 0.64],
+    [back, 1.08],
+  ] as const) {
+    for (let i = 0; i < 4; i++)
+      f.box(
+        -wide + 0.02,
+        wide - 0.02,
+        id - 0.01,
+        id + 0.003,
+        low + i * 0.036,
+        low + 0.016 + i * 0.036,
+        s.dark,
+      );
+    f.box(
+      -wide,
+      wide,
+      id - 0.01,
+      id + 0.006,
+      0.1,
+      low - 0.04,
+      s.tinted(shade(RACK_BLUE, 1.18)),
     );
-  const DR = L.drum;
-  k.extrude(discOutline(DR.a, DR.h, DR.r, 14), CA.d0 - DR.out, CA.d0, s.dark);
-  k.extrude(
-    discOutline(DR.a, DR.h, DR.inner, 12),
-    CA.d0 - DR.out - 0.006,
-    CA.d0 - DR.out,
-    s.tinted(POST_BLUE),
-  );
-};
+    f.box(
+      wide - 0.04,
+      wide - 0.02,
+      id,
+      id + 0.022,
+      low - 0.2,
+      low - 0.08,
+      steel,
+    );
+  }
+}
 
 /** The optics kinds' recipes. */
 export const OPTICS_RECIPES = {
