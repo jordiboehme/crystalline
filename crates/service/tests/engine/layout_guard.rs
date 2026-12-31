@@ -190,6 +190,9 @@ fn every_domain_walk_asks_the_layout() {
     let allowed: &[(&str, &str)] = &[
         // Walks a folder that is about to be imported, before it is a domain.
         ("core/src/import.rs", "collect_entries"),
+        // Looks for a loaded file in the folder of the GPU add-on, which lies
+        // in the state folder and is no domain.
+        ("core/src/addon.rs", "file_in_use"),
         // Lists every file under `reflections/`, hidden ones included, for
         // verify's M012: whatever the layout would call each one, any file
         // there is the finding.
