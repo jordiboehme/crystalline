@@ -404,7 +404,7 @@ impl Drop for Env {
 }
 
 /// A `crystalline mcp` child driven with raw newline-delimited JSON-RPC.
-struct Mcp {
+pub(crate) struct Mcp {
     child: Child,
     stdin: ChildStdin,
     out: BufReader<ChildStdout>,
@@ -412,7 +412,7 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn spawn(env: &Env) -> Mcp {
+    pub(crate) fn spawn(env: &Env) -> Mcp {
         Mcp::spawn_inner(env, false)
     }
 
@@ -613,7 +613,7 @@ impl Mcp {
         self.stdin.flush().unwrap();
     }
 
-    fn read(&mut self) -> Value {
+    pub(crate) fn read(&mut self) -> Value {
         loop {
             let mut line = String::new();
             let n = self.out.read_line(&mut line).unwrap();
@@ -626,7 +626,7 @@ impl Mcp {
         }
     }
 
-    fn initialize(&mut self) {
+    pub(crate) fn initialize(&mut self) {
         self.id += 1;
         self.send(&json!({
             "jsonrpc": "2.0",
@@ -643,7 +643,7 @@ impl Mcp {
         self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     }
 
-    fn send_call(&mut self, tool: &str, args: Value) {
+    pub(crate) fn send_call(&mut self, tool: &str, args: Value) {
         self.id += 1;
         self.send(&json!({
             "jsonrpc": "2.0",

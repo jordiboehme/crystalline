@@ -4845,3 +4845,370 @@ fn a_config_warning_is_said_once_per_command() {
     let warning = "must be an address a browser can open";
     assert_eq!(text.matches(warning).count(), 1, "{text}");
 }
+
+/// Issue 280 on a real database: a domain and a decision that only the
+/// configuration document holds. The session start leaves the installed skill
+/// alone, whether its own `config.yaml` or environment names the database or
+/// only the daemon has the variables.
+#[test]
+fn session_start_keeps_a_skill_that_a_decision_in_the_document_installed() {
+    let Some(pg) = PgScratch::new("sesprov") else {
+        return;
+    };
+    let env = Env::new("sesprov").on_postgres(&pg);
+    let write_skill = |dir: &std::path::Path, name: &str| {
+        let manifest = dir.join("MANIFEST.md");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            format!("{text}\n## Provisioning\n\n- skills: skills\n"),
+        )
+        .unwrap();
+        let skill = dir.join("skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: The {name} skill.\n---\n\nUse it.\n"),
+        )
+        .unwrap();
+    };
+    // `team` is in config.yaml with its decision, so a session start that
+    // reads the file alone has something to reconcile.
+    let team = env.domain_folder("team");
+    write_skill(&team, "release-checks");
+    std::fs::create_dir_all(env.config_path().parent().unwrap()).unwrap();
+    std::fs::write(
+        env.config_path(),
+        format!(
+            "domains:\n  team:\n    path: {}\n    provision: true\n",
+            team.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.state_dir()).unwrap();
+    std::fs::write(
+        env.state_dir().join("installs.json"),
+        serde_json::json!({ "format": 1, "installs": [{
+            "harness": "claude-code", "scope": "user",
+            "version": env!("CARGO_PKG_VERSION"),
+            "parts": { "mcp": true, "hooks": true, "skills": true }, "skills": []
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut serve = Serve::start(&env, None);
+    serve.wait_ready();
+    let harbor = env.domain_folder("harbor");
+    write_skill(&harbor, "tide-tables");
+    let (ok, out, err) = env.run_full(&["domain", "add", "harbor", harbor.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = env.run_full(&["provision", "allow", "harbor"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(pg.document_domains(), "harbor");
+    let skill = harbor
+        .parent()
+        .unwrap()
+        .join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file());
+
+    for daemon_alone_has_the_variables in [false, true] {
+        let mut cmd = Command::new(bin());
+        env.apply(&mut cmd);
+        if daemon_alone_has_the_variables {
+            for (name, _) in pg.env() {
+                cmd.env_remove(name);
+            }
+        }
+        let out = cmd
+            .args(["prompt", "system", "--harness", "claude-code"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let (block, notices) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(out.status.success(), "{notices}");
+        assert!(
+            skill.is_file(),
+            "removed ({daemon_alone_has_the_variables}): {notices}"
+        );
+        assert!(!notices.contains("provision allow"), "{notices}");
+        assert!(block.contains("Route here for harbor"), "{block}");
+    }
+    // Over MCP the daemon serves the skill by the same decision, so a harness
+    // that reads its skills there has it with or without the file.
+    let mut mcp = crate::service::Mcp::spawn(&env);
+    mcp.initialize();
+    mcp.send_call(
+        "skills",
+        serde_json::json!({ "name": "harbor/tide-tables" }),
+    );
+    let served = mcp.read();
+    assert!(served.to_string().contains("Use it."), "{served}");
+}
+
+/// `domain remove` of a name that a connected server's domain and this
+/// machine's own hidden copy share asks which one is meant, also when the
+/// copy is registered in the database alone. Read from config.yaml, the copy
+/// was not there and the removal went to the server.
+#[test]
+fn domain_remove_sees_a_hidden_copy_that_only_the_document_registers() {
+    let Some(pg) = PgScratch::new("rmhidden") else {
+        return;
+    };
+    let env = Env::new("rmhidden").on_postgres(&pg);
+    let dir = env.domain_folder("harbor");
+    let (ok, out, err) = env.run_full(&["domain", "add", "harbor", dir.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    pg.run(&format!(
+        "UPDATE {}.instance_config SET body = \
+         jsonb_set(body, '{{domains,harbor,origin}}', '{{\"repo\": \"acme/harbor\"}}')",
+        pg.schema
+    ))
+    .unwrap();
+    // A source `acme` nobody answers at, with its answer in the cache.
+    let remote = env.state_dir().join("remote");
+    let record = crystalline_remote::SourceRecord {
+        url: "http://127.0.0.1:1".into(),
+        name: "acme".into(),
+        account: "ada".into(),
+        kind: crystalline_remote::CredentialKind::Token,
+        token_endpoint: None,
+        revocation_endpoint: None,
+        connected_at: crystalline_core::time::now(),
+        mounts: vec![crystalline_remote::MountRecord {
+            remote: "harbor".into(),
+            local: "harbor".into(),
+        }],
+        domains: None,
+        from_env: false,
+    };
+    let host = record.host_dir(&remote);
+    crystalline_remote::update_sources(&remote, |file| {
+        file.sources.push(record);
+        Ok(())
+    })
+    .unwrap();
+    crystalline_remote::write_cached(
+        &host,
+        crystalline_remote::ROUTING_FILE,
+        &crystalline_remote::Cached {
+            account: "ada".into(),
+            etag: "seeded".into(),
+            fetched_at: crystalline_core::time::now(),
+            data: serde_json::json!({ "domains": [{
+                "name": "harbor", "bullets": ["docking"],
+                "origin": { "forge": "https://github.com", "repository": "acme/harbor", "branch": "main" }
+            }]}),
+            last_failure: None,
+        },
+    )
+    .unwrap();
+    let (ok, out, err) = env.run_full(&["domain", "remove", "harbor"]);
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("'harbor' names two domains"), "{out}{err}");
+    assert_eq!(pg.document_domains(), "harbor");
+}
+
+/// The access record of `domain` in the accounts database, as
+/// `visibility|owner`; empty for a shared domain.
+#[cfg(all(unix, feature = "postgres"))]
+fn access_record(pg: &PgScratch, domain: &str) -> String {
+    pg.text(&format!(
+        "SELECT visibility || '|' || owner FROM {}.domain_acl WHERE domain = '{domain}'",
+        pg.schema
+    ))
+}
+
+/// `domain add --private` closes the new domain, and the access commands
+/// find it, when its registration is in the database. Checked against
+/// config.yaml alone, the add registered and indexed the domain and then
+/// failed, which left it shared.
+#[cfg(all(unix, feature = "postgres"))]
+fn a_private_domain_in_the_document(tag: &str, with_a_daemon: bool) {
+    let Some(pg) = PgScratch::new(tag) else {
+        return;
+    };
+    let env = Env::new(tag).on_postgres(&pg);
+    users_add(&env, "bob", "bob-password");
+    users_add(&env, "ada", "ada-password");
+    let _serve = with_a_daemon.then(|| {
+        let mut serve = Serve::start(&env, None);
+        serve.wait_ready();
+        serve
+    });
+    let harbor = env.domain_folder("harbor");
+    let (ok, out, err) = env.run_full(&[
+        "domain",
+        "add",
+        "harbor",
+        harbor.to_str().unwrap(),
+        "--private",
+        "--owner",
+        "bob",
+    ]);
+    assert_eq!(pg.document_domains(), "harbor", "{out}{err}");
+    assert_eq!(access_record(&pg, "harbor"), "private|bob", "{out}{err}");
+    assert!(ok, "{out}{err}");
+
+    let run = |args: &[&str]| {
+        let (ok, out, err) = env.run_full(args);
+        assert!(ok, "{args:?}: {out}{err}");
+        out
+    };
+    run(&["domain", "members", "harbor", "add", "ada"]);
+    let listed = run(&["domain", "members", "harbor", "list"]);
+    assert!(listed.contains("ada"), "{listed}");
+    run(&["domain", "transfer", "harbor", "ada"]);
+    assert_eq!(access_record(&pg, "harbor"), "private|ada");
+    run(&["domain", "visibility", "harbor", "default"]);
+    assert_eq!(access_record(&pg, "harbor"), "");
+    run(&[
+        "domain",
+        "visibility",
+        "harbor",
+        "private",
+        "--owner",
+        "bob",
+    ]);
+    assert_eq!(access_record(&pg, "harbor"), "private|bob");
+}
+
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn domain_add_private_closes_a_domain_of_the_document_through_the_daemon() {
+    a_private_domain_in_the_document("privdaemon", true);
+}
+
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn domain_add_private_closes_a_domain_of_the_document_without_a_daemon() {
+    a_private_domain_in_the_document("privalone", false);
+}
+
+/// A domain only the database registers is still an existing one:
+/// `domain add --origin --private` connects it, refuses to close it and
+/// leaves who may read it as it was.
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn domain_add_origin_private_leaves_a_shared_domain_of_the_document_shared() {
+    use crate::stand_in_forge::{StandInForge, github_tarball};
+    let Some(pg) = PgScratch::new("privorigin") else {
+        return;
+    };
+    let env = Env::new("privorigin").on_postgres(&pg);
+    users_add(&env, "bob", "bob-password");
+    let kb = env.domain_folder("kb");
+    let manifest = std::fs::read_to_string(kb.join("MANIFEST.md")).unwrap();
+    let forge = StandInForge::start(github_tarball(&[("MANIFEST.md", &manifest)]), None);
+    let vars = [
+        ("CRYSTALLINE_GITHUB_ENABLED", "true"),
+        ("CRYSTALLINE_GITHUB_API_URL", forge.url.as_str()),
+    ];
+    for args in [
+        &["domain", "add", "kb", kb.to_str().unwrap()][..],
+        &["connect", "github", "--token", "gho_probe"][..],
+    ] {
+        let (ok, out, err) = run_vars(&env, args, &vars);
+        assert!(ok, "{args:?}: {out}{err}");
+    }
+    let (ok, out, err) = run_vars(
+        &env,
+        &[
+            "domain",
+            "add",
+            "--origin",
+            "acme/kb",
+            "--private",
+            "--owner",
+            "bob",
+        ],
+        &vars,
+    );
+    assert!(!ok, "{out}{err}");
+    assert_eq!(access_record(&pg, "kb"), "", "still shared: {out}{err}");
+    assert!(
+        err.contains("domain 'kb' was already registered, so --private changed nothing"),
+        "{out}{err}"
+    );
+}
+
+/// Access to a team domain a GitHub App governs follows GitHub, also when
+/// only the database registers the domain and no daemon runs.
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn a_governed_domain_of_the_document_takes_no_member_by_hand() {
+    let Some(pg) = PgScratch::new("privgov") else {
+        return;
+    };
+    let env = Env::new("privgov").on_postgres(&pg);
+    users_add(&env, "bob", "bob-password");
+    let harbor = env.domain_folder("harbor");
+    let (ok, out, err) = env.run_full(&["domain", "add", "harbor", harbor.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    pg.run(&format!(
+        "UPDATE {}.instance_config SET body = \
+         jsonb_set(body, '{{domains,harbor,origin}}', '{{\"repo\": \"acme/harbor\"}}')",
+        pg.schema
+    ))
+    .unwrap();
+    let (ok, out, err) = run_vars(
+        &env,
+        &["domain", "members", "harbor", "add", "bob"],
+        &[
+            ("CRYSTALLINE_GITHUB_APP_ID", "7"),
+            ("CRYSTALLINE_GITHUB_APP_CLIENT_ID", "Iv1.probe"),
+            ("CRYSTALLINE_GITHUB_APP_PRIVATE_KEY", "not-a-key"),
+        ],
+    );
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("follows GitHub"), "{out}{err}");
+}
+
+/// A command that cannot read the settings stops `domain add --private`
+/// before the daemon, which can, registers anything: here the command's
+/// database role may use the accounts but not the configuration document.
+#[cfg(all(unix, feature = "postgres"))]
+#[test]
+fn domain_add_private_registers_nothing_when_the_document_does_not_read() {
+    let Some(pg) = PgScratch::new("privunread") else {
+        return;
+    };
+    let env = Env::new("privunread").on_postgres(&pg);
+    users_add(&env, "bob", "bob-password");
+    let mut serve = Serve::start(&env, None);
+    serve.wait_ready();
+    let role = format!("{}_cli", pg.schema);
+    pg.run(&format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'cli'; \
+         GRANT ALL ON SCHEMA {0} TO {role}; \
+         GRANT ALL ON ALL TABLES IN SCHEMA {0} TO {role}; \
+         GRANT ALL ON ALL SEQUENCES IN SCHEMA {0} TO {role}; \
+         REVOKE ALL ON {0}.instance_config FROM {role}",
+        pg.schema
+    ))
+    .unwrap();
+    let mut url = reqwest::Url::parse(&pg.url).unwrap();
+    url.set_username(&role).unwrap();
+    url.set_password(Some("cli")).unwrap();
+    let harbor = env.domain_folder("harbor");
+    let (ok, out, err) = run_vars(
+        &env,
+        &[
+            "domain",
+            "add",
+            "harbor",
+            harbor.to_str().unwrap(),
+            "--private",
+            "--owner",
+            "bob",
+        ],
+        &[("CRYSTALLINE_DATABASE_URL", url.as_str())],
+    );
+    pg.run(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
+        .unwrap();
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("instance_config"), "{out}{err}");
+    assert_eq!(pg.document_domains(), "", "{out}{err}");
+}
