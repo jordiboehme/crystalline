@@ -109,7 +109,9 @@ pub fn telemetry_is_off() -> bool {
 pub fn list_devices() -> Result<Vec<ListedDevice>, CpuReason> {
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
     {
-        crate::onnx::runtime::runtime().map(|runtime| runtime.devices().to_vec())
+        crate::onnx::runtime::runtime()?
+            .devices()
+            .map(<[ListedDevice]>::to_vec)
     }
     #[cfg(not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")))]
     {

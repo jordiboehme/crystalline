@@ -1,10 +1,14 @@
-//! The way of a model to the graphics card, the same for every model.
+//! The ways of a model through the add-on, the same for every model: to the
+//! graphics card, and to ONNX Runtime on the CPU.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use super::gpu::{AddOn, CardGate, Checked, Gate, TokenModel};
-use crate::device::{Candidate, CpuReason, DeviceReport, failed_at_runtime, panic_text};
+use crate::device::{
+    Candidate, CpuReason, DeviceReport, failed_at_runtime, failed_on_onnx_cpu, one_line,
+    panic_text, remember_onnx_cpu_failure,
+};
 use crate::error::IndexError;
 
 /// What a model asks for on its way to the card.
@@ -50,6 +54,77 @@ pub(crate) fn candidate<'a, T>(
             "looking for the graphics card panicked: {}",
             panic_text(payload.as_ref())
         )))
+    }))
+}
+
+/// The add-on, asked once for every way of a model. A panic is a reason, as
+/// in [`candidate`].
+pub(crate) fn asked<'a>(
+    addon: impl FnOnce() -> Result<&'a dyn AddOn, CpuReason>,
+) -> Result<&'a dyn AddOn, CpuReason> {
+    catch_unwind(AssertUnwindSafe(addon)).unwrap_or_else(|payload| {
+        Err(CpuReason::Fallback(format!(
+            "looking for the add-on panicked: {}",
+            panic_text(payload.as_ref())
+        )))
+    })
+}
+
+/// The model through ONNX Runtime on the CPU, or why there is no way to it.
+/// Nothing in a process that is not the daemon: a command embeds one short
+/// text, and reading the add-on and the model's file to check them takes
+/// longer than candle needs for all of it.
+///
+/// It needs no gate and no note, because it loads no graphics plug-in. `file`
+/// is asked when the model is built, so not when the card works. A session
+/// that fails, panics or gives wrong numbers keeps the model off this way
+/// until the process ends. A missing file does not: that says nothing about
+/// the way.
+pub(crate) fn on_cpu<'a, T>(
+    what: &'a str,
+    addon: Result<&'a dyn AddOn, CpuReason>,
+    file: impl FnOnce() -> Result<PathBuf, CpuReason> + 'a,
+    check: impl FnOnce(Box<dyn TokenModel>) -> Result<Checked<T>, IndexError> + 'a,
+) -> Option<Result<Candidate<'a, T>, CpuReason>> {
+    let addon = match addon {
+        Ok(addon) => addon,
+        Err(reason) => return Some(Err(reason)),
+    };
+    if !addon.is_the_daemon() {
+        return None;
+    }
+    if let Some(why) = failed_on_onnx_cpu(what) {
+        return Some(Err(CpuReason::Runtime(why)));
+    }
+    let build = move || {
+        let file = file().map_err(IndexError::Device)?;
+        let run = AssertUnwindSafe(|| {
+            let failed = |why: &str| format!("onnx runtime failed: {}", one_line(why));
+            let session = addon.on_cpu(&file).map_err(|why| failed(&why))?;
+            let checked = check(session).map_err(|error| failed(&error.to_string()))?;
+            tracing::info!(
+                "{what}: onnx runtime passed the check on the cpu, largest difference {:.1e}",
+                checked.difference
+            );
+            match checked.wrong {
+                Some(wrong) => Err(wrong),
+                None => Ok(checked.model),
+            }
+        });
+        let loaded = catch_unwind(run).unwrap_or_else(|payload| {
+            Err(format!(
+                "onnx runtime panicked: {}",
+                panic_text(payload.as_ref())
+            ))
+        });
+        loaded.map_err(|why| {
+            remember_onnx_cpu_failure(what, &why);
+            IndexError::Device(CpuReason::Fallback(why))
+        })
+    };
+    Some(Ok(Candidate {
+        report: DeviceReport::onnx_cpu(),
+        build: Box::new(build),
     }))
 }
 

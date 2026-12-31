@@ -188,10 +188,10 @@ fn both_models_pass_the_same_gate() {
     }
 }
 
-/// The old add-on goes when a model runs on the card, and never when
+/// The old add-on goes when a model runs through the new one, and never when
 /// somebody only looks at the add-on, as `gpu status` does.
 #[test]
-fn older_add_ons_go_after_a_model_is_on_the_card() {
+fn older_add_ons_go_after_a_model_runs_through_the_new_one() {
     let word = ["remove_older_add_ons", "()"].concat();
     let mut callers = Vec::new();
     for (path, code) in sources() {
@@ -210,7 +210,7 @@ fn older_add_ons_go_after_a_model_is_on_the_card() {
         assert_order(
             load,
             "async fn build_on_blocking(",
-            &["= loaded?;", "== DeviceKind::WebGpu", &word],
+            &["= loaded?;", "== Engine::OnnxRuntime", &word],
         );
     }
 }

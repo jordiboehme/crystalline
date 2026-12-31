@@ -10,7 +10,7 @@ use std::time::Duration;
 use crystalline_core::config;
 use ort::device::Device;
 use ort::session::builder::GraphOptimizationLevel;
-use ort::session::{Session, SessionInputValue};
+use ort::session::{NoSelectedOutputs, RunOptions, Session, SessionInputValue};
 use ort::value::TensorRef;
 
 use super::card::{Card, ListedDevice, WEBGPU_PROVIDER};
@@ -18,6 +18,7 @@ use super::gpu::{AddOn, Output, TRUST_PICK_ENV, TokenModel, lists_for};
 use super::guard::DeveloperMode;
 use super::proof::AdapterUse;
 use super::runtime::{Runtime, adapter_use, card_opens, with_no_error_dialogs};
+use crate::device::CpuReason;
 
 /// What a session on a card tells the plug-in. It ignores the device that the
 /// session names, and with these it takes the first card of the list that the
@@ -27,25 +28,27 @@ const CARD_OPTIONS: [(&str, &str); 2] = [
     ("dawnBackendType", "D3D12"),
 ];
 
+/// What every run on the CPU asks for: the library gives the memory back that
+/// it took for the pass. Without it one batch of long pairs leaves up to 5 GB
+/// in the process until the model is unloaded, and it costs no time
+/// (measured on Windows, 2026-12-31).
+const CPU_RUN_OPTION: (&str, &str) = ("memory.enable_memory_arena_shrinkage", "cpu:0");
+
 /// A model loaded by ONNX Runtime.
 pub(crate) struct OnnxModel {
     /// A run needs it alone.
     session: Mutex<Session>,
     /// The names of the model's inputs, in its order.
     inputs: Vec<String>,
+    /// What each run starts with.
+    run_options: RunOptions<NoSelectedOutputs>,
 }
 
 impl OnnxModel {
-    /// Loads a model on the CPU with this many threads.
-    ///
-    /// Only the tests use it so far, so no other build has it.
-    #[cfg(test)]
-    pub(crate) fn on_cpu(
-        runtime: &Runtime,
-        file: &Path,
-        threads: usize,
-    ) -> Result<OnnxModel, String> {
-        OnnxModel::new(runtime, Start::on_cpu(runtime.cpu_device()?, threads), file)
+    /// Loads a model on the CPU. It needs no graphics plug-in, and does not
+    /// load it.
+    pub(crate) fn on_cpu(runtime: &Runtime, file: &Path) -> Result<OnnxModel, String> {
+        OnnxModel::new(runtime, Start::on_cpu(runtime.cpu_device()?), file)
     }
 
     /// Loads a model on this card. The first one can end the process, so the
@@ -70,16 +73,22 @@ impl OnnxModel {
             .map_err(text)?
             .with_intra_threads(start.threads)
             .map_err(text)?;
-        // The plug-in loads the shader compiler with the first session.
+        // By its path: from bytes it takes up to 1 GB more. The plug-in loads
+        // the shader compiler with the first session.
         let session = with_no_error_dialogs(|| builder.commit_from_file(file)).map_err(text)?;
         let inputs = session
             .inputs()
             .iter()
             .map(|input| input.name().to_string())
             .collect();
+        let mut run_options = RunOptions::new().map_err(text)?;
+        if let Some((key, value)) = start.run_option {
+            run_options.set(key, value).map_err(text)?;
+        }
         Ok(OnnxModel {
             session: Mutex::new(session),
             inputs,
+            run_options,
         })
     }
 }
@@ -90,6 +99,7 @@ struct Start<D> {
     device: D,
     options: Vec<(String, String)>,
     threads: usize,
+    run_option: Option<(&'static str, &'static str)>,
 }
 
 impl<D> Start<D> {
@@ -101,15 +111,17 @@ impl<D> Start<D> {
             // take every physical core, also where the user or a container
             // gave Crystalline fewer.
             threads: candle_core::utils::get_num_threads(),
+            run_option: None,
         }
     }
 
-    #[cfg(test)]
-    fn on_cpu(device: D, threads: usize) -> Start<D> {
+    fn on_cpu(device: D) -> Start<D> {
         Start {
             device,
             options: Vec::new(),
-            threads,
+            // As many as candle takes.
+            threads: candle_core::utils::get_num_threads(),
+            run_option: Some(CPU_RUN_OPTION),
         }
     }
 }
@@ -143,7 +155,8 @@ impl TokenModel for OnnxModel {
         }
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         // The first runs on a card compile more shaders.
-        let outputs = with_no_error_dialogs(|| session.run(inputs)).map_err(text)?;
+        let outputs = with_no_error_dialogs(|| session.run_with_options(inputs, &self.run_options))
+            .map_err(text)?;
         let output = outputs.values().next().ok_or("the model has no output")?;
         let (shape, numbers) = output.try_extract_tensor::<f32>().map_err(text)?;
         // ONNX Runtime has no negative length in an output.
@@ -153,7 +166,7 @@ impl TokenModel for OnnxModel {
 }
 
 impl AddOn for Runtime {
-    fn devices(&self) -> &[ListedDevice] {
+    fn devices(&self) -> Result<&[ListedDevice], CpuReason> {
         self.devices()
     }
 
@@ -183,6 +196,10 @@ impl AddOn for Runtime {
 
     fn trusts_the_pick(&self) -> bool {
         std::env::var(TRUST_PICK_ENV).is_ok_and(|value| value.trim() == "1")
+    }
+
+    fn on_cpu(&self, file: &Path) -> Result<Box<dyn TokenModel>, String> {
+        Ok(Box::new(OnnxModel::on_cpu(self, file)?))
     }
 
     fn on_card(&self, card: &Card, file: &Path) -> Result<Box<dyn TokenModel>, String> {
@@ -221,11 +238,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_on_the_cpu_gives_its_memory_back_after_each_run() {
+        let start = Start::on_cpu("the cpu");
+        let threads = candle_core::utils::get_num_threads();
+        assert_eq!((start.device, start.threads), ("the cpu", threads));
+        assert_eq!(start.options, []);
+        let shrink = ("memory.enable_memory_arena_shrinkage", "cpu:0");
+        assert_eq!(start.run_option, Some(shrink));
+        // The card's memory is not in this arena.
+        assert_eq!(Start::on_card("the card").run_option, None);
+    }
+
+    #[test]
     fn a_session_on_the_cpu_gets_the_inputs_the_model_names() {
         with_the_add_on(
             "onnx::session::tests::a_session_on_the_cpu_gets_the_inputs_the_model_names",
             |runtime| {
-                let model = OnnxModel::on_cpu(runtime, TOKENS_MODEL.as_ref(), 2).unwrap();
+                let mut model = OnnxModel::on_cpu(runtime, TOKENS_MODEL.as_ref()).unwrap();
+                let option = model.run_options.get(CPU_RUN_OPTION.0);
+                assert_eq!(option.as_deref(), Some(CPU_RUN_OPTION.1));
                 assert_eq!(model.inputs, ["input_ids", "attention_mask"]);
                 let (ids, mask) = ([3, 4, 5, 9], [1, 1, 1, 0]);
                 // Token types that the model does not name are left out.
@@ -235,6 +266,12 @@ mod tests {
                     assert_eq!(numbers, [3.0, 1.0, 4.0, 1.0, 5.0, 1.0, 0.0, 0.0]);
                 }
                 assert!(model.run(&ids, &mask, None, 3, 2).is_err());
+                // With Developer Mode the plug-in must stay away.
+                assert!(!runtime.has_plug_in());
+                assert!(!runtime.devices().unwrap().is_empty());
+                assert!(runtime.has_plug_in());
+                // The list grew, and the CPU is still in it.
+                assert!(OnnxModel::on_cpu(runtime, TOKENS_MODEL.as_ref()).is_ok());
             },
         );
     }
@@ -246,6 +283,7 @@ mod tests {
         with_the_add_on(
             "onnx::session::tests::a_session_without_its_card_or_its_file_is_an_error",
             |runtime| {
+                runtime.devices().unwrap();
                 let card = Card {
                     name: "Gone".to_string(),
                     luid: u64::MAX,
@@ -257,7 +295,7 @@ mod tests {
                     "ONNX Runtime does not list the graphics card"
                 );
                 let missing = Path::new("there-is-no-such-file.onnx");
-                assert!(OnnxModel::on_cpu(runtime, missing, 1).is_err());
+                assert!(OnnxModel::on_cpu(runtime, missing).is_err());
             },
         );
     }

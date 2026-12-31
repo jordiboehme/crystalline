@@ -43,7 +43,7 @@ use super::models::{
 use super::modernbert::{Config as ModernBertConfig, ModernBert};
 use super::{DEFAULT_MODEL_ID, EmbeddingProvider};
 use crate::device::{
-    Candidate, CpuReason, DeviceKind, DeviceReport, EMBEDDING_MODEL, ModelSlot, candle_candidate,
+    Candidate, CpuReason, DeviceReport, EMBEDDING_MODEL, Engine, ModelSlot, candle_candidate,
     load_on_best,
 };
 use crate::error::{IndexError, Result};
@@ -101,7 +101,9 @@ enum Loaded {
     ModernBert(ModernBert),
     /// Through ONNX Runtime, on a graphics card.
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
-    Onnx(Box<dyn crate::onnx::gpu::TokenModel>),
+    /// Through ONNX Runtime, and whether on the graphics card, where its calls
+    /// go before those of the contradiction check.
+    Onnx(Box<dyn crate::onnx::gpu::TokenModel>, bool),
 }
 
 impl LocalProvider {
@@ -403,10 +405,11 @@ fn check_files(files: &HubFiles, model: &LocalModel) -> Result<String> {
 
 /// [`build_encoder`] on a blocking thread: it mmaps and parses the weights.
 /// The device is the best one that builds the model and embeds a warm-up
-/// text: a graphics card through the GPU add-on, then the GPU that is built
-/// in, then the CPU. A GPU failure only falls back to the CPU, so the error
-/// this returns, and with it the self-heal in [`load_pinned`], is always the
-/// CPU's.
+/// text: a graphics card through the GPU add-on, then ONNX Runtime from the
+/// add-on on the CPU, then the GPU that is built in, then candle on the CPU.
+/// Every failure falls back to candle on the CPU, so the error this returns,
+/// and with it the self-heal in [`load_pinned`], is always the one of that
+/// last way.
 ///
 /// The slot keeps the files to build the model once more on the CPU when the
 /// GPU fails after this load. That rebuild runs no warm-up. With `heal` it
@@ -441,11 +444,11 @@ async fn build_on_blocking(
         let (encoder, report) = loaded?;
         // Only a daemon gets this far, and its add-on works now.
         #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
-        if report.kind == DeviceKind::WebGpu {
+        if report.engine == Engine::OnnxRuntime {
             crate::onnx::remove_older_add_ons();
         }
         #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
-        if report.kind == DeviceKind::WebGpu {
+        if report.kind == crate::device::DeviceKind::WebGpu {
             let source = (files.clone(), config_text.clone());
             let slot = slot(encoder, report, files, config_text, model, heal);
             return Ok(onnx::with_a_way_back(
@@ -509,15 +512,15 @@ fn rebuild(
 }
 
 /// The encoder from the first of these ways that works, or from `last`, and
-/// what it runs on. A way works when it embeds a text. The way to a graphics
-/// card has done far more than that before it gives the encoder out.
+/// what it runs on. A way works when it embeds a text. The ways through ONNX
+/// Runtime have done far more than that before they give the encoder out.
 fn first_that_works<'a>(
     what: &str,
     ways: impl IntoIterator<Item = std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
     last: impl Fn() -> Result<Encoder>,
 ) -> Result<(Encoder, DeviceReport)> {
     load_on_best(what, ways.into_iter().collect(), last, |encoder, on| {
-        if on.kind == DeviceKind::WebGpu {
+        if on.engine == Engine::OnnxRuntime {
             return Ok(());
         }
         embed_texts(encoder, &["warm-up".to_string()]).map(|_| ())
@@ -626,8 +629,8 @@ fn cap_chars(text: &str, max_chars: usize) -> &str {
 fn embed_texts(encoder: &Encoder, texts: &[String]) -> Result<Vec<Vec<f32>>> {
     // The contradiction check on the same card lets this call go first.
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
-    let _first =
-        matches!(encoder.loaded, Loaded::Onnx(_)).then(|| crate::onnx::turns::CARD_TURNS.first());
+    let _first = matches!(encoder.loaded, Loaded::Onnx(_, true))
+        .then(|| crate::onnx::turns::CARD_TURNS.first());
     // The last line of defense before `encode_batch`, a no-op on a batch the
     // caller already capped. The batch is copied for `encode_batch` either way,
     // so the cap costs nothing on top.
@@ -728,7 +731,7 @@ fn encode_pass(
     }
     match &encoder.loaded {
         #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
-        Loaded::Onnx(model) => onnx::vectors(model.as_ref(), &ids, &mask, batch, len),
+        Loaded::Onnx(model, _) => onnx::vectors(model.as_ref(), &ids, &mask, batch, len),
         candle => candle_vectors(candle, &encoder.device, ids, mask, (batch, len))
             .map_err(|e| e.to_string()),
     }
@@ -755,7 +758,7 @@ fn candle_vectors(
         // sliding-window band inside `forward`. Do not pre-expand it.
         Loaded::ModernBert(model) => model.forward(&input_ids, &attention)?,
         #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
-        Loaded::Onnx(_) => candle_core::bail!("this model is not candle's"),
+        Loaded::Onnx(..) => candle_core::bail!("this model is not candle's"),
     };
     // (batch, seq, hidden) out of either encoder; the sentence vector is
     // the [CLS] position (both models' own pooling), then L2 norm.
@@ -778,15 +781,47 @@ fn normalize_l2(v: &Tensor) -> candle_core::Result<Tensor> {
 #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
 mod onnx {
     use super::*;
+    use std::cell::OnceCell;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use crate::device::Return;
+    use crate::embed::OnnxFile;
     use crate::embed::onnx_file::onnx_file;
     use crate::onnx::candidate::Wanted;
     use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
     use crate::onnx::gpu::{AddOn, Checked, Gate, TokenModel};
-    use crate::onnx::parity::{Row, larger, largest_difference, wrong_vectors};
+    use crate::onnx::parity::{
+        CARD_VECTOR_LIMIT, CPU_VECTOR_LIMIT, Row, larger, largest_difference, wrong_vectors,
+    };
+
+    /// What depends on where ONNX Runtime runs the model.
+    #[derive(Clone, Copy)]
+    struct Way {
+        /// What it is called in a reason.
+        engine: &'static str,
+        /// How much one pass may hold.
+        pass_budget: usize,
+        shares_card: bool,
+        /// How far a number of a vector may be from the reference.
+        limit: f32,
+    }
+
+    const ON_CARD: Way = Way {
+        engine: "webgpu",
+        pass_budget: CARD_ATTENTION_BUDGET,
+        shares_card: true,
+        limit: CARD_VECTOR_LIMIT,
+    };
+
+    /// With the passes that candle gets.
+    const ON_CPU: Way = Way {
+        engine: "onnx runtime",
+        pass_budget: ATTENTION_BUDGET,
+        shares_card: false,
+        limit: CPU_VECTOR_LIMIT,
+    };
 
     /// [`ATTENTION_BUDGET`] on a graphics card, which wants more work at once:
     /// 16 rows at the 512-token cap, a whole batch of the embedding pass.
@@ -798,12 +833,13 @@ mod onnx {
         pub(super) files: &'a HubFiles,
         pub(super) config_text: &'a str,
         pub(super) model: &'a LocalModel,
-        /// What the model must give on a card, one list for each call. Read
-        /// only for a session on a card.
+        /// What the model must give through ONNX Runtime, one list for each
+        /// call. Read only for a session there.
         pub(super) reference: &'a dyn Fn() -> &'a [Vec<Row>],
     }
 
-    /// [`first_that_works`] with the graphics card before `candle`.
+    /// [`first_that_works`] with the ways through the add-on before `candle`:
+    /// the graphics card, then the CPU.
     pub(super) fn load<'a>(
         what: &'a str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
@@ -812,8 +848,22 @@ mod onnx {
         candle: Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
         last: impl Fn() -> Result<Encoder>,
     ) -> Result<(Encoder, DeviceReport)> {
-        let card = candidate(what, addon, gate, source);
-        first_that_works(what, card.into_iter().chain(candle), last)
+        let Some(onnx) = &source.model.onnx else {
+            return first_that_works(what, candle, last);
+        };
+        let addon = crate::onnx::candidate::asked(addon);
+        // Read once, however many ways need it.
+        let found = OnceCell::new();
+        let file = || {
+            let read = || onnx_file(source.files, onnx);
+            found.get_or_init(read).clone()
+        };
+        let card = card(what, || addon.clone(), gate, source, |_| file());
+        let cpu = crate::onnx::candidate::on_cpu(what, addon.clone(), file, move |session| {
+            check(session, source, ON_CPU)
+        });
+        let ways = card.into_iter().chain(cpu).chain(candle);
+        first_that_works(what, ways, last)
     }
 
     /// The model on the graphics card, or why there is no way to it, see
@@ -825,14 +875,27 @@ mod onnx {
         gate: &'a Gate,
         source: Source<'a>,
     ) -> Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>> {
+        card(what, addon, gate, source, |onnx| {
+            onnx_file(source.files, onnx)
+        })
+    }
+
+    /// [`candidate`] with another way to find the file.
+    fn card<'a>(
+        what: &'a str,
+        addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
+        gate: &'a Gate,
+        source: Source<'a>,
+        file: impl FnOnce(&OnnxFile) -> std::result::Result<PathBuf, CpuReason>,
+    ) -> Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>> {
         let onnx = source.model.onnx.as_ref()?;
         let wanted = Wanted {
             what,
             need_mb: EMBEDDING_CARD_MEMORY_MB,
-            file: || onnx_file(source.files, onnx),
+            file: || file(onnx),
         };
         crate::onnx::candidate::candidate(wanted, addon, gate, move |session| {
-            check(session, source)
+            check(session, source, ON_CARD)
         })
     }
 
@@ -876,12 +939,16 @@ mod onnx {
     }
 
     /// The encoder with this session, after it embedded the reference texts.
-    fn check(session: Box<dyn TokenModel>, source: Source<'_>) -> Result<Checked<Encoder>> {
+    fn check(
+        session: Box<dyn TokenModel>,
+        source: Source<'_>,
+        way: Way,
+    ) -> Result<Checked<Encoder>> {
         let encoder = Encoder {
-            loaded: Loaded::Onnx(session),
+            loaded: Loaded::Onnx(session, way.shares_card),
             tokenizer: load_tokenizer(source.files, source.config_text)?,
             device: Device::Cpu,
-            pass_budget: CARD_ATTENTION_BUDGET,
+            pass_budget: way.pass_budget,
         };
         let mut difference = 0.0;
         for rows in (source.reference)() {
@@ -892,7 +959,7 @@ mod onnx {
         Ok(Checked {
             model: encoder,
             difference,
-            wrong: wrong_vectors("webgpu", difference),
+            wrong: wrong_vectors(way.engine, difference, way.limit),
         })
     }
 
@@ -1737,13 +1804,13 @@ pub(crate) mod tests {
             CARD_ATTENTION_BUDGET, Source, again, candidate, cls_vectors, load, with_a_way_back,
         };
         use super::super::{
-            ATTENTION_BUDGET, Encoder, Heal, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
-            embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
+            ATTENTION_BUDGET, Encoder, Heal, Loaded, MAX_INPUT_TOKENS, ModernBert, build_encoder,
+            cls_pool, embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
         };
         use super::{serving_hub, serving_hub_with, test_client};
         use crate::device::{
-            Candidate, CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, failed_at_runtime,
-            load_on_best,
+            Candidate, CpuReason, DeveloperModeWhy, DeviceReport, Engine, ModelSlot,
+            failed_at_runtime, load_on_best,
         };
         use crate::embed::models::{LOCAL_MODELS, LocalModel, OnnxFile, lookup_local_model};
         use crate::error::{IndexError, Result};
@@ -2212,7 +2279,7 @@ pub(crate) mod tests {
             let files = files(tmp.path(), None);
             let first = Arc::new(AtomicU64::new(0));
             let encoder = Encoder {
-                loaded: super::super::Loaded::Onnx(Box::new(Looks(first.clone()))),
+                loaded: super::super::Loaded::Onnx(Box::new(Looks(first.clone())), true),
                 tokenizer: super::super::load_tokenizer(&files, CONFIG).unwrap(),
                 device: Device::Cpu,
                 pass_budget: CARD_ATTENTION_BUDGET,
@@ -2272,6 +2339,255 @@ pub(crate) mod tests {
             assert_eq!(report, DeviceReport::metal());
             assert_eq!(encoder.pass_budget, ATTENTION_BUDGET);
             assert_eq!(candles.get(), 1);
+        }
+
+        /// An add-on whose ONNX Runtime runs the model on the CPU too, without
+        /// a card.
+        fn cpu_only() -> FakeAddOn {
+            FakeAddOn {
+                devices: Vec::new(),
+                on_cpu: Ok(Recorder::default()),
+                ..FakeAddOn::default()
+            }
+        }
+
+        const NO_CARD: &str = "no dedicated card: no graphics card was found";
+
+        #[test]
+        fn onnx_runtime_on_the_cpu_comes_after_the_card_and_before_candle() {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            let load = |what, addon: &FakeAddOn| {
+                let metal = Candidate {
+                    report: DeviceReport::metal(),
+                    build: Box::new(|| panic!("candle is not asked")),
+                };
+                let nobody = || panic!("candle is not asked");
+                let ready = || Ok(addon as &dyn AddOn);
+                let gate = Gate::new();
+                load(what, ready, &gate, source(&files), Some(Ok(metal)), nobody).unwrap()
+            };
+            let with_card = FakeAddOn {
+                on_cpu: Ok(Recorder::default()),
+                ..FakeAddOn::default()
+            };
+            let (_, report) = load("onnx test cpu 1", &with_card);
+            assert_eq!(report, DeviceReport::webgpu("Big Card"));
+            assert!(with_card.cpu_sessions.borrow().is_empty());
+
+            let addon = cpu_only();
+            let (encoder, report) = load("onnx test cpu 2", &addon);
+            assert_eq!(report.to_string(), format!("cpu (onnx runtime; {NO_CARD})"));
+            assert_eq!(encoder.pass_budget, ATTENTION_BUDGET);
+            assert!(matches!(encoder.loaded, Loaded::Onnx(_, false)));
+            let file = files.snapshot_dir().unwrap().join("onnx/model.onnx");
+            assert_eq!(*addon.cpu_sessions.borrow(), [file]);
+            // It gave the reference, and the note is about cards only.
+            let runs = addon.on_cpu.as_ref().unwrap().runs.lock().unwrap().len();
+            assert_eq!(runs, 2);
+            assert_eq!(addon.note(), None);
+        }
+
+        /// What keeps a card from being used leaves the CPU alone, and where
+        /// a card could end the process nothing even lists the devices, which
+        /// would load the graphics plug-in.
+        #[test]
+        fn what_closes_the_card_leaves_onnx_runtime_on_the_cpu() {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            let addon = || FakeAddOn {
+                on_cpu: Ok(Recorder::default()),
+                ..FakeAddOn::default()
+            };
+            let check = |what, addon: &FakeAddOn, why: &str, lists: bool| {
+                let (_, report) = loaded(what, addon, &Gate::new(), &files);
+                assert_eq!(report.to_string(), format!("cpu (onnx runtime; {why})"));
+                assert_eq!(addon.asked.borrow().contains(&"devices"), lists, "{why}");
+            };
+
+            let developer = addon();
+            developer.developer_mode.set(DeveloperMode::On);
+            let why = "Windows Developer Mode is on, the graphics card cannot be used with it";
+            check("onnx test closed 1", &developer, why, false);
+
+            let ended = addon();
+            ended.a_run_ends_badly();
+            ended.a_run_ends_badly();
+            let why = CpuReason::BadEnds.to_string();
+            check("onnx test closed 2", &ended, &why, false);
+            assert!(!ended.asked.borrow().contains(&"session"));
+
+            let unproven = addon();
+            unproven.took.set(Took::Nobody);
+            let gate = Gate::new();
+            let (_, report) = loaded("onnx test closed 3", &unproven, &gate, &files);
+            assert_eq!(report.engine, Engine::OnnxRuntime);
+            assert!(matches!(report.reason, Some(CpuReason::NotProven(_))));
+
+            let small = FakeAddOn {
+                devices: vec![crate::onnx::gpu::tests::dedicated("Small", 7, 1024)],
+                ..addon()
+            };
+            let why = "no dedicated card: Small has 1024 MB of video memory, 2048 MB are needed";
+            check("onnx test closed 4", &small, why, true);
+        }
+
+        #[test]
+        fn without_the_add_on_and_with_the_switch_off_it_is_candle_as_before() {
+            use crate::device::OffBy;
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            for (reason, says) in [
+                (CpuReason::NoAddon, "cpu"),
+                (
+                    CpuReason::Off(OffBy::Setting),
+                    "cpu (off by embeddings.acceleration)",
+                ),
+                (
+                    CpuReason::Fallback("onnxruntime did not load: x".to_string()),
+                    "cpu (fallback: onnxruntime did not load: x)",
+                ),
+            ] {
+                let (encoder, report) = load(
+                    "onnx test no add-on",
+                    || Err(reason),
+                    &Gate::new(),
+                    source(&files),
+                    None,
+                    || on_candle(&files),
+                )
+                .unwrap();
+                assert_eq!(report.to_string(), says);
+                assert!(!matches!(encoder.loaded, Loaded::Onnx(..)));
+            }
+            // A command keeps candle, and its reason.
+            let command = FakeAddOn {
+                is_the_daemon: false,
+                on_cpu: Ok(Recorder::default()),
+                ..FakeAddOn::default()
+            };
+            let (_, report) = loaded("onnx test command", &command, &Gate::new(), &files);
+            assert_eq!(
+                report.to_string(),
+                "cpu (only the running Crystalline uses the graphics card)"
+            );
+            assert!(command.cpu_sessions.borrow().is_empty());
+        }
+
+        #[test]
+        fn a_failed_check_on_the_cpu_ends_on_candle_and_is_not_repeated() {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            let gate = Gate::new();
+            fn on_cpu<'a>(
+                what: &'a str,
+                addon: &'a FakeAddOn,
+                gate: &'a Gate,
+                source: Source<'a>,
+            ) -> String {
+                let ready = || Ok(addon as &dyn AddOn);
+                let last = || on_candle(source.files);
+                let (encoder, report) = load(what, ready, gate, source, None, last).unwrap();
+                assert!(matches!(encoder.loaded, Loaded::ModernBert(_)));
+                report.to_string()
+            }
+            // Good enough for a card, and too far off for the CPU.
+            let off = || {
+                let mut rows = vec![Row {
+                    text: "two".to_string(),
+                    vector: vec![3.0 / 10f32.sqrt(), 1.0 / 10f32.sqrt()],
+                }];
+                rows[0].vector[0] += 5e-5;
+                rows
+            };
+            let far = [off()];
+            let addon = cpu_only();
+            let source_far = Source {
+                reference: &|| &far,
+                ..source(&files)
+            };
+            let why = "onnx runtime vectors differ by 5.0e-5";
+            let first = on_cpu("onnx test wrong cpu", &addon, &gate, source_far);
+            assert_eq!(first, format!("cpu (fallback: {why})"));
+            let second = on_cpu("onnx test wrong cpu", &addon, &gate, source_far);
+            assert_eq!(second, format!("cpu ({why})"));
+            assert_eq!(addon.cpu_sessions.borrow().len(), 1, "no second session");
+
+            let refuses = FakeAddOn {
+                on_cpu: Err("bad model\nmore"),
+                ..cpu_only()
+            };
+            let says = on_cpu("onnx test no cpu", &refuses, &gate, source(&files));
+            assert_eq!(says, "cpu (fallback: onnx runtime failed: bad model)");
+            let panics = FakeAddOn {
+                panics_at: Some("session on the cpu"),
+                ..cpu_only()
+            };
+            let says = on_cpu("onnx test cpu panics", &panics, &gate, source(&files));
+            let why = "onnx runtime panicked: no answer to session on the cpu";
+            assert_eq!(says, format!("cpu (fallback: {why})"));
+        }
+
+        #[test]
+        fn a_file_that_comes_later_is_used_and_its_absence_is_said_once() {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), None);
+            write_weights(&files);
+            let addon = cpu_only();
+            const WHAT: &str = "onnx test cpu file";
+            let (_, report) = loaded(WHAT, &addon, &Gate::new(), &files);
+            assert_eq!(
+                report.to_string(),
+                "cpu (fallback: the model file for the add-on is missing, run crystalline gpu \
+                 install)"
+            );
+            assert!(addon.cpu_sessions.borrow().is_empty());
+            let file = files.snapshot_dir().unwrap().join("onnx/model.onnx");
+            std::fs::write(file, "x").unwrap();
+            let (_, report) = loaded(WHAT, &addon, &Gate::new(), &files);
+            assert_eq!(report.engine, Engine::OnnxRuntime);
+        }
+
+        /// The session fails after a good load: candle takes over, and a later
+        /// load skips this way and still asks for a card.
+        #[test]
+        fn a_failure_on_the_cpu_moves_the_model_to_candle_for_good() {
+            const WHAT: &str = "onnx test cpu fails";
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            let (addon, gate) = (cpu_only(), Gate::new());
+            let broken = addon.on_cpu.as_ref().unwrap().broken.clone();
+            let (encoder, report) = loaded(WHAT, &addon, &gate, &files);
+            let again = files.clone();
+            let slot = ModelSlot::new(WHAT, encoder, report, IndexError::Embedding, move || {
+                on_candle(&again)
+            });
+            let texts = ["one two".to_string()];
+            let embeds = || slot.run(|encoder| embed_texts(encoder, &texts)).unwrap();
+            assert_eq!(slot.report().engine, Engine::OnnxRuntime);
+            embeds();
+            broken.store(true, Ordering::Relaxed);
+            let expected = embed_texts(&on_candle(&files).unwrap(), &texts).unwrap();
+            assert_eq!(embeds(), expected);
+            let report = slot.report();
+            let why = "onnx runtime failed at runtime: ";
+            assert_eq!(report.engine, Engine::Candle);
+            assert!(
+                report.runtime_failure().unwrap().starts_with(why),
+                "{report}"
+            );
+            assert_eq!(failed_at_runtime(WHAT), None, "no card failed");
+
+            broken.store(false, Ordering::Relaxed);
+            let (_, report) = loaded(WHAT, &addon, &gate, &files);
+            assert_eq!(report.engine, Engine::Candle);
+            assert_eq!(addon.cpu_sessions.borrow().len(), 1);
+            let with_card = FakeAddOn::default();
+            let (_, report) = loaded(WHAT, &with_card, &Gate::new(), &files);
+            assert_eq!(report, DeviceReport::webgpu("Big Card"));
         }
 
         #[test]
@@ -2600,7 +2916,7 @@ pub(crate) mod tests {
         #[test]
         #[ignore = "needs the GPU add-on and the model's 390 MB file"]
         fn granite_parity_holds_through_onnx_runtime_on_the_cpu() {
-            use super::super::{Loaded, check_files, load_tokenizer};
+            use super::super::{check_files, load_tokenizer};
             use crate::onnx::runtime::tests::with_the_add_on;
             use crate::onnx::session::OnnxModel;
 
@@ -2631,7 +2947,10 @@ pub(crate) mod tests {
                 let file =
                     crate::embed::onnx_file::onnx_file(&files, &granite.onnx.unwrap()).unwrap();
                 let encoder = Encoder {
-                    loaded: Loaded::Onnx(Box::new(OnnxModel::on_cpu(runtime, &file, 4).unwrap())),
+                    loaded: Loaded::Onnx(
+                        Box::new(OnnxModel::on_cpu(runtime, &file).unwrap()),
+                        false,
+                    ),
                     tokenizer: load_tokenizer(&files, &config_text).unwrap(),
                     device: Device::Cpu,
                     // Wide enough for the whole batch in one pass.
@@ -2677,6 +2996,25 @@ pub(crate) mod tests {
                         assert!(diff <= 1e-5, "{}: {diff}", item.label);
                     }
                 }
+                drop(encoder);
+
+                // The way of the daemon on a machine without a dedicated card.
+                crate::onnx::runtime::tests::as_the_daemon();
+                let source = Source {
+                    files: &files,
+                    config_text: &config_text,
+                    model: granite,
+                    reference: &|| crate::onnx::parity::embedding_reference(),
+                };
+                let ready = || Ok(runtime as &dyn AddOn);
+                let started = std::time::Instant::now();
+                let nobody = || panic!("the check passes");
+                let gate = Gate::new();
+                let (_, report) =
+                    load("onnx test real", ready, &gate, source, None, nobody).unwrap();
+                println!("{report} after {:?}", started.elapsed());
+                assert_eq!(report.engine, Engine::OnnxRuntime);
+                assert!(matches!(report.reason, Some(CpuReason::NoCard(_))));
             });
         }
     }

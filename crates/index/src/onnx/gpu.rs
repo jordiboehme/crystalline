@@ -102,8 +102,9 @@ pub(crate) fn lists_for<'a, 'l>(
 /// What a load needs from the add-on. The loaded runtime is the real one, and
 /// a test's own shows which questions are asked, in which order.
 pub(crate) trait AddOn {
-    /// Every device the add-on lists.
-    fn devices(&self) -> &[ListedDevice];
+    /// Every device the add-on lists. The first call loads the graphics
+    /// plug-in, so it comes after every question that can forbid the card.
+    fn devices(&self) -> Result<&[ListedDevice], CpuReason>;
     /// Whether Windows Developer Mode is on, read at every call.
     fn developer_mode(&self) -> DeveloperMode;
     /// Whether this process is the daemon, the only one that uses a card.
@@ -118,6 +119,8 @@ pub(crate) trait AddOn {
     fn pause(&self, time: Duration);
     /// Whether a tester keeps a card that nothing proved.
     fn trusts_the_pick(&self) -> bool;
+    /// Loads a model on the CPU, with no plug-in and no card.
+    fn on_cpu(&self, file: &Path) -> Result<Box<dyn TokenModel>, String>;
     /// Loads a model on this card. Only for a card from an open gate.
     fn on_card(&self, card: &Card, file: &Path) -> Result<Box<dyn TokenModel>, String>;
 }
@@ -241,7 +244,7 @@ fn decide(
     earlier: Option<Card>,
 ) -> Result<Card, CpuReason> {
     // The memory is no part of the decision that stays.
-    let choose = || match choose_card(addon.devices(), 0) {
+    let choose = || match choose_card(addon.devices()?, 0) {
         CardChoice::Card(card) => Ok(card),
         CardChoice::None(why) => Err(CpuReason::NoCard(why.to_string())),
     };
@@ -824,6 +827,10 @@ pub(crate) mod tests {
         /// The question that ends in a panic.
         pub(crate) panics_at: Option<&'static str>,
         pub(crate) model: Recorder,
+        /// What runs a model on the CPU, or why nothing does.
+        pub(crate) on_cpu: Result<Recorder, &'static str>,
+        /// The file of every session on the CPU.
+        pub(crate) cpu_sessions: RefCell<Vec<PathBuf>>,
         /// Every question that was asked, in order.
         pub(crate) asked: RefCell<Vec<&'static str>>,
         /// The card and the file of every session.
@@ -845,6 +852,8 @@ pub(crate) mod tests {
                 trusts: false,
                 panics_at: None,
                 model: Recorder::default(),
+                on_cpu: Err("no cpu in this test"),
+                cpu_sessions: RefCell::default(),
                 asked: RefCell::default(),
                 sessions: RefCell::default(),
             }
@@ -873,9 +882,9 @@ pub(crate) mod tests {
     }
 
     impl AddOn for FakeAddOn {
-        fn devices(&self) -> &[ListedDevice] {
+        fn devices(&self) -> Result<&[ListedDevice], CpuReason> {
             self.ask("devices");
-            &self.devices
+            Ok(&self.devices)
         }
         fn developer_mode(&self) -> DeveloperMode {
             self.ask("developer mode");
@@ -926,6 +935,12 @@ pub(crate) mod tests {
         }
         fn trusts_the_pick(&self) -> bool {
             self.trusts
+        }
+        fn on_cpu(&self, file: &Path) -> Result<Box<dyn TokenModel>, String> {
+            self.ask("session on the cpu");
+            self.cpu_sessions.borrow_mut().push(file.to_path_buf());
+            let model = self.on_cpu.clone()?;
+            Ok(Box::new(model))
         }
         fn on_card(&self, card: &Card, file: &Path) -> Result<Box<dyn TokenModel>, String> {
             self.ask("session");

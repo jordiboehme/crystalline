@@ -264,10 +264,22 @@ fn held_add_on(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
     }
 }
 
+/// The answer of [`folder_to_load`].
+#[derive(Debug)]
+pub struct Folder {
+    /// Where the DLLs are loaded from.
+    pub path: PathBuf,
+    /// Why the graphics plug-in cannot be loaded from there. The library
+    /// alone can.
+    pub no_plug_in: Option<CpuReason>,
+    /// The DLLs, held open.
+    pub held: Vec<File>,
+}
+
 /// Runs every check that must pass before a DLL is loaded, and gives the
 /// folder to load from with its DLLs held open. The first check that fails is
 /// the reason, and the later ones are not asked.
-pub fn folder_to_load(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
+pub fn folder_to_load(reads: &Reads) -> Result<Folder, CpuReason> {
     let refuse = |why: String| Err(CpuReason::Fallback(why));
     let (dir, held) = held_add_on(reads)?;
     if let Some(why) = vc_runtime_problem(&reads.vc_file) {
@@ -276,13 +288,14 @@ pub fn folder_to_load(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> 
     if !telemetry_is_off(&reads.env) {
         return refuse("telemetry could not be switched off, the add-on is not loaded".to_string());
     }
-    let path = match load_path(&dir, &reads.fits_code_page, &reads.short_path) {
-        LoadPath::AsIs(path) | LoadPath::Short(path) => path,
+    let (path, no_plug_in) = match load_path(&dir, &reads.fits_code_page, &reads.short_path) {
+        LoadPath::AsIs(path) | LoadPath::Short(path) => (path, None),
         LoadPath::Unusable => {
-            return refuse(format!(
+            let why = format!(
                 "the add-on folder {} has letters that the graphics plug-in cannot read",
                 dir.display()
-            ));
+            );
+            (dir, Some(CpuReason::Fallback(why)))
         }
     };
     // Last, because it holds for the rest of the process.
@@ -292,7 +305,11 @@ pub fn folder_to_load(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> 
                 .to_string(),
         );
     }
-    Ok((path, held))
+    Ok(Folder {
+        path,
+        no_plug_in,
+        held,
+    })
 }
 
 #[cfg(test)]
@@ -539,7 +556,7 @@ mod tests {
 
     /// The answer of [`folder_to_load`] without the held files.
     fn folder(reads: &Reads) -> Result<PathBuf, CpuReason> {
-        folder_to_load(reads).map(|(folder, _)| folder)
+        folder_to_load(reads).map(|folder| folder.path)
     }
 
     fn fallback(text: &str) -> Result<PathBuf, CpuReason> {
@@ -720,12 +737,15 @@ mod tests {
         let (mut reads, _) = good();
         reads.fits_code_page = Box::new(|path| path == Path::new("short"));
         reads.short_path = Box::new(|_| Some("short".into()));
-        assert_eq!(folder(&reads), Ok("short".into()));
+        let folder = folder_to_load(&reads).unwrap();
+        assert_eq!((folder.path, folder.no_plug_in), ("short".into(), None));
+        // The library itself reads any path.
         reads.short_path = Box::new(|_| None);
-        assert_eq!(
-            folder(&reads),
-            fallback("the add-on folder dir has letters that the graphics plug-in cannot read")
-        );
+        let folder = folder_to_load(&reads).unwrap();
+        assert_eq!(folder.path, Path::new("dir"));
+        let why = "the add-on folder dir has letters that the graphics plug-in cannot read";
+        let why = CpuReason::Fallback(why.to_string());
+        assert_eq!(folder.no_plug_in, Some(why));
     }
 
     #[test]
