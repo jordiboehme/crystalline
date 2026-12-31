@@ -770,7 +770,7 @@ jobs:
       # would push the caches of the other jobs out.
       - name: Name the models
         id: pins
-        if: ${{ matrix.leg == 'models' || matrix.leg == 'contradiction' || matrix.leg == 'candle' }}
+        if: ${{ matrix.leg == 'models' || matrix.leg == 'contradiction' || matrix.leg == 'candle' || matrix.leg == 'cpu' }}
         shell: bash
         run: |
           pins=$(grep -E '^ +(revision|sha256): "' crates/index/src/embed/models.rs)
@@ -781,7 +781,7 @@ jobs:
 
       - name: Restore the models
         id: models
-        if: ${{ matrix.leg == 'models' || matrix.leg == 'contradiction' || matrix.leg == 'candle' }}
+        if: ${{ matrix.leg == 'models' || matrix.leg == 'contradiction' || matrix.leg == 'candle' || matrix.leg == 'cpu' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: gpu-addon-models
