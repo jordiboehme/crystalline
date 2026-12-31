@@ -179,7 +179,7 @@ describe("touching", () => {
   });
 
   it("touches a shape it runs through by more than 1 cm on every axis", () => {
-    // The laser desk's arm through the emitter housing.
+    // An arm that runs out of its housing.
     const housing = box([0, 0, 0], [0.3, 0.3, 0.3]);
     const arm = box([0.1, 0.1, 0.1], [0.4, 0.4, 0.4]);
     expect(touching(housing, arm)).toBe(true);

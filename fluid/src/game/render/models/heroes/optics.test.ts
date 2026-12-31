@@ -341,9 +341,79 @@ describe("optics hero models", () => {
   });
 
   it("keeps the laser desk under its triangle pin", () => {
-    // 0.25.1: the rebuilt laser, stool and terminal; the 4000 hero cap
-    // stays well clear.
-    expect(buildHeroMesh("laser-desk", 0, LOOK).count / 3).toBeLessThan(3300);
+    // 0.43.0: the rows of keys, the laser's works and the instrument rack
+    // took it from 3094 to 3956, just inside the 4000 hero cap.
+    expect(buildHeroMesh("laser-desk", 0, LOOK).count / 3).toBeLessThan(3980);
+  });
+
+  it("gives the laser a dark body on its white pedestal and a violet ring round the lens (0.43.0)", () => {
+    // Mutation caught: the laser thin or pale again, off its pedestal, or
+    // the ring gone, hidden behind the nose or no wider than the lens.
+    const parts = partsOf("laser-desk");
+    const lensBox = bounds(
+      local(one(parts.filter((p) => p.flag === blinkFlag(0)))),
+    );
+    const L = LASER_DESK;
+    const works = one(
+      parts.filter((p) => {
+        const b = bounds(local(p));
+        return (
+          p.method === "bevelBox" &&
+          Math.abs(b.lo[2] - L.works.h0) < 1e-6 &&
+          Math.abs(b.hi[2] - L.works.h1) < 1e-6
+        );
+      }),
+    );
+    expect(Math.max(...(works.tint ?? [1]))).toBeLessThan(0.15);
+    const wb = bounds(local(works));
+    expect(wb.hi[0] - wb.lo[0]).toBeGreaterThan(0.18);
+    expect(wb.lo[2]).toBeLessThan(lensBox.lo[2]);
+    expect(wb.hi[2]).toBeGreaterThan(lensBox.hi[2]);
+    const halo = bounds(
+      local(
+        one(
+          parts.filter(
+            (p) =>
+              p.method === "extrude" &&
+              p.flag !== FLAG.lit &&
+              (p.tint?.[2] ?? 0) > 0.9 &&
+              (p.tint?.[0] ?? 1) < 0.3,
+          ),
+        ),
+      ),
+    );
+    expect(halo.hi[0] - halo.lo[0]).toBeGreaterThan(
+      1.4 * (lensBox.hi[0] - lensBox.lo[0]),
+    );
+    // In front of the nose, behind the lens's face.
+    expect(halo.lo[1]).toBeLessThan(L.barrel.nose[1]);
+    expect(halo.lo[1]).toBeGreaterThan(lensBox.lo[1]);
+    // The pedestal reaches up into the works.
+    const post = L.pedestal[L.pedestal.length - 1]?.[1] ?? 0;
+    expect(post).toBeGreaterThan(wb.lo[2]);
+  });
+
+  it("lays the terminal's keys on its sloped deck, in front of the screen (0.43.0)", () => {
+    // Mutation caught: the keys gone, off the deck, sunk into its slope or
+    // floating over it.
+    const { deck, monitor } = LASER_DESK;
+    const [, , [fd, fh], [bd, bh]] = deck.side;
+    const keys = partsOf("laser-desk")
+      .filter((p) => p.method === "facet")
+      .map((p) => local(p))
+      .filter((ps) => bounds(ps).lo[1] > bd && bounds(ps).hi[2] < bh + 0.01);
+    // The well, one long key and four rows of fourteen: a facet each half.
+    expect(keys.length).toBeGreaterThanOrEqual(2 + 2 * 2 * (1 + 4 * 14));
+    for (const ps of keys)
+      for (const [a, d, h] of ps) {
+        expect(a).toBeGreaterThan(deck.a0);
+        expect(a).toBeLessThan(deck.a1);
+        expect(d).toBeGreaterThan(monitor.d1);
+        expect(d).toBeLessThan(fd);
+        const over = h - (fh + ((bh - fh) * (fd - d)) / (fd - bd));
+        expect(over).toBeGreaterThan(-1e-9);
+        expect(over).toBeLessThan(0.0085);
+      }
   });
 
   it("sets the terminal's two lines in blue and its boxed mark in grey on the screen (0.25.1)", () => {
