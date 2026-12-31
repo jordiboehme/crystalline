@@ -1656,9 +1656,9 @@ enum GpuCommand {
     ///
     /// Windows keeps the files of a running program in use, so a running
     /// Crystalline is stopped before the files change. It finishes a share
-    /// that runs first, and it is never ended by force: if it does not end
-    /// within 90 seconds, the add-on stays as it was. At the end the command
-    /// says what the next start does with the add-on.
+    /// that runs first, and this command never ends it by force: if it does
+    /// not end within 90 seconds, the add-on stays as it was. At the end the
+    /// command says what the next start does with the add-on.
     ///
     /// Exit codes: 0 installed, or nothing to do; 1 failed or not confirmed;
     /// 2 there is no add-on for this system.

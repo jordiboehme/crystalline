@@ -211,6 +211,8 @@ trait Machine {
     async fn stop_daemon(&self) -> Stop;
     fn examine(&self) -> Examination;
     fn model_file(&self) -> anyhow::Result<ModelFile>;
+    /// Asks the running daemon for its status, for a few seconds at most.
+    async fn daemon(&self) -> Daemon;
     async fn facts(&self) -> anyhow::Result<Facts>;
     /// Lists the graphics cards in a process of its own. Only `gpu status`
     /// may, because that process loads the add-on.
@@ -515,8 +517,7 @@ async fn remove(machine: &impl Machine) -> anyhow::Result<()> {
 
 async fn retry(machine: &impl Machine) -> anyhow::Result<()> {
     only_here(machine)?;
-    let noted = |marker: &Marker| marker.open || marker.bad_ends > 0;
-    if !machine.marker().is_some_and(|marker| noted(&marker)) {
+    if earlier_runs(machine.marker(), &machine.daemon().await).0 == 0 {
         machine.say(NOTHING_NOTED);
         return Ok(());
     }
@@ -537,7 +538,7 @@ async fn retry(machine: &impl Machine) -> anyhow::Result<()> {
             "The bad runs are forgotten. This version of Crystalline does not use the graphics \
              card yet."
         }
-        // The daemon closed its note well and took it away.
+        // Another run of this command was faster.
         (false, _) => NOTHING_NOTED,
     });
     if matches!(stopped, Stop::Ended(_)) {
@@ -568,10 +569,9 @@ async fn status(machine: &impl Machine, as_json: bool) -> anyhow::Result<()> {
 /// What the next start would make of the note: how many runs ended badly, the
 /// last one among them, and whether the card may be used. A note that is open
 /// while a daemon runs is that daemon's and no bad end.
-fn earlier_runs(facts: &Facts) -> (u32, GpuAllowed) {
-    let mut marker = facts.marker.clone();
+fn earlier_runs(mut marker: Option<Marker>, daemon: &Daemon) -> (u32, GpuAllowed) {
     if let Some(marker) = &mut marker
-        && facts.daemon != Daemon::None
+        && *daemon != Daemon::None
     {
         marker.open = false;
     }
@@ -590,7 +590,9 @@ fn card_closed(facts: &Facts) -> Option<String> {
         match facts.developer_mode {
             DeveloperMode::On => "Windows Developer Mode is on",
             DeveloperMode::Unknown => "could not read whether Windows Developer Mode is on",
-            DeveloperMode::Off if earlier_runs(facts).1 == GpuAllowed::No => {
+            DeveloperMode::Off
+                if earlier_runs(facts.marker.clone(), &facts.daemon).1 == GpuAllowed::No =>
+            {
                 "two runs on it ended badly, to try it again run crystalline gpu retry"
             }
             DeveloperMode::Off => return None,
@@ -705,7 +707,7 @@ fn vc_file_text(found: &VcFile) -> String {
 }
 
 fn earlier_runs_line(facts: &Facts) -> String {
-    let mut line = match earlier_runs(facts) {
+    let mut line = match earlier_runs(facts.marker.clone(), &facts.daemon) {
         (0, _) => "none ended badly".to_string(),
         (n, GpuAllowed::Yes) => format!("{n} ended badly"),
         (n, GpuAllowed::No) => format!(
@@ -899,7 +901,7 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
             })
         })
         .collect();
-    let (bad_ends, card_allowed) = earlier_runs(facts);
+    let (bad_ends, card_allowed) = earlier_runs(facts.marker.clone(), &facts.daemon);
     let models = match &facts.daemon {
         Daemon::Answers(models) => &models[..],
         Daemon::None | Daemon::Silent => &[],
@@ -1186,13 +1188,16 @@ impl Machine for Here {
         })
     }
 
-    async fn facts(&self) -> anyhow::Result<Facts> {
+    async fn daemon(&self) -> Daemon {
         let ask = json!({ "v": 1, "cmd": "status" });
-        let daemon = daemon_answer(
+        daemon_answer(
             crystalline_service::client::ctl_if_running_passive(ask),
             STATUS_WAIT,
         )
-        .await;
+        .await
+    }
+
+    async fn facts(&self) -> anyhow::Result<Facts> {
         Ok(Facts {
             folder: addon::addon_dir(&self.state_dir),
             addon: self.examine(),
@@ -1203,7 +1208,7 @@ impl Machine for Here {
             marker: self.marker(),
             off: crystalline_index::device::acceleration_off()
                 .map(|by| crystalline_index::CpuReason::Off(by).to_string()),
-            daemon,
+            daemon: self.daemon().await,
             can: self.build_use(),
         })
     }
@@ -1256,8 +1261,8 @@ fn file_step(state: Option<OnnxFileState>, user_folder: bool) -> FileStep {
 
 const NOT_STARTED: &str = "the process that lists them could not start";
 
-/// Runs `command`, which prints its [`Devices`] in one line, and reads the
-/// answer. Whatever happens to it ends as a reason here.
+/// Runs `command`, which prints its [`Devices`] in one line, and takes the
+/// first answer. Whatever happens to the process ends as a reason here.
 async fn ask_lister(mut command: tokio::process::Command, wait: Duration) -> Devices {
     use std::process::Stdio;
     let child = command
@@ -1267,37 +1272,52 @@ async fn ask_lister(mut command: tokio::process::Command, wait: Duration) -> Dev
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn();
-    let child = match child {
+    let mut child = match child {
         Ok(child) => child,
         Err(err) => return Devices::Unknown(format!("{NOT_STARTED}: {err}")),
     };
-    // At the timeout the future is dropped, and the process with it.
-    let output = match tokio::time::timeout(wait, child.wait_with_output()).await {
-        Err(_) => {
-            return Devices::Unknown(format!(
-                "the process that lists them did not end within {} seconds",
-                wait.as_secs()
-            ));
+    // With an answer or at the timeout the child is dropped, which ends the
+    // process: a driver can hang while it exits.
+    match tokio::time::timeout(wait, first_answer(&mut child)).await {
+        Ok(Ok(devices)) => devices,
+        Ok(Err(err)) => Devices::Unknown(format!(
+            "the process that lists them could not be read: {err}"
+        )),
+        Err(_) => Devices::Unknown(format!(
+            "the process that lists them did not end within {} seconds",
+            wait.as_secs()
+        )),
+    }
+}
+
+/// The first line of the child that is an answer, or how it ended without one.
+async fn first_answer(child: &mut tokio::process::Child) -> std::io::Result<Devices> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    if let Some(stdout) = child.stdout.take() {
+        // As bytes: a driver may print in any code page.
+        let mut lines = BufReader::new(stdout).split(b'\n');
+        while let Some(line) = lines.next_segment().await? {
+            if let Ok(devices) = serde_json::from_slice(&line) {
+                return Ok(devices);
+            }
         }
-        Ok(Err(err)) => {
-            return Devices::Unknown(format!(
-                "the process that lists them could not be read: {err}"
-            ));
-        }
-        Ok(Ok(output)) => output,
-    };
-    // An answer counts also when the driver ends the process after it.
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .rev()
-        .find_map(|line| serde_json::from_str(line.trim()).ok())
-        .unwrap_or_else(|| {
-            Devices::Unknown(format!(
-                "the process that lists them ended badly ({}), maybe through the driver of a \
-                 graphics card",
-                output.status
-            ))
-        })
+    }
+    let status = child.wait().await?;
+    Ok(Devices::Unknown(if crashed(status.code()) {
+        format!(
+            "the process that lists them crashed ({status}), maybe through the driver of a \
+             graphics card"
+        )
+    } else {
+        format!("the process that lists them gave no answer ({status})")
+    }))
+}
+
+/// Whether an exit code is a crash and no answer of the program: Windows ends
+/// a crashed process with an error of the system, from 0xC0000000 on, and
+/// elsewhere a signal leaves no code.
+fn crashed(code: Option<i32>) -> bool {
+    code.is_none_or(|code| code.cast_unsigned() >= 0xC000_0000)
 }
 
 /// Loads the add-on into this process and lists the graphics cards.

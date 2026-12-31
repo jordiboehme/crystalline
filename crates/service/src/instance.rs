@@ -2248,6 +2248,10 @@ const HANDOVER_WINDOW: Duration = Duration::from_secs(
 /// never blocks a spawn for longer.
 const HANDOVER_MAX_WAIT: Duration = Duration::from_secs(45);
 
+/// How long the marker must be missing before a client that waits for it
+/// takes it as gone. A marker that is replaced can be missing for a moment.
+const HANDOVER_GAP: Duration = Duration::from_millis(100);
+
 /// The longest a client waits in all while the marker is written again and
 /// again.
 const HANDOVER_LONGEST_WAIT: Duration = Duration::from_secs(300);
@@ -2442,7 +2446,8 @@ struct StopWaits {
 const STOP_WAITS: StopWaits = StopWaits {
     quiet: Duration::from_secs(2),
     all: Duration::from_secs(90),
-    renew: Duration::from_secs(10),
+    // Often, because another handover can replace our marker and take it away.
+    renew: Duration::from_secs(2),
 };
 
 /// How long the index may stay taken after the daemon's process is gone.
@@ -2450,7 +2455,7 @@ const STOP_WAITS: StopWaits = StopWaits {
 const LOCK_RELEASE_WAIT: Duration = Duration::from_secs(2);
 
 /// Ask the running daemon to stop and wait until its process is gone, so that
-/// Windows lets go of the files it had loaded. It is never ended by force: a
+/// Windows lets go of the files it had loaded. This never ends it by force: a
 /// caller that only wants to change files can come back later, and a share
 /// cut in the middle cannot. `on_wait` is called once when the end takes
 /// longer than a moment.
@@ -2542,7 +2547,7 @@ fn write_marker_at(path: &Path) -> Option<String> {
 /// Inside a package (`here`) nothing is written, so a stale marker stays for
 /// the next reader outside.
 pub(crate) async fn wait_out_handover(here: &crate::runs_in::PackageContext) -> Option<Connection> {
-    wait_out_handover_within(here, HANDOVER_MAX_WAIT, HANDOVER_LONGEST_WAIT).await
+    wait_out_handover_within(here, HANDOVER_MAX_WAIT, HANDOVER_LONGEST_WAIT, HANDOVER_GAP).await
 }
 
 /// [`wait_out_handover`] with its bounds spelled out.
@@ -2550,36 +2555,47 @@ async fn wait_out_handover_within(
     here: &crate::runs_in::PackageContext,
     one_marker: Duration,
     longest: Duration,
+    gap: Duration,
 ) -> Option<Connection> {
     let path = handover_path()?;
     let me = std::process::id();
     let started = Instant::now();
-    let mut seen: Option<(String, Instant)> = None;
+    let mut last: Option<String> = None;
+    // Since when the marker is the same, and since when it is missing.
+    let mut since: Option<Instant> = None;
+    let mut missing: Option<Instant> = None;
     loop {
-        let text = std::fs::read_to_string(&path).ok();
-        let now = crystalline_core::time::now();
-        let alive = |pid| !process_gone(pid);
-        if handover_holds(text.as_deref(), now, me, alive).is_none() {
-            if let Some(text) = &text
-                && !here.is_packaged()
-                && handover_stale(text, now, me, alive)
-            {
-                remove_marker_if(&path, text);
-            }
-            return None;
-        }
-        let text = text?;
-        let since = match &seen {
-            Some((last, since)) if *last == text => *since,
-            _ => {
-                if seen.is_none() {
-                    tracing::info!("a daemon handover is under way; waiting for the new daemon");
+        let waits = since.is_some();
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                missing = None;
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let now = crystalline_core::time::now();
+                let alive = |pid| !process_gone(pid);
+                if handover_holds(Some(&text), now, me, alive).is_none() {
+                    if !here.is_packaged() && handover_stale(&text, now, me, alive) {
+                        remove_marker_if(&path, &text);
+                    }
+                    return None;
                 }
-                let since = Instant::now();
-                seen = Some((text, since));
-                since
+                if last.as_ref() != Some(&text) {
+                    last = Some(text);
+                    since = Some(Instant::now());
+                }
             }
-        };
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // The normal case: no handover, and no wait at all.
+                if !waits || missing.get_or_insert_with(Instant::now).elapsed() >= gap {
+                    return None;
+                }
+            }
+            // It is there, and something else has it open.
+            Err(_) => missing = None,
+        }
+        let since = *since.get_or_insert_with(Instant::now);
+        if !waits {
+            tracing::info!("a daemon handover is under way; waiting for the new daemon");
+        }
         if let (Some(conn), _) = try_attach_displacing_in(here).await {
             return Some(conn);
         }
@@ -5834,6 +5850,7 @@ mod tests {
     fn the_stop_waits_longer_than_a_share_and_the_daemon_after_it() {
         let daemon = crate::engine::SHARE_SHUTDOWN_WAIT + crate::daemon::SHUTDOWN_DEADLINE;
         assert!(STOP_WAITS.all > daemon);
+        assert!(STOP_WAITS.renew <= Duration::from_secs(2));
         assert!(STOP_WAITS.renew * 3 < HANDOVER_MAX_WAIT);
         assert!(STOP_WAITS.renew * 3 < HANDOVER_WINDOW);
         assert!(HANDOVER_LONGEST_WAIT > STOP_WAITS.all * 2);
@@ -5873,6 +5890,12 @@ mod tests {
         let theirs = r#"{"pid":1,"until":"2999-01-01T00:00:00Z"}"#;
         std::fs::write(&path, theirs).unwrap();
         marker.renew();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
+        // Theirs goes while our work lasts: ours comes back.
+        std::fs::remove_file(&path).unwrap();
+        marker.renew();
+        assert!(path.exists());
+        std::fs::write(&path, theirs).unwrap();
         drop(marker);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
     }
@@ -5889,7 +5912,7 @@ mod tests {
         write_marker_for(pid);
         let started = Instant::now();
         assert!(
-            wait_out_handover_within(&OUTSIDE, one, Duration::from_secs(60))
+            wait_out_handover_within(&OUTSIDE, one, Duration::from_secs(60), HANDOVER_GAP)
                 .await
                 .is_none()
         );
@@ -5904,12 +5927,52 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         let started = Instant::now();
         assert!(
-            wait_out_handover_within(&OUTSIDE, one, one * 4)
+            wait_out_handover_within(&OUTSIDE, one, one * 4, HANDOVER_GAP)
                 .await
                 .is_none()
         );
         assert!(started.elapsed() >= one * 4, "{:?}", started.elapsed());
         renewing.abort();
+        let _ = writer.kill();
+        let _ = writer.wait();
+    }
+
+    /// A marker that cannot be read, or is missing for a moment, still holds.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_marker_that_cannot_be_read_for_a_moment_still_holds() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = ScratchHome::new("marker-gap");
+        let mut writer = marker_writer();
+        let path = write_marker_for(writer.id());
+        let long = Duration::from_secs(60);
+        let mut waiting = tokio::spawn(wait_out_handover_within(&OUTSIDE, long, long, long));
+        let still = Duration::from_millis(300);
+        let goes_on = "the client gave up waiting";
+        assert!(tokio::time::timeout(still, &mut waiting).await.is_err());
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(&path, locked).unwrap();
+        assert!(
+            tokio::time::timeout(still, &mut waiting).await.is_err(),
+            "{goes_on}: unreadable"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            tokio::time::timeout(still, &mut waiting).await.is_err(),
+            "{goes_on}: missing"
+        );
+        waiting.abort();
+        let _ = waiting.await;
+
+        // An error does not hold for longer than a marker does.
+        write_marker_for(writer.id());
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(&path, locked).unwrap();
+        let ended = tokio::time::timeout(
+            Duration::from_secs(20),
+            wait_out_handover_within(&OUTSIDE, still, long, long),
+        );
+        assert!(ended.await.expect("it is bounded").is_none());
         let _ = writer.kill();
         let _ = writer.wait();
     }

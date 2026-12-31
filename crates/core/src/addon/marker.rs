@@ -26,6 +26,10 @@ pub const MAX_BAD_ENDS: u32 = 2;
 
 const MARKER_FILE: &str = "gpu-in-use";
 
+/// Every note has this length, filled up with spaces. So a write covers the
+/// old note as a whole, and no end of it is ever left behind the new one.
+const NOTE_BYTES: usize = 256;
+
 /// More than any note we write.
 const MAX_MARKER_BYTES: u64 = 4 * 1024;
 
@@ -137,7 +141,12 @@ impl CardUse {
                 open: true,
                 ..self.marker.clone()
             };
-            write_marker(&self.state_dir, &open)?;
+            if let Err(err) = write_marker(&self.state_dir, &open) {
+                // It may stand in the file all the same, and the next start
+                // would count a bad end that never was.
+                let _ = write_marker(&self.state_dir, &self.marker);
+                return Err(err);
+            }
             self.marker = open;
         }
         self.sessions += 1;
@@ -191,13 +200,14 @@ impl CardUse {
 /// Writes the note so that it lasts through a crash of the system: into the
 /// file itself, then synced. A new file that takes the name would not do,
 /// because Windows may write the change of a name to the disk later, and no
-/// call waits for that. The note is far smaller than a sector, and half a one
-/// would count as no note.
+/// call waits for that. The note is smaller than a sector and always as long
+/// as the last one ([`NOTE_BYTES`]), so it is one overwrite.
 fn write_marker(state_dir: &Path, marker: &Marker) -> io::Result<()> {
     let path = marker_path(state_dir);
     write_fence::check_io(write_fence::fence(), &path)?;
     crate::owner_only::ensure_private_dir(state_dir)?;
-    let text = serde_json::to_vec(marker)?;
+    let mut text = serde_json::to_vec(marker)?;
+    text.resize(text.len().max(NOTE_BYTES), b' ');
     let mut file = open_patiently(|| {
         // Not emptied first: a full disk would then lose the old note.
         OpenOptions::new()
@@ -207,11 +217,20 @@ fn write_marker(state_dir: &Path, marker: &Marker) -> io::Result<()> {
             .open(&path)
     })?;
     file.write_all(&text)?;
+    // Changes nothing but a file that was not ours.
     file.set_len(text.len() as u64)?;
-    file.sync_all()?;
+    sync(&file)?;
     // For the first note, whose name is new.
     sync_folder(state_dir);
     Ok(())
+}
+
+fn sync(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::SYNC_FAILS.take() {
+        return Err(io::Error::other("not synced"));
+    }
+    file.sync_all()
 }
 
 /// Opens the note, with a few more tries while something else has it: a virus
@@ -229,6 +248,11 @@ fn open_patiently(mut open: impl FnMut() -> io::Result<File>) -> io::Result<File
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Lets the next sync of a note fail, once.
+        pub(super) static SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
     fn marker(bad_ends: u32, open: bool) -> Marker {
         Marker {
@@ -385,6 +409,30 @@ mod tests {
         assert_eq!(read_marker(state.path()), Some(marker(0, true)));
     }
 
+    /// A process can end between two steps of a write, so no step may be
+    /// needed to cut the end of a longer note away.
+    #[test]
+    fn every_note_has_the_same_length() {
+        let state = tempfile::tempdir().unwrap();
+        for note in [marker(0, false), marker(0, true), marker(u32::MAX, false)] {
+            write_marker(state.path(), &note).unwrap();
+            assert_eq!(read_marker(state.path()), Some(note));
+            let written = std::fs::metadata(marker_path(state.path())).unwrap();
+            assert_eq!(written.len(), NOTE_BYTES as u64);
+        }
+    }
+
+    #[test]
+    fn an_open_that_fails_after_the_write_counts_no_bad_end() {
+        let state = tempfile::tempdir().unwrap();
+        bad_end(state.path());
+        let (mut card, _) = start(state.path());
+        SYNC_FAILS.set(true);
+        card.on_session_open().unwrap_err();
+        assert_eq!(read_marker(state.path()), Some(marker(1, false)));
+        assert_eq!(start(state.path()).1, GpuAllowed::Yes);
+    }
+
     /// The change of a name is not on the disk for sure on Windows.
     #[cfg(unix)]
     #[test]
@@ -393,7 +441,11 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let path = marker_path(state.path());
         // Longer than the next one, so its end must go.
-        std::fs::write(&path, format!("{}{}", r#"{"bad_ends":0}"#, " x".repeat(90))).unwrap();
+        std::fs::write(
+            &path,
+            format!("{}{}", r#"{"bad_ends":0}"#, " x".repeat(300)),
+        )
+        .unwrap();
         let before = std::fs::metadata(&path).unwrap().ino();
         bad_end(state.path());
         assert_eq!(std::fs::metadata(&path).unwrap().ino(), before);

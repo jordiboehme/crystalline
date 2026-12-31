@@ -298,8 +298,8 @@ impl Machine for Fake {
     fn model_file(&self) -> anyhow::Result<ModelFile> {
         Ok(self.model.borrow().clone())
     }
-    async fn facts(&self) -> anyhow::Result<Facts> {
-        let daemon = match self.daemon.get() {
+    async fn daemon(&self) -> Daemon {
+        match self.daemon.get() {
             Runs::No => Daemon::None,
             Runs::DoesNotAnswer => Daemon::Silent,
             Runs::Yes | Runs::DoesNotEnd => Daemon::Answers(daemon_models(&json!({
@@ -309,7 +309,9 @@ impl Machine for Fake {
                 },
                 "contradictions": { "model": "mdeberta-v3-base-xnli-2mil7", "device": null },
             }))),
-        };
+        }
+    }
+    async fn facts(&self) -> anyhow::Result<Facts> {
         Ok(Facts {
             folder: addon::addon_dir(self.state.path()),
             addon: self.examine(),
@@ -319,7 +321,7 @@ impl Machine for Fake {
             telemetry_off: true,
             marker: self.marker(),
             off: self.off.clone(),
-            daemon,
+            daemon: self.daemon().await,
             can: self.can,
         })
     }
@@ -529,6 +531,8 @@ async fn a_daemon_that_does_not_end_keeps_every_file() {
     std::fs::write(fake.dll(), "damaged").unwrap();
     fake.daemon.set(Runs::DoesNotEnd);
     bad_run(fake.state.path());
+    // The daemon counts it when it puts a model on the card.
+    bad_run(fake.state.path());
     let errors = [
         install(&fake, None, true).await.unwrap_err(),
         remove(&fake).await.unwrap_err(),
@@ -661,8 +665,15 @@ async fn nothing_to_remove_or_to_forget_stops_nothing() {
     card.on_clean_close().unwrap();
     retry(&fake).await.unwrap();
     assert!(fake.done.borrow().is_empty(), "{:?}", fake.done);
+    // And neither has the open one of a model that is on the card now.
+    card.on_session_open().unwrap();
+    for daemon in [Runs::Yes, Runs::DoesNotAnswer] {
+        fake.daemon.set(daemon);
+        retry(&fake).await.unwrap();
+    }
+    assert!(fake.done.borrow().is_empty(), "{:?}", fake.done);
     let nothing = "No bad run on the graphics card is noted. Nothing was changed.";
-    assert_eq!(fake.said(), format!("{nothing}\n{nothing}"));
+    assert_eq!(fake.said(), [nothing; 4].join("\n"));
 }
 
 #[tokio::test]
@@ -1012,15 +1023,40 @@ async fn a_driver_that_ends_the_listing_process_is_a_reason() {
         Devices::Unknown(why) => why,
         Devices::Listed(_) => panic!("{devices:?}"),
     };
+    // Or it hangs in the driver after the answer.
+    let script = format!("echo '{answer}'; exec sleep 60");
+    let started = std::time::Instant::now();
+    assert_eq!(lister(&script, long).await, Devices::Listed(laptop()));
+    assert!(started.elapsed() < Duration::from_secs(30));
+
     let why = reason(lister("kill -9 $$", long).await);
-    assert!(why.contains("ended badly"), "{why}");
-    let why = reason(lister("echo nothing useful", long).await);
-    assert!(why.contains("ended badly"), "{why}");
+    assert!(why.contains("crashed"), "{why}");
+    assert!(why.contains("driver"), "{why}");
+    // An end of its own says nothing about a driver.
+    for script in ["echo nothing useful", "exit 1"] {
+        let why = reason(lister(script, long).await);
+        assert!(why.contains("gave no answer"), "{why}");
+        assert!(!why.contains("driver"), "{why}");
+    }
     let why = reason(lister("exec sleep 60", Duration::from_secs(1)).await);
     assert!(why.contains("did not end within 1 seconds"), "{why}");
     let missing = tokio::process::Command::new("/nowhere/crystalline");
     let why = reason(ask_lister(missing, long).await);
     assert!(why.contains("could not start"), "{why}");
+}
+
+#[test]
+fn only_an_error_of_the_system_is_a_crash() {
+    for (code, is) in [
+        (None, true),
+        (Some(0xC000_0005_u32.cast_signed()), true),
+        (Some(0xC000_0409_u32.cast_signed()), true),
+        (Some(0), false),
+        (Some(1), false),
+        (Some(101), false),
+    ] {
+        assert_eq!(crashed(code), is, "{code:?}");
+    }
 }
 
 /// Every name in the JSON is in the help text, which is its documentation.
