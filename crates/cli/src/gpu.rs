@@ -196,6 +196,8 @@ trait Machine {
     async fn fetch_zip(&self) -> anyhow::Result<Vec<u8>>;
     fn check_zip(&self, zip: &[u8]) -> Result<(), AddonError>;
     fn install_zip(&self, zip: &[u8]) -> Result<PathBuf, AddonError>;
+    /// Notes a zip that holds the very files that are installed.
+    fn note_same_files(&self, zip: &[u8]) -> bool;
     fn remove_addon(&self) -> std::io::Result<bool>;
     fn remove_other_versions(&self) -> std::io::Result<Vec<String>>;
     /// Fetches what is missing of the model's files and checks it.
@@ -257,6 +259,11 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
     let addon_ready = matches!(state, AddonState::Ready { .. });
     let model = machine.model_file()?;
     if addon_ready && let Some(path) = from {
+        // Noted, so the next update knows this zip. One that cannot be read
+        // is no loss here.
+        if let Ok(zip) = machine.read_zip(path) {
+            machine.note_same_files(&zip);
+        }
         machine.say(&format!(
             "The add-on is complete, so {} was not used.",
             display_path(path)
@@ -1084,6 +1091,10 @@ impl Machine for Here {
 
     fn install_zip(&self, zip: &[u8]) -> Result<PathBuf, AddonError> {
         addon::install_from_zip(zip, &self.state_dir)
+    }
+
+    fn note_same_files(&self, zip: &[u8]) -> bool {
+        addon::note_same_files(zip, &self.state_dir)
     }
 
     fn remove_addon(&self) -> std::io::Result<bool> {

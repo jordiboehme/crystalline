@@ -236,6 +236,9 @@ impl Machine for Fake {
         self.did("install");
         addon::install_from_zip_with(&table(), zip, self.state.path())
     }
+    fn note_same_files(&self, zip: &[u8]) -> bool {
+        addon::note_same_files_with(&table(), zip, self.state.path())
+    }
     fn remove_addon(&self) -> std::io::Result<bool> {
         self.did("remove the add-on");
         addon::remove(self.state.path())
@@ -852,6 +855,22 @@ async fn install_says_that_a_zip_was_not_used() {
             fake.said()
         );
     }
+}
+
+/// Then the next update knows the zip and does not fetch it again.
+#[tokio::test]
+async fn install_notes_another_zip_with_the_same_files() {
+    let fake = installed();
+    let mut zip = zip::ZipWriter::new_append(std::io::Cursor::new(good_zip())).unwrap();
+    zip.set_comment("packed again").unwrap();
+    let zip = zip.finish().unwrap().into_inner();
+    let path = fake.state.path().join("again.zip");
+    std::fs::write(&path, &zip).unwrap();
+    let from = || addon::installed_from(fake.state.path());
+    assert_ne!(from(), Some(Sha256Digest::of(&zip)));
+    install(&fake, Some(&path), true).await.unwrap();
+    assert_eq!(from(), Some(Sha256Digest::of(&zip)));
+    assert!(fake.done.borrow().is_empty(), "{:?}", fake.done);
 }
 
 /// No text promises more than the build does with the add-on.

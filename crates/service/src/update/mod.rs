@@ -15,7 +15,7 @@ pub mod now;
 pub mod spawn;
 pub mod swap;
 
-pub use addon::fetch_addon;
+pub use addon::{InstalledAddon, fetch_addon, fetch_addon_locked};
 pub use check::{UpdateState, check_now, check_suppressed, detect_here, read_cache, run_check};
 pub use client::{UpdateError, download, latest_release, release_by_tag};
 pub use codesign::codesign_ok;

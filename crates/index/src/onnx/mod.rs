@@ -95,6 +95,25 @@ pub fn check_card_health() {
     gpu::CARD_GATE.healthy(std::time::Instant::now());
 }
 
+/// Removes the add-ons of other versions, once this one runs a model on the
+/// card. Best effort: a folder that is in use stays for the next start.
+#[cfg(all(
+    feature = "local-embeddings",
+    any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
+))]
+pub(crate) fn remove_older_add_ons() {
+    let left = crystalline_core::config::state_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|dir| {
+            crystalline_core::addon::remove_other_versions(&dir).map_err(|e| e.to_string())
+        });
+    match left {
+        Ok(left) if left.is_empty() => {}
+        Ok(left) => tracing::debug!("older GPU add-ons are still in use: {}", left.join(", ")),
+        Err(e) => tracing::debug!("older GPU add-ons could not be removed: {e}"),
+    }
+}
+
 /// Whether a `RUST_LOG` text asks for the log of ONNX Runtime by its name,
 /// as in `ort=debug`. A general `debug` does not: the library then writes
 /// many lines for each run of a model.

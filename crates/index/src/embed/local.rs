@@ -438,6 +438,11 @@ async fn build_on_blocking(
         #[cfg(not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")))]
         let loaded = first_that_works(EMBEDDING_MODEL, candle, last);
         let (encoder, report) = loaded?;
+        // Only a daemon gets this far, and its add-on works now.
+        #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
+        if report.kind == DeviceKind::WebGpu {
+            crate::onnx::remove_older_add_ons();
+        }
         Ok(slot(encoder, report, files, config_text, model, heal))
     })
     .await

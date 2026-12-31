@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use crystalline_core::addon::{
     ADDON_VERSION, AddonError, AddonState, FileProblem, PinnedFile, addon_asset_name, addon_dir,
     addon_root, examine, examine_with, inspect, inspect_with, install_from_zip,
-    install_from_zip_with, installed_from, pinned_files, remove, remove_other_versions,
+    install_from_zip_with, installed_from, note_same_files_with, pinned_files, remove,
+    remove_other_versions,
 };
 use crystalline_core::update::Sha256Digest;
 use zip::write::SimpleFileOptions;
@@ -368,7 +369,7 @@ fn a_root_that_cannot_be_listed_is_reported() {
     use std::os::unix::fs::PermissionsExt;
     let state = tempfile::tempdir().unwrap();
     let root = addon_root(state.path());
-    std::fs::create_dir_all(root.join("older")).unwrap();
+    std::fs::create_dir_all(root.join("ort1.0.0-webgpu0.1.0")).unwrap();
     // Its entries can be opened by name, but not listed.
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o100)).unwrap();
     let listed = std::fs::read_dir(&root).is_ok();
@@ -635,14 +636,22 @@ fn installs_at_the_same_time_end_ready() {
 #[test]
 fn another_version_on_disk_is_named() {
     let state = tempfile::tempdir().unwrap();
-    for name in ["b2", "a1", ".staging-x"] {
+    for name in [
+        "ort1.1.0-webgpu0.1.0",
+        "ort1.0.0-webgpu0.1.0",
+        ".staging-x",
+        "notes",
+    ] {
         std::fs::create_dir_all(addon_root(state.path()).join(name)).unwrap();
     }
     std::fs::write(addon_root(state.path()).join("a-file"), "x").unwrap();
     assert_eq!(
         look(state.path()),
         AddonState::OtherVersion {
-            found: vec!["a1".to_string(), "b2".to_string()]
+            found: vec![
+                "ort1.0.0-webgpu0.1.0".to_string(),
+                "ort1.1.0-webgpu0.1.0".to_string()
+            ]
         }
     );
 }
@@ -654,7 +663,7 @@ fn remove_takes_everything_of_the_add_on_and_nothing_else() {
     assert!(everything(state.path()).is_empty(), "nothing was created");
 
     install(&good_zip(), state.path()).unwrap();
-    std::fs::create_dir(addon_root(state.path()).join("older")).unwrap();
+    std::fs::create_dir(addon_root(state.path()).join("ort1.0.0-webgpu0.1.0")).unwrap();
     plant_leftovers(state.path());
     let neighbour = state.path().join("addons").join("other");
     std::fs::create_dir(&neighbour).unwrap();
@@ -670,6 +679,83 @@ fn remove_takes_everything_of_the_add_on_and_nothing_else() {
     assert!(matches!(look(state.path()), AddonState::Ready { .. }));
 }
 
+/// Only what has our names is ours to delete.
+#[test]
+fn remove_leaves_a_folder_of_somebody_else() {
+    let state = tempfile::tempdir().unwrap();
+    let root = addon_root(state.path());
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(root.join("notes").join("keep"), "x").unwrap();
+    std::fs::write(root.join("a-file"), "x").unwrap();
+    assert!(!remove(state.path()).unwrap(), "there was no add-on");
+    install(&good_zip(), state.path()).unwrap();
+    assert!(remove(state.path()).unwrap());
+    assert_eq!(look(state.path()), AddonState::Absent);
+    assert!(root.join("notes").join("keep").is_file() && root.join("a-file").is_file());
+
+    // What a run that died left behind is ours, and no add-on.
+    plant_leftovers(state.path());
+    assert!(!remove(state.path()).unwrap());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+}
+
+/// The same files in a zip with other bytes, as another gzip makes them.
+fn repacked_zip() -> Vec<u8> {
+    let mut manifest = manifest(ADDON_VERSION);
+    manifest.push(b'\n');
+    zip_with(&[("manifest.json", &manifest)])
+}
+
+#[test]
+fn the_same_files_in_another_zip_are_noted() {
+    let state = tempfile::tempdir().unwrap();
+    let note = |zip: &[u8]| note_same_files_with(&table(), zip, state.path());
+    let (first, second) = (good_zip(), repacked_zip());
+    assert_ne!(first, second);
+    assert!(!note(&second));
+    assert!(everything(state.path()).is_empty(), "nothing was created");
+
+    let dir = install(&first, state.path()).unwrap();
+    let before = everything(&dir);
+    assert!(note(&second));
+    assert_eq!(
+        installed_from(state.path()),
+        Some(Sha256Digest::of(&second))
+    );
+    assert_eq!(everything(&dir), before);
+    assert_eq!(
+        std::fs::read_dir(addon_root(state.path())).unwrap().count(),
+        1
+    );
+
+    // Other files, or files that are not good any more, note nothing.
+    assert!(!note(&zip_with(&[("plugin.dll", b"other bytes")])));
+    std::fs::write(dir.join("plugin.dll"), "damaged").unwrap();
+    assert!(!note(&first));
+    assert_eq!(
+        installed_from(state.path()),
+        Some(Sha256Digest::of(&second))
+    );
+}
+
+/// The answer is about the files. The note is only for the next time.
+#[test]
+fn a_note_that_cannot_be_written_changes_no_answer() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = install(&good_zip(), state.path()).unwrap();
+    std::fs::remove_file(dir.join("installed-from")).unwrap();
+    // The lock cannot be taken.
+    let lock = state.path().join("addons").join(".gpu.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert!(note_same_files_with(
+        &table(),
+        &repacked_zip(),
+        state.path()
+    ));
+    assert_eq!(installed_from(state.path()), None);
+}
+
 #[test]
 fn remove_other_versions_keeps_the_current_folder() {
     let state = tempfile::tempdir().unwrap();
@@ -683,6 +769,18 @@ fn remove_other_versions_keeps_the_current_folder() {
     remove_other_versions(state.path()).unwrap();
     assert!(!older.exists());
     assert_eq!(look(state.path()), AddonState::Ready { dir });
+}
+
+/// A folder that somebody else made beside ours is no old add-on.
+#[test]
+fn a_folder_with_another_name_is_no_add_on_and_stays() {
+    let state = tempfile::tempdir().unwrap();
+    let notes = addon_root(state.path()).join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("keep"), "x").unwrap();
+    assert_eq!(look(state.path()), AddonState::Absent);
+    assert!(remove_other_versions(state.path()).unwrap().is_empty());
+    assert!(notes.join("keep").is_file());
 }
 
 /// Windows folders ignore case, so another case is still the current folder.
@@ -744,7 +842,7 @@ mod links {
     fn a_linked_root_is_foreign_and_only_the_link_goes() {
         let state = tempfile::tempdir().unwrap();
         let outside = outside();
-        std::fs::create_dir(outside.path().join("older")).unwrap();
+        std::fs::create_dir(outside.path().join("ort1.0.0-webgpu0.1.0")).unwrap();
         std::fs::create_dir(state.path().join("addons")).unwrap();
         let link = || symlink(outside.path(), addon_root(state.path())).unwrap();
 
@@ -757,7 +855,7 @@ mod links {
         link();
         install(&good_zip(), state.path()).unwrap();
         assert!(matches!(look(state.path()), AddonState::Ready { .. }));
-        assert_eq!(everything(outside.path()), ["keep", "older"]);
+        assert_eq!(everything(outside.path()), ["keep", "ort1.0.0-webgpu0.1.0"]);
     }
 
     #[test]
@@ -766,15 +864,19 @@ mod links {
         let outside = outside();
         let dir = install(&good_zip(), state.path()).unwrap();
         let root = addon_root(state.path());
-        symlink(outside.path(), root.join("linked-version")).unwrap();
-        std::fs::create_dir(root.join("older")).unwrap();
-        symlink(outside.path(), root.join("older").join("deep")).unwrap();
+        symlink(outside.path(), root.join("ort0.9.0-webgpu0.1.0")).unwrap();
+        std::fs::create_dir(root.join("ort1.0.0-webgpu0.1.0")).unwrap();
+        symlink(
+            outside.path(),
+            root.join("ort1.0.0-webgpu0.1.0").join("deep"),
+        )
+        .unwrap();
         remove_other_versions(state.path()).unwrap();
         assert_eq!(look(state.path()), AddonState::Ready { dir: dir.clone() });
         assert_eq!(everything(&root).len(), 5);
 
         symlink(outside.path(), dir.join("deep")).unwrap();
-        symlink(outside.path(), root.join("linked-version")).unwrap();
+        symlink(outside.path(), root.join("ort0.9.0-webgpu0.1.0")).unwrap();
         assert!(remove(state.path()).unwrap());
         assert_eq!(everything(outside.path()), ["keep"]);
     }

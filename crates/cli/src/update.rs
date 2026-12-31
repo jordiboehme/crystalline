@@ -11,6 +11,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use crystalline_core::addon::{self, addon_asset_name};
 use crystalline_core::time::{self, Stamp};
 use crystalline_core::update::{
     CheckOutcome, CheckState, Checks, DetectedInstall, Detection, FAILED_REASON, Gate,
@@ -20,9 +21,10 @@ use crystalline_core::update::{
 use crystalline_core::version::{Precedence, release_tag, release_version};
 use crystalline_service::update::swap::finish_after_swap;
 use crystalline_service::update::{
-    Handover, ReleaseSource, Spawner, SystemSpawner, UpdateError, UpdateLock, download_dir,
-    extract_zip_member, fetch_verified_from, hand_over, install_tarball, latest_release,
-    remove_older_tags, root_owned_install_dir, take_lock, under_sudo, writable_install_dir,
+    Handover, InstalledAddon, ReleaseSource, Spawner, SystemSpawner, UpdateError, UpdateLock,
+    download_dir, extract_zip_member, fetch_addon_locked, fetch_verified_from, hand_over,
+    install_tarball, latest_release, remove_older_tags, root_owned_install_dir, take_lock,
+    under_sudo, writable_install_dir,
 };
 use serde::{Serialize, Serializer};
 
@@ -477,6 +479,8 @@ pub(crate) struct NowContext<'a> {
     pub(crate) daemon: Option<DaemonStart>,
     /// `%ProgramFiles%`, which names the MSI's default folder.
     pub(crate) program_files: Option<String>,
+    /// The place of the GPU add-on; `None` on a system that has none.
+    pub(crate) addon: Option<&'a (dyn AddonPlace + Sync)>,
     /// Where the .deb, MSI and zip are downloaded from and which keys
     /// verify them.
     pub(crate) source: ReleaseSource,
@@ -520,6 +524,10 @@ pub(crate) async fn now(yes: bool, ignore_age: bool) -> anyhow::Result<()> {
         .ok()
         .and_then(|dir| crystalline_service::update::read_cache(&dir.join(UPDATE_CACHE_FILE)));
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let addon = addon_place(
+        crystalline_index::addon_facts::ADDON_EXISTS_HERE,
+        crystalline_core::config::state_dir().ok(),
+    );
     let context = NowContext {
         current,
         detection,
@@ -535,6 +543,7 @@ pub(crate) async fn now(yes: bool, ignore_age: bool) -> anyhow::Result<()> {
         exe: detected.exe,
         daemon: running_daemon(),
         program_files: std::env::var("ProgramFiles").ok(),
+        addon: addon.as_ref().map(|addon| addon as _),
         source: ReleaseSource::here(),
         now: time::now(),
     };
@@ -795,6 +804,9 @@ pub(crate) async fn act(
 /// and hand them back for printing, followed by the line that names that
 /// file. Nothing is run and the install folder is never written but for
 /// the leftover.
+///
+/// With the GPU add-on installed, the new release's add-on comes along
+/// ([`fetch_addon_update`]). Nothing about it ever fails the update.
 pub(crate) async fn windows_steps(
     context: &NowContext<'_>,
     release: &LatestRelease,
@@ -815,38 +827,200 @@ pub(crate) async fn windows_steps(
     remove_older_tags(&context.cache_dir, &release.tag);
     println!("{}", checks_line(&verified.checks, &release.tag));
     println!("Downloaded: {}", display_path(&verified.path));
-    let steps = if context.detection.method == InstallMethod::Zip {
+    let zip = context.detection.method == InstallMethod::Zip;
+    if zip {
         extract_zip_member(&verified.bytes, member, &dir)?;
+    }
+    // The install root is the parent of bin\ (S3). The zip has none.
+    let root = exe.parent().and_then(Path::parent).filter(|_| !zip);
+    if root.is_none() && !zip {
+        anyhow::bail!(refused_line(&Refusal::Unknown));
+    }
+    let steps_with = |addon: &AddonUpdate| {
+        let asset_of_addon = match addon {
+            AddonUpdate::Fetched(asset) => Some(asset.as_str()),
+            AddonUpdate::Nothing | AddonUpdate::Failed(_) | AddonUpdate::Dropped(_) => None,
+        };
         let mut steps = String::new();
-        if let Some(old) = &leftover {
+        if let Some(old) = leftover.as_ref().filter(|_| zip) {
             steps.push_str(&format!(
                 "{} is still there and in use; delete it once nothing runs it, before step 3.\n",
                 display_path(old)
             ));
         }
-        steps.push_str(&update_windows::zip_steps(&dir, exe, &release.version));
+        steps.push_str(&match root {
+            None => update_windows::zip_steps(
+                &dir,
+                exe,
+                &release.version,
+                context.daemon.as_ref(),
+                asset_of_addon,
+            ),
+            Some(root) => update_windows::msi_steps(
+                &dir,
+                asset,
+                root,
+                context.daemon.as_ref(),
+                update_windows::is_default_folder(root, context.program_files.as_deref()),
+                asset_of_addon,
+            ),
+        });
+        steps.push_str(&without_addon_line(release, addon, exe));
         steps
-    } else {
-        // The install root is the parent of bin\ (S3).
-        let root = exe
-            .parent()
-            .and_then(Path::parent)
-            .with_context(|| refused_line(&Refusal::Unknown))?;
-        update_windows::msi_steps(
-            &dir,
-            asset,
-            root,
-            context.daemon.as_ref(),
-            update_windows::is_default_folder(root, context.program_files.as_deref()),
-        )
     };
     let file = dir.join(update_windows::STEPS_FILE);
-    std::fs::write(&file, update_windows::steps_file_bytes(&steps))
-        .with_context(|| format!("cannot write {}", display_path(&file)))?;
+    // Written beside and renamed, so a write that fails keeps the steps that
+    // are there.
+    let part = dir.join(format!(
+        ".{}.part-{}",
+        update_windows::STEPS_FILE,
+        std::process::id()
+    ));
+    let steps = save_steps(
+        fetch_addon_update(context, release),
+        steps_with,
+        |steps| {
+            let saved = std::fs::write(&part, update_windows::steps_file_bytes(steps))
+                .and_then(|()| std::fs::rename(&part, &file));
+            if saved.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+            saved
+        },
+        |addon| {
+            let _ = std::fs::remove_file(dir.join(addon));
+        },
+    )
+    .await
+    .with_context(|| format!("cannot write {}", display_path(&file)))?;
     Ok(format!(
         "{steps}These steps are saved in {}.\n",
         display_path(&file)
     ))
+}
+
+/// What an update does about the GPU add-on.
+#[derive(Debug)]
+enum AddonUpdate {
+    /// Nothing: none is installed, or the new release has the same one.
+    Nothing,
+    /// The verified zip of this name is in the download folder.
+    Fetched(String),
+    /// It was not downloaded, and why.
+    Failed(UpdateError),
+    /// It was downloaded and removed again, because the steps with it could
+    /// not be saved.
+    Dropped(std::io::Error),
+}
+
+/// The GPU add-on on this machine, as an update needs it.
+pub(crate) trait AddonPlace {
+    /// Reads and checks every file; `None` when no add-on is installed.
+    fn installed(&self) -> Option<InstalledAddon>;
+    /// Whether the zip holds the very files that are installed. It is noted
+    /// then, so the next update knows it by its digest.
+    fn note_same_files(&self, zip: &[u8]) -> bool;
+}
+
+/// The add-on under this state folder.
+pub(crate) struct AddonOnDisk(PathBuf);
+
+impl AddonPlace for AddonOnDisk {
+    fn installed(&self) -> Option<InstalledAddon> {
+        InstalledAddon::read(&self.0)
+    }
+
+    fn note_same_files(&self, zip: &[u8]) -> bool {
+        addon::note_same_files(zip, &self.0)
+    }
+}
+
+/// The place of the add-on, on a system for which there is one.
+fn addon_place(exists_here: bool, state_dir: Option<PathBuf>) -> Option<AddonOnDisk> {
+    state_dir.filter(|_| exists_here).map(AddonOnDisk)
+}
+
+/// Download and verify the add-on of `release` beside the update, when an
+/// add-on is installed and the release has another one. A zip that turns out
+/// to hold the installed files is removed again. The update lock is held.
+async fn fetch_addon_update(context: &NowContext<'_>, release: &LatestRelease) -> AddonUpdate {
+    const SAME: &str = "The GPU add-on did not change, so it stays as it is.";
+    let Some((place, installed)) = context
+        .addon
+        .and_then(|place| Some((place, place.installed()?)))
+    else {
+        return AddonUpdate::Nothing;
+    };
+    if installed.is_of(release) {
+        println!("{SAME}");
+        return AddonUpdate::Nothing;
+    }
+    let asset = addon_asset_name(&release.version.render());
+    println!("Downloading {asset}");
+    match fetch_addon_locked(&context.source, release, &context.cache_dir).await {
+        Ok(verified) => {
+            println!("{}", checks_line(&verified.checks, &release.tag));
+            if installed.ready && place.note_same_files(&verified.bytes) {
+                let _ = std::fs::remove_file(&verified.path);
+                println!("{SAME}");
+                return AddonUpdate::Nothing;
+            }
+            println!("Downloaded: {}", display_path(&verified.path));
+            AddonUpdate::Fetched(asset)
+        }
+        Err(err) => AddonUpdate::Failed(err),
+    }
+}
+
+/// The one line under the steps of an update that goes on without the
+/// add-on; empty for any other. It is true for every build: the new version
+/// decides by the files whether the installed add-on still counts.
+fn without_addon_line(release: &LatestRelease, addon: &AddonUpdate, exe: &Path) -> String {
+    let version = release.version.render();
+    let cpu = "If the new version does not accept the installed add-on, its models run on the CPU, and crystalline status says why.";
+    let why = match addon {
+        AddonUpdate::Nothing | AddonUpdate::Fetched(_) => return String::new(),
+        AddonUpdate::Failed(UpdateError::NoAddon) => {
+            return format!(
+                "Crystalline {version} has no GPU add-on that can be checked, so this update goes on without it. {cpu}\n"
+            );
+        }
+        AddonUpdate::Failed(why) => format!("was not downloaded ({why})"),
+        AddonUpdate::Dropped(why) => {
+            format!("was removed again, because the steps with it could not be saved ({why})")
+        }
+    };
+    format!(
+        "The GPU add-on of Crystalline {version} {why}, so this update goes on without it. To get it after these steps, run: & {} gpu install. {cpu}\n",
+        update_windows::ps_quoted(&display_path(exe))
+    )
+}
+
+/// `write` the steps without the add-on, `fetch` it, and write them again
+/// with it. So whatever stops the download leaves the steps of the update.
+/// From then on nothing is an error: when the second write fails with the
+/// add-on's zip in the folder, the disk may be full because of it, so the zip
+/// goes (`remove`) and the steps say so.
+async fn save_steps(
+    fetch: impl Future<Output = AddonUpdate>,
+    steps_with: impl Fn(&AddonUpdate) -> String,
+    write: impl Fn(&str) -> std::io::Result<()>,
+    remove: impl Fn(&str),
+) -> std::io::Result<String> {
+    let plain = steps_with(&AddonUpdate::Nothing);
+    write(&plain)?;
+    let mut addon = fetch.await;
+    if matches!(addon, AddonUpdate::Nothing) {
+        return Ok(plain);
+    }
+    if let Err(err) = write(&steps_with(&addon))
+        && let AddonUpdate::Fetched(asset) = &addon
+    {
+        remove(asset);
+        addon = AddonUpdate::Dropped(err);
+        let _ = write(&steps_with(&addon));
+    }
+    Ok(steps_with(&addon))
 }
 
 /// How the daemon that runs now was started, from its record; `None` when
@@ -1928,6 +2102,7 @@ fn block_detection() -> DetectedInstall {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crystalline_core::update::Sha256Digest;
 
     fn v(text: &str) -> Precedence {
         Precedence::parse(text).unwrap()
@@ -2257,6 +2432,7 @@ mod tests {
             exe: None,
             daemon: None,
             program_files: None,
+            addon: None,
             source: ReleaseSource::here(),
             now: now(),
         }
@@ -2352,14 +2528,51 @@ mod tests {
         PathBuf,
         tempfile::TempDir,
     ) {
+        run_windows_branch_with(method, asset, bytes, AddonCase::default()).await
+    }
+
+    /// The GPU add-on in [`run_windows_branch_with`].
+    #[cfg(debug_assertions)]
+    #[derive(Default)]
+    struct AddonCase {
+        installed: Option<Box<dyn AddonPlace + Sync>>,
+        /// The bytes the release serves for the add-on.
+        served: Option<Vec<u8>>,
+        /// The bytes `SHA256SUMS` lists for it, when they are others.
+        signed: Option<Vec<u8>>,
+        /// The digests GitHub's API lists; `None` when it did not answer.
+        api: Option<Vec<(String, Vec<u8>)>>,
+    }
+
+    #[cfg(debug_assertions)]
+    const ADDON: &str = "crystalline-gpu-v0.34.0-windows-amd64.zip";
+
+    #[cfg(debug_assertions)]
+    async fn run_windows_branch_with(
+        method: InstallMethod,
+        asset: &str,
+        bytes: Vec<u8>,
+        addon: AddonCase,
+    ) -> (
+        Vec<(PathBuf, Vec<u8>)>,
+        Vec<(PathBuf, Vec<u8>)>,
+        String,
+        PathBuf,
+        tempfile::TempDir,
+    ) {
         use sha2::Digest;
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/update");
         let tag = "v0.34.0";
-        let hex: String = sha2::Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let sums = format!("{hex}  {asset}\n");
+        let hex = |bytes: &[u8]| -> String {
+            sha2::Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        let mut sums = format!("{}  {asset}\n", hex(&bytes));
+        if let Some(listed) = addon.signed.as_ref().or(addon.served.as_ref()) {
+            sums.push_str(&format!("{}  {ADDON}\n", hex(listed)));
+        }
         let secret = std::fs::read_to_string(fixtures.join("test.key")).unwrap();
         let sk = minisign::SecretKeyBox::from_string(&secret)
             .unwrap()
@@ -2375,14 +2588,13 @@ mod tests {
         )
         .unwrap()
         .into_string();
-        let base = serve_release(
-            tag,
-            vec![
-                (asset.to_string(), bytes),
-                ("SHA256SUMS".to_string(), sums.into_bytes()),
-                ("SHA256SUMS.minisig".to_string(), sig.into_bytes()),
-            ],
-        );
+        let mut files = vec![
+            (asset.to_string(), bytes),
+            ("SHA256SUMS".to_string(), sums.into_bytes()),
+            ("SHA256SUMS.minisig".to_string(), sig.into_bytes()),
+        ];
+        files.extend(addon.served.map(|bytes| (ADDON.to_string(), bytes)));
+        let base = serve_release(tag, files);
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("Program Files").join("Crystalline");
@@ -2409,8 +2621,15 @@ mod tests {
             serve_args: Vec::new(),
             env: Vec::new(),
         });
+        context.addon = addon.installed.as_deref();
         let release = LatestRelease {
-            from_api: false,
+            from_api: addon.api.is_some(),
+            digests: addon
+                .api
+                .iter()
+                .flatten()
+                .map(|(name, bytes)| (name.clone(), format!("sha256:{}", hex(bytes))))
+                .collect(),
             ..newer_release()
         };
         context.source = ReleaseSource::for_test(
@@ -2475,6 +2694,367 @@ mod tests {
             b"the new exe",
             "the zip's exe is extracted into the download folder"
         );
+    }
+
+    #[cfg(debug_assertions)]
+    const NEW_MSI: &str = "crystalline-v0.34.0-windows-amd64.msi";
+
+    /// An installed add-on that is what the test says and nothing else.
+    struct Told(InstalledAddon);
+
+    impl AddonPlace for Told {
+        fn installed(&self) -> Option<InstalledAddon> {
+            Some(self.0.clone())
+        }
+
+        fn note_same_files(&self, _: &[u8]) -> bool {
+            false
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn older_addon(ready: bool) -> Option<Box<dyn AddonPlace + Sync>> {
+        Some(Box::new(Told(InstalledAddon {
+            ready,
+            from: Some(Sha256Digest::of(b"the old add-on")),
+        })))
+    }
+
+    /// A real add-on on the disk, with small files of its own.
+    struct Small {
+        state: PathBuf,
+    }
+
+    impl Small {
+        const DLL: &str = "onnxruntime.dll";
+
+        fn table() -> Vec<addon::PinnedFile> {
+            vec![addon::PinnedFile {
+                name: Small::DLL,
+                sha256: Sha256Digest::of(b"runtime"),
+                bytes: 7,
+            }]
+        }
+
+        /// A zip of the add-on with this content; `packed` changes only the
+        /// bytes of the zip.
+        fn zip(dll: &[u8], packed: &str) -> Vec<u8> {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let manifest = format!(r#"{{"version": "{}"}}"#, addon::ADDON_VERSION);
+            for (name, bytes) in [("manifest.json", manifest.as_bytes()), (Small::DLL, dll)] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.set_comment(packed).unwrap();
+            zip.finish().unwrap().into_inner()
+        }
+    }
+
+    impl AddonPlace for Small {
+        fn installed(&self) -> Option<InstalledAddon> {
+            let state = addon::inspect_with(&Small::table(), &self.state);
+            Some(InstalledAddon {
+                ready: matches!(state, addon::AddonState::Ready { .. }),
+                from: addon::installed_from(&self.state),
+            })
+        }
+
+        fn note_same_files(&self, zip: &[u8]) -> bool {
+            addon::note_same_files_with(&Small::table(), zip, &self.state)
+        }
+    }
+
+    /// The same files in a zip with other bytes are no change, and the second
+    /// update knows that without a download. Other files are one.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn the_same_files_in_another_zip_add_no_step() {
+        let state = tempfile::tempdir().unwrap();
+        let first = Small::zip(b"runtime", "first");
+        addon::install_from_zip_with(&Small::table(), &first, state.path()).unwrap();
+        let update = |zip: Vec<u8>, served: bool, api: bool| {
+            msi_update(AddonCase {
+                installed: Some(Box::new(Small {
+                    state: state.path().to_path_buf(),
+                })),
+                api: api.then(|| {
+                    vec![
+                        (NEW_MSI.to_string(), b"the msi".to_vec()),
+                        (ADDON.to_string(), zip.clone()),
+                    ]
+                }),
+                signed: Some(zip.clone()),
+                served: served.then_some(zip),
+            })
+        };
+        let again = Small::zip(b"runtime", "packed again");
+        assert_ne!(first, again);
+        // Served, then not: the second one would say so if it asked.
+        for (served, api) in [(true, true), (false, true), (true, false)] {
+            let (printed, names, ..) = update(again.clone(), served, api).await;
+            assert!(!printed.contains("GPU add-on"), "{served} {api}: {printed}");
+            assert!(!names.contains(&ADDON.to_string()), "{names:?}");
+        }
+
+        let other = Small::zip(b"RUNTIME", "other files");
+        let (printed, names, ..) = update(other, true, true).await;
+        assert!(printed.contains("gpu install --from"), "{printed}");
+        assert!(names.contains(&ADDON.to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn the_add_on_is_looked_for_only_where_there_is_one() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = Some(state.path().to_path_buf());
+        assert!(addon_place(false, dir.clone()).is_none());
+        assert!(addon_place(true, None).is_none());
+        let place = addon_place(true, dir).unwrap();
+        assert_eq!(place.installed(), None);
+        std::fs::create_dir_all(addon::addon_dir(state.path())).unwrap();
+        let damaged = InstalledAddon {
+            ready: false,
+            from: None,
+        };
+        assert_eq!(place.installed(), Some(damaged));
+        assert!(!place.note_same_files(b"no zip"));
+    }
+
+    /// An MSI update beside `addon`: what was printed, the names in the
+    /// download folder and that folder.
+    #[cfg(debug_assertions)]
+    async fn msi_update(addon: AddonCase) -> (String, Vec<String>, PathBuf, tempfile::TempDir) {
+        let (before, after, printed, dir, tmp) =
+            run_windows_branch_with(InstallMethod::Msi, NEW_MSI, b"the msi".to_vec(), addon).await;
+        assert_eq!(before, after);
+        assert_eq!(std::fs::read(dir.join(NEW_MSI)).unwrap(), b"the msi");
+        let saved = std::fs::read_to_string(dir.join("steps.txt")).unwrap();
+        let saved = saved.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        assert!(printed.starts_with(&saved), "{printed}");
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        (printed, names, dir, tmp)
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn an_update_with_an_add_on_adds_the_step() {
+        let new = b"the new add-on".to_vec();
+        for api in [
+            None,
+            Some(vec![
+                (NEW_MSI.to_string(), b"the msi".to_vec()),
+                (ADDON.to_string(), new.clone()),
+            ]),
+        ] {
+            let (printed, _, dir, _tmp) = msi_update(AddonCase {
+                installed: older_addon(true),
+                served: Some(new.clone()),
+                api,
+                ..AddonCase::default()
+            })
+            .await;
+            assert_eq!(std::fs::read(dir.join(ADDON)).unwrap(), new);
+            let install = printed.find("msiexec.exe").unwrap();
+            let addon = printed
+                .find("crystalline.exe' gpu install --from '")
+                .unwrap();
+            let start = printed.find("schtasks.exe /Run").unwrap();
+            assert!(install < addon && addon < start, "{printed}");
+            assert!(printed.contains(&format!("{ADDON}'\n")), "{printed}");
+        }
+
+        let (_, _, printed, _, _tmp) = run_windows_branch_with(
+            InstallMethod::Zip,
+            "crystalline-v0.34.0-windows-amd64.zip",
+            zip_with_exe(b"the new exe"),
+            AddonCase {
+                installed: older_addon(true),
+                served: Some(new),
+                ..AddonCase::default()
+            },
+        )
+        .await;
+        assert!(printed.contains("gpu install --from"), "{printed}");
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn an_update_without_an_add_on_fetches_nothing_more() {
+        let (printed, names, ..) = msi_update(AddonCase {
+            served: Some(b"the new add-on".to_vec()),
+            ..AddonCase::default()
+        })
+        .await;
+        assert!(!printed.contains("gpu"), "{printed}");
+        assert_eq!(
+            names,
+            ["SHA256SUMS", "SHA256SUMS.minisig", NEW_MSI, "steps.txt"]
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn an_unchanged_add_on_is_not_fetched_again() {
+        let api = |bytes: &[u8]| {
+            Some(vec![
+                (NEW_MSI.to_string(), b"the msi".to_vec()),
+                (ADDON.to_string(), bytes.to_vec()),
+            ])
+        };
+        let same = b"the old add-on".to_vec();
+        let (printed, names, ..) = msi_update(AddonCase {
+            installed: older_addon(true),
+            served: Some(same.clone()),
+            api: api(&same),
+            ..AddonCase::default()
+        })
+        .await;
+        assert!(!printed.contains("gpu"), "{printed}");
+        assert!(!names.contains(&ADDON.to_string()), "{names:?}");
+
+        // A damaged one comes again, although its zip is the same.
+        let (printed, names, ..) = msi_update(AddonCase {
+            installed: older_addon(false),
+            served: Some(same.clone()),
+            api: api(&same),
+            ..AddonCase::default()
+        })
+        .await;
+        assert!(printed.contains("gpu install --from"), "{printed}");
+        assert!(names.contains(&ADDON.to_string()), "{names:?}");
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_release_without_the_add_on_still_updates() {
+        let msi_only = Some(vec![(NEW_MSI.to_string(), b"the msi".to_vec())]);
+        for api in [None, msi_only] {
+            let (printed, names, ..) = msi_update(AddonCase {
+                installed: older_addon(true),
+                api,
+                ..AddonCase::default()
+            })
+            .await;
+            assert!(!printed.contains("--from"), "{printed}");
+            let line = "Crystalline 0.34.0 has no GPU add-on that can be checked, so this update goes on without it. If the new version does not accept the installed add-on, its models run on the CPU, and crystalline status says why.\n";
+            assert_eq!(printed.matches(line).count(), 1, "{printed}");
+            assert!(!names.contains(&ADDON.to_string()), "{names:?}");
+        }
+    }
+
+    /// The bytes are not the signed ones: the update goes on, and nothing of
+    /// them stays in the download folder.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn an_add_on_that_fails_its_check_still_updates() {
+        let (printed, names, ..) = msi_update(AddonCase {
+            installed: older_addon(true),
+            served: Some(b"something else".to_vec()),
+            signed: Some(b"the new add-on".to_vec()),
+            ..AddonCase::default()
+        })
+        .await;
+        assert!(!printed.contains("--from"), "{printed}");
+        assert!(
+            printed.contains(
+                "The GPU add-on of Crystalline 0.34.0 was not downloaded (verification failed: "
+            ),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("crystalline.exe' gpu install. If"),
+            "{printed}"
+        );
+        assert_eq!(
+            names,
+            ["SHA256SUMS", "SHA256SUMS.minisig", NEW_MSI, "steps.txt"]
+        );
+    }
+
+    /// How [`save_steps`] ends when the writes in `fails` fail: its answer,
+    /// the texts that were saved, and the zip that was removed.
+    async fn saved_steps(
+        addon: AddonUpdate,
+        fails: &[usize],
+    ) -> (std::io::Result<String>, Vec<String>, Option<String>) {
+        let saved = std::cell::RefCell::new(Vec::new());
+        let writes = std::cell::Cell::new(0);
+        let removed = std::cell::RefCell::new(None);
+        let steps = |addon: &AddonUpdate| {
+            let line = without_addon_line(&newer_release(), addon, Path::new("c.exe"));
+            match addon {
+                AddonUpdate::Fetched(asset) => format!("with {asset}"),
+                _ => format!("plain. {line}"),
+            }
+        };
+        let fetch = async {
+            // The download can be stopped here at any moment.
+            assert_eq!(*saved.borrow(), ["plain. "]);
+            addon
+        };
+        let write = |text: &str| {
+            writes.set(writes.get() + 1);
+            if fails.contains(&writes.get()) {
+                return Err(std::io::Error::other("no room"));
+            }
+            saved.borrow_mut().push(text.to_string());
+            Ok(())
+        };
+        let answer = save_steps(fetch, steps, write, |asset| {
+            removed.replace(Some(asset.to_string()));
+        })
+        .await;
+        (answer, saved.into_inner(), removed.into_inner())
+    }
+
+    #[tokio::test]
+    async fn the_steps_are_saved_before_the_add_on_is_fetched() {
+        let fetched = || AddonUpdate::Fetched("a.zip".to_string());
+        let (answer, saved, removed) = saved_steps(fetched(), &[]).await;
+        assert_eq!(answer.unwrap(), "with a.zip");
+        assert_eq!(saved, ["plain. ", "with a.zip"]);
+        assert_eq!(removed, None);
+
+        let (answer, saved, _) = saved_steps(AddonUpdate::Nothing, &[]).await;
+        assert_eq!(answer.unwrap(), "plain. ");
+        assert_eq!(saved.len(), 1);
+
+        // Without any add-on yet it is the update's own problem.
+        let (answer, _, removed) = saved_steps(fetched(), &[1]).await;
+        assert_eq!(answer.unwrap_err().to_string(), "no room");
+        assert_eq!(removed, None);
+    }
+
+    /// A disk that the add-on filled up takes nothing from the update.
+    #[tokio::test]
+    async fn steps_that_cannot_be_saved_drop_the_add_on() {
+        for fails in [&[2][..], &[2, 3]] {
+            let addon = AddonUpdate::Fetched("a.zip".to_string());
+            let (answer, saved, removed) = saved_steps(addon, fails).await;
+            let answer = answer.unwrap();
+            assert!(
+                answer.contains(
+                    "was removed again, because the steps with it could not be saved (no room), so"
+                ),
+                "{answer}"
+            );
+            assert!(!answer.contains("not downloaded"), "{answer}");
+            assert_eq!(removed.as_deref(), Some("a.zip"));
+            assert_eq!(saved.len(), 3 - fails.len());
+        }
+        // A download that failed keeps its own reason.
+        let failed = AddonUpdate::Failed(UpdateError::TooLarge);
+        let (answer, saved, _) = saved_steps(failed, &[2]).await;
+        assert!(
+            answer
+                .unwrap()
+                .contains("was not downloaded (the download is larger")
+        );
+        assert_eq!(saved, ["plain. "]);
     }
 
     #[cfg(debug_assertions)]
@@ -2622,6 +3202,7 @@ mod tests {
         let mut downloads = 0;
         for (at, line) in lines.iter().enumerate() {
             let calls = line.contains("fetch_verified_from(&context.source")
+                || line.contains("fetch_addon_locked(&context.source")
                 || line.contains("install_tarball(");
             if !calls || line.trim_start().starts_with("//") {
                 continue;
@@ -2635,7 +3216,10 @@ mod tests {
                 at + 1
             );
         }
-        assert_eq!(downloads, 3, "the .deb, the tar.gz and the MSI or zip");
+        assert_eq!(
+            downloads, 4,
+            "the .deb, the tar.gz, the MSI or zip, and the add-on"
+        );
     }
 
     #[cfg(unix)]
