@@ -106,6 +106,17 @@ impl ModelFile {
         )
     }
 
+    /// The words for a file that cannot be read now. It may be a good one, so
+    /// nothing replaces it.
+    fn unreadable(&self) -> Option<String> {
+        match self {
+            ModelFile::File { check, .. } if check.state == OnnxFileState::Unreadable => {
+                addon_facts::model_file_problem(check.state, false).map(|why| why.words())
+            }
+            _ => None,
+        }
+    }
+
     /// The setup in one line, `None` when the file is there or can be fetched.
     fn note(&self) -> Option<String> {
         match self {
@@ -219,7 +230,11 @@ trait Machine {
     fn model_file(&self) -> anyhow::Result<ModelFile>;
     /// Asks the running daemon for its status, for a few seconds at most.
     async fn daemon(&self) -> Daemon;
-    async fn facts(&self) -> anyhow::Result<Facts>;
+    async fn facts(&self) -> anyhow::Result<Facts> {
+        self.facts_beside(self.daemon().await)
+    }
+    /// [`facts`](Self::facts) with what the daemon said already.
+    fn facts_beside(&self, daemon: Daemon) -> anyhow::Result<Facts>;
     /// Lists the graphics cards in a process of its own. Only `gpu status`
     /// may, because that process loads the add-on.
     async fn list_devices(&self) -> Devices;
@@ -272,6 +287,9 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
             "The add-on is complete, so {} was not used.",
             display_path(path)
         ));
+    }
+    if addon_ready && let Some(why) = model.unreadable() {
+        bail!("{why}. Nothing was changed");
     }
     if addon_ready && !model.must_be_fetched() {
         machine.say(&format!(
@@ -479,6 +497,9 @@ fn next_start(facts: &Facts) -> String {
         return "The next start uses the add-on when the Visual C++ runtime is installed."
             .to_string();
     }
+    if let Some(why) = facts.model.unreadable() {
+        return format!("The next start of Crystalline does not use the add-on: {why}.");
+    }
     match (card_closed(facts), onnx_cpu) {
         (None, _) => "The next start of Crystalline uses the add-on.".to_string(),
         (Some(why), true) => format!(
@@ -616,10 +637,12 @@ fn card_closed(facts: &Facts) -> Option<String> {
 /// Which card the rule takes for the embedding model, or why none. The order
 /// is that of a load, which looks at the model's file last.
 fn choice(facts: &Facts, listed: &[ListedDevice]) -> Result<Card, String> {
-    let file = match &facts.model {
+    let (file, own_folder) = match &facts.model {
         ModelFile::Remote => return Err("the embeddings come from a service".to_string()),
         ModelFile::None { .. } => return Err("this model has no file for the add-on".to_string()),
-        ModelFile::File { check, .. } => check.state,
+        ModelFile::File {
+            check, user_folder, ..
+        } => (check.state, *user_folder),
     };
     if let Some(why) = card_closed(facts) {
         return Err(why);
@@ -628,7 +651,7 @@ fn choice(facts: &Facts, listed: &[ListedDevice]) -> Result<Card, String> {
         CardChoice::Card(card) => card,
         CardChoice::None(why) => return Err(CpuReason::NoCard(why.to_string()).words()),
     };
-    match addon_facts::model_file_problem(file) {
+    match addon_facts::model_file_problem(file, own_folder) {
         Some(why) => Err(why.words()),
         None => Ok(card),
     }
@@ -671,12 +694,12 @@ fn model_line(model: &ModelFile) -> String {
         OnnxFileState::Missing => {
             format!("missing, run crystalline gpu install to download it: {path}")
         }
-        OnnxFileState::WrongContent if *user_folder => format!(
-            "wrong content. The folder is your own, so delete the file yourself, then run \
-             crystalline gpu install: {path}"
+        OnnxFileState::WrongContent => format!(
+            "wrong content, {}: {path}",
+            addon_facts::wrong_content_advice(*user_folder)
         ),
-        OnnxFileState::WrongContent => {
-            format!("wrong content, run crystalline gpu install to replace it: {path}")
+        OnnxFileState::Unreadable => {
+            format!("cannot be read now, maybe another program uses it, try again: {path}")
         }
         // `note` has said it.
         OnnxFileState::OlderModel => String::new(),
@@ -691,6 +714,10 @@ fn addon_line(state: &AddonState) -> String {
             "not installed for this version of Crystalline (found {}). To install it, {install}",
             found.join(", ")
         ),
+        AddonState::Damaged {
+            file,
+            problem: problem @ FileProblem::Unreadable(_),
+        } => format!("{file} {problem}. Maybe another program uses it, try again"),
         AddonState::Damaged { file, problem } => {
             format!("damaged, {file} {problem}. To repair it, {install}")
         }
@@ -890,6 +917,7 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
                 OnnxFileState::Good => "ok",
                 OnnxFileState::Missing => "missing",
                 OnnxFileState::WrongContent => "wrong_content",
+                OnnxFileState::Unreadable => "unreadable",
                 OnnxFileState::OlderModel => "older_model",
             },
             Some(display_path(&check.path)),
@@ -1030,7 +1058,10 @@ struct Here {
 
 impl Here {
     fn new(config: Option<&Path>) -> anyhow::Result<Self> {
-        let cfg = crate::cmd::load(config)?.effective;
+        Self::with(config, &crate::cmd::load(config)?.effective)
+    }
+
+    fn with(config: Option<&Path>, cfg: &config::GlobalConfig) -> anyhow::Result<Self> {
         crystalline_index::device::set_acceleration_setting(cfg.acceleration_off());
         Ok(Self {
             config: config.map(Path::to_path_buf),
@@ -1038,7 +1069,7 @@ impl Here {
             cache_dir: config::cache_dir()?,
             models_dir: config::models_dir()?,
             user_folder: config::models_dir_is_user_provided(),
-            embeddings: crate::cmd::embeddings_config(&cfg),
+            embeddings: crate::cmd::embeddings_config(cfg),
         })
     }
 
@@ -1143,8 +1174,13 @@ impl Machine for Here {
             FileStep::Refuse => {
                 bail!("the model file in your own model folder has the wrong content, delete it")
             }
+            FileStep::Wait => bail!(
+                "it cannot be read now, maybe another program uses it, so it was not replaced"
+            ),
+            // The bad one goes after the new one was checked.
             FileStep::Replace => {
-                crystalline_index::remove_onnx_file(&self.models_dir, model)?;
+                crystalline_index::replace_onnx_file(&self.models_dir, model).await?;
+                return Ok(());
             }
             FileStep::Download => {}
         }
@@ -1152,6 +1188,7 @@ impl Machine for Here {
         match check().map(|found| found.state) {
             Some(OnnxFileState::Good | OnnxFileState::OlderModel) | None => Ok(()),
             Some(OnnxFileState::Missing) => bail!("the download did not arrive in the model cache"),
+            Some(OnnxFileState::Unreadable) => bail!("the downloaded file cannot be read now"),
             Some(OnnxFileState::WrongContent) => {
                 if !self.user_folder {
                     let _ = crystalline_index::remove_onnx_file(&self.models_dir, model);
@@ -1233,7 +1270,7 @@ impl Machine for Here {
         .await
     }
 
-    async fn facts(&self) -> anyhow::Result<Facts> {
+    fn facts_beside(&self, daemon: Daemon) -> anyhow::Result<Facts> {
         Ok(Facts {
             folder: addon::addon_dir(&self.state_dir),
             addon: self.examine(),
@@ -1243,7 +1280,7 @@ impl Machine for Here {
             telemetry_off: addon_facts::telemetry_is_off(),
             marker: self.marker(),
             off: crystalline_index::device::acceleration_off(),
-            daemon: self.daemon().await,
+            daemon,
             can: self.build_use(),
         })
     }
@@ -1279,8 +1316,10 @@ async fn daemon_answer(
 enum FileStep {
     Nothing,
     Download,
-    /// Remove the bad one, then download.
+    /// Download a new one, then remove the bad one.
     Replace,
+    /// It cannot be read now, and it may be a good one.
+    Wait,
     /// A bad one in a folder the user provides.
     Refuse,
 }
@@ -1289,6 +1328,7 @@ fn file_step(state: Option<OnnxFileState>, user_folder: bool) -> FileStep {
     match state {
         None | Some(OnnxFileState::Good | OnnxFileState::OlderModel) => FileStep::Nothing,
         Some(OnnxFileState::Missing) => FileStep::Download,
+        Some(OnnxFileState::Unreadable) => FileStep::Wait,
         Some(OnnxFileState::WrongContent) if user_folder => FileStep::Refuse,
         Some(OnnxFileState::WrongContent) => FileStep::Replace,
     }

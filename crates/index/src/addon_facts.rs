@@ -2,10 +2,11 @@
 //! that report it. Every fact is read here, so the callers need to know
 //! nothing about Windows. On another system the answers say so.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crystalline_core::addon::AddonState;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::device::{CpuReason, DeveloperModeWhy, DeviceKind, DeviceReport, OffBy};
 use crate::embed::OnnxFileState;
@@ -51,12 +52,13 @@ impl VcRuntime {
     /// Why the add-on cannot be used with these files, with the address of
     /// the installer; `None` when it can.
     pub fn problem(&self) -> Option<String> {
-        guard::vc_runtime_problem(|name| {
-            self.files
-                .iter()
-                .find(|(file, _)| *file == name)
-                .map_or(VcFile::Missing, |(_, found)| *found)
-        })
+        guard::vc_runtime_problem(|name| self.file(name))
+    }
+
+    /// One file; a name that nobody read counts as missing.
+    fn file(&self, name: &str) -> VcFile {
+        let found = self.files.iter().find(|(file, _)| *file == name);
+        found.map_or(VcFile::Missing, |(_, found)| *found)
     }
 }
 
@@ -128,79 +130,75 @@ pub struct Known<'a> {
 /// `crystalline status` shows after a load. Which cards there are is not
 /// known here, and the model's file is [`model_file_problem`].
 pub fn problems(known: &Known<'_>) -> Vec<CpuReason> {
+    #[cfg(windows)]
+    let (fits, short) = (
+        crate::onnx::win::fits_code_page,
+        crate::onnx::win::short_path,
+    );
+    #[cfg(not(windows))]
+    let (fits, short) = (|_: &Path| true, |_: &Path| None);
+    problems_with(known, fits, short)
+}
+
+/// [`problems`] with the two questions about the folder's path.
+fn problems_with(
+    known: &Known<'_>,
+    fits_code_page: impl Fn(&Path) -> bool + 'static,
+    short_path: impl Fn(&Path) -> Option<PathBuf> + 'static,
+) -> Vec<CpuReason> {
     if let Some(by) = known.off {
         return vec![CpuReason::Off(by)];
     }
-    let good = VcFile::Version(guard::VC_RUNTIME_MINIMUM);
-    let ready = AddonState::Ready {
-        dir: known.folder.to_path_buf(),
-    };
-    // The loader's own checks, one after the other, so the words are its own.
-    let addon = refusal(known.addon.clone(), true, known.folder, move |_| good);
+    let addon = guard::addon_refusal(known.addon);
     if addon == Some(CpuReason::NoAddon) {
         return vec![CpuReason::NoAddon];
     }
-    let files = known.vc.files.clone();
-    let vc = refusal(ready.clone(), true, known.folder, move |name| {
-        let found = files.iter().find(|(file, _)| *file == name);
-        found.map_or(VcFile::Missing, |(_, found)| *found)
-    });
-    let rest = refusal(ready, known.telemetry_off, known.folder, move |_| good);
+    let (switch, off) = guard::TELEMETRY_SWITCH;
+    let telemetry_off = known.telemetry_off;
+    let vc = known.vc.clone();
+    // What was read already. The loader's own checks look at it.
+    let reads = guard::Reads {
+        folder: known.folder.to_path_buf(),
+        hold: Box::new(|_| Ok(Vec::new())),
+        pause: Box::new(|| {}),
+        addon: Box::new(|| AddonState::Absent),
+        vc_file: Box::new(move |name| vc.file(name)),
+        env: Box::new(move |name| (name == switch && telemetry_off).then(|| off.to_string())),
+        fits_code_page: Box::new(fits_code_page),
+        short_path: Box::new(short_path),
+        only_system_dlls: Box::new(|| true),
+    };
     let developer_mode = match known.developer_mode {
         DeveloperMode::Off => None,
         DeveloperMode::On => Some(DeveloperModeWhy::On),
         DeveloperMode::Unknown => Some(DeveloperModeWhy::Unknown),
     };
-    [
-        addon,
-        vc,
-        rest,
-        known.bad_ends.then_some(CpuReason::BadEnds),
-        developer_mode.map(CpuReason::DeveloperMode),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
-/// Why the loader would refuse an add-on in this state. Nothing is opened,
-/// and nothing in this process changes.
-fn refusal(
-    addon: AddonState,
-    telemetry_off: bool,
-    folder: &Path,
-    vc_file: impl Fn(&str) -> VcFile + 'static,
-) -> Option<CpuReason> {
-    let (switch, off) = guard::TELEMETRY_SWITCH;
-    guard::folder_to_load(&guard::Reads {
-        folder: folder.to_path_buf(),
-        hold: Box::new(|_| Ok(Vec::new())),
-        pause: Box::new(|| {}),
-        addon: Box::new(move || addon.clone()),
-        vc_file: Box::new(vc_file),
-        env: Box::new(move |name| (name == switch && telemetry_off).then(|| off.to_string())),
-        #[cfg(windows)]
-        fits_code_page: Box::new(crate::onnx::win::fits_code_page),
-        #[cfg(not(windows))]
-        fits_code_page: Box::new(|_| true),
-        #[cfg(windows)]
-        short_path: Box::new(crate::onnx::win::short_path),
-        #[cfg(not(windows))]
-        short_path: Box::new(|_| None),
-        only_system_dlls: Box::new(|| true),
-    })
-    .err()
+    addon
+        .into_iter()
+        .chain(guard::refusals(&reads, known.folder))
+        .chain(known.bad_ends.then_some(CpuReason::BadEnds))
+        .chain(developer_mode.map(CpuReason::DeveloperMode))
+        .collect()
 }
 
 /// Why the model's file for the add-on cannot be used; `None` when it can.
-pub fn model_file_problem(state: OnnxFileState) -> Option<CpuReason> {
+/// With `own_folder` the user provides the model folder, and nothing in it is
+/// replaced.
+pub fn model_file_problem(state: OnnxFileState, own_folder: bool) -> Option<CpuReason> {
     let why = match state {
         OnnxFileState::Good => return None,
         OnnxFileState::Missing => {
             "the model file for the add-on is missing, run crystalline gpu install"
         }
         OnnxFileState::WrongContent => {
-            "the model file for the add-on has the wrong content, run crystalline gpu install"
+            return Some(CpuReason::Fallback(format!(
+                "the model file for the add-on has the wrong content, {}",
+                wrong_content_advice(own_folder)
+            )));
+        }
+        OnnxFileState::Unreadable => {
+            "the model file for the add-on cannot be read now, maybe another program uses it, \
+             try again"
         }
         OnnxFileState::OlderModel => {
             "the index uses an older version of the model, and the add-on has no file for it"
@@ -209,11 +207,22 @@ pub fn model_file_problem(state: OnnxFileState) -> Option<CpuReason> {
     Some(CpuReason::Fallback(why.to_string()))
 }
 
+/// What to do about a model file with the wrong content.
+pub fn wrong_content_advice(own_folder: bool) -> &'static str {
+    if own_folder {
+        "the folder is your own, so delete the file yourself, then run crystalline gpu install"
+    } else {
+        "run crystalline gpu install to replace it"
+    }
+}
+
 /// What the check of a model on the graphics card measured, as the daemon's
 /// status carries it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Measured {
     pub card: String,
+    /// The card's number, which changes with a restart of Windows.
+    pub adapter: String,
     /// The largest difference between a number of the card and the reference.
     pub largest_difference: f32,
     pub took_ms: u64,
@@ -239,14 +248,11 @@ pub struct MemoryRise {
 }
 
 impl Measured {
-    /// The rise on the card itself, in megabytes. Windows can list a card
-    /// twice, and then the entry that rose is the one.
+    /// The rise on the card itself, in megabytes.
     pub fn rise_mb(&self) -> Option<i64> {
-        self.memory_rise
-            .iter()
-            .filter(|rise| rise.name == self.card && !rise.software)
-            .map(|rise| rise.local_mb + rise.non_local_mb)
-            .max()
+        let mut rises = self.memory_rise.iter();
+        let own = rises.find(|rise| rise.adapter == self.adapter)?;
+        Some(own.local_mb + own.non_local_mb)
     }
 }
 
@@ -262,29 +268,49 @@ impl From<&Rise> for MemoryRise {
     }
 }
 
-/// What the check of the embedding model measured, while `device` is the
-/// graphics card.
-pub fn embedding_measured(device: &DeviceReport) -> Option<Measured> {
-    measured_here("embedding model", device)
+/// A local model by the name it loads and is checked under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnCard {
+    Embedding,
+    Contradiction,
 }
 
-/// [`embedding_measured`] for the contradiction model.
-pub fn contradiction_measured(device: &DeviceReport) -> Option<Measured> {
-    measured_here("contradiction model", device)
+impl OnCard {
+    fn name(self) -> &'static str {
+        match self {
+            OnCard::Embedding => "embedding model",
+            OnCard::Contradiction => "contradiction model",
+        }
+    }
 }
 
-fn measured_here(what: &str, device: &DeviceReport) -> Option<Measured> {
+/// What the last check of each model on the card measured in this process.
+pub fn card_checks() -> Vec<CardCheck> {
     #[cfg(all(
         feature = "local-embeddings",
         any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
     ))]
-    let checks = crate::onnx::card_checks();
+    return crate::onnx::card_checks();
     #[cfg(not(all(
         feature = "local-embeddings",
         any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
     )))]
-    let checks: Vec<CardCheck> = Vec::new();
-    measured(&checks, what, device)
+    Vec::new()
+}
+
+/// Writes where a model runs into its part of the daemon's status: `device`,
+/// null while it is not loaded, and `card_check` ([`Measured`]) only while it
+/// is on a graphics card.
+pub fn note_device(
+    part: &mut Value,
+    model: OnCard,
+    device: Option<&DeviceReport>,
+    checks: &[CardCheck],
+) {
+    part["device"] = json!(device.map(ToString::to_string));
+    if let Some(measured) = device.and_then(|device| measured(checks, model.name(), device)) {
+        part["card_check"] = json!(measured);
+    }
 }
 
 /// The last load of a model that left the card says nothing about where it
@@ -296,6 +322,7 @@ fn measured(checks: &[CardCheck], what: &str, device: &DeviceReport) -> Option<M
     let check = checks.iter().find(|check| check.what == what)?;
     Some(Measured {
         card: check.card.clone(),
+        adapter: check.luid.to_string(),
         largest_difference: check.largest_difference,
         took_ms: check.took.as_millis() as u64,
         proven: check.proven,
@@ -308,6 +335,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::onnx::guard::{VC_RUNTIME_INSTALLER, VcVersion};
 
     fn all_good() -> VcRuntime {
         VcRuntime {
@@ -373,47 +401,161 @@ mod tests {
         assert_eq!(problems(&off), [CpuReason::Off(OffBy::Setting)]);
     }
 
+    /// A folder that the plug-in cannot read is one problem, at its place in
+    /// the order of a load.
     #[test]
-    fn only_a_model_on_the_card_has_measured_values() {
-        let rise = |name: &str, software, local_mb| Rise {
-            luid: 7,
-            name: name.to_string(),
-            software,
+    fn an_unreadable_path_is_named_once_and_after_the_visual_c_files() {
+        let folder = Path::new("addon");
+        let ready = AddonState::Ready {
+            dir: folder.to_path_buf(),
+        };
+        let mut no_file = all_good();
+        no_file.files[0].1 = VcFile::Missing;
+        let known = Known {
+            off: None,
+            folder,
+            addon: &ready,
+            vc: &no_file,
+            telemetry_off: true,
+            bad_ends: true,
+            developer_mode: DeveloperMode::Off,
+        };
+        let words: Vec<String> = problems_with(&known, |_| false, |_| None)
+            .iter()
+            .map(CpuReason::words)
+            .collect();
+        assert_eq!(
+            words,
+            [
+                no_file.problem().unwrap(),
+                "the add-on folder addon has letters that the graphics plug-in cannot read"
+                    .to_string(),
+                CpuReason::BadEnds.to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_called_damaged() {
+        use crystalline_core::addon::FileProblem;
+        let addon = AddonState::Damaged {
+            file: "a.dll".to_string(),
+            problem: FileProblem::Unreadable("busy".to_string()),
+        };
+        let words = guard::addon_refusal(&addon).unwrap().words();
+        assert!(
+            words.contains("a.dll, maybe another program uses it"),
+            "{words}"
+        );
+        let file = model_file_problem(OnnxFileState::Unreadable, false).unwrap();
+        assert!(!file.words().contains("gpu install"), "{file}");
+    }
+
+    /// The first problem is what the gate in front of the card says.
+    #[cfg(feature = "local-embeddings")]
+    #[test]
+    fn the_first_problem_is_the_answer_of_the_gate() {
+        use crate::onnx::gpu::tests::FakeAddOn;
+        use crate::onnx::gpu::{CardGate, Gate};
+        let folder = Path::new("addon");
+        let ready = AddonState::Ready {
+            dir: folder.to_path_buf(),
+        };
+        for bad_ends in [false, true] {
+            for mode in [
+                DeveloperMode::Off,
+                DeveloperMode::On,
+                DeveloperMode::Unknown,
+            ] {
+                let addon = FakeAddOn::default();
+                addon.developer_mode.set(mode);
+                if bad_ends {
+                    addon.a_run_ends_badly();
+                    addon.a_run_ends_badly();
+                }
+                let gate = Gate::new();
+                let closed = match gate.open(&addon, 0) {
+                    CardGate::Open(_) => None,
+                    CardGate::Closed(reason) => Some(reason),
+                };
+                let known = Known {
+                    off: None,
+                    folder,
+                    addon: &ready,
+                    vc: &all_good(),
+                    telemetry_off: true,
+                    bad_ends,
+                    developer_mode: mode,
+                };
+                assert_eq!(problems(&known).first(), closed.as_ref());
+            }
+        }
+    }
+
+    #[test]
+    fn the_status_has_the_measured_values_only_for_a_model_on_the_card() {
+        let rise = |luid, local_mb| Rise {
+            luid,
+            name: "A".to_string(),
+            software: false,
             local_mb,
             non_local_mb: 1,
         };
         let checks = [CardCheck {
             what: "embedding model".to_string(),
             card: "A".to_string(),
+            luid: 7,
             took: Duration::from_millis(1500),
             largest_difference: 0.25,
-            rises: vec![
-                rise("A", false, 0),
-                rise("B", false, 900),
-                rise("A", false, 400),
-            ],
+            // Two cards of the same name.
+            rises: vec![rise(8, 900), rise(7, 400)],
             proven: true,
         }];
-        let on_card = DeviceReport::webgpu("A");
-        let found = measured(&checks, "embedding model", &on_card).unwrap();
-        assert_eq!((found.took_ms, found.proven), (1500, true));
-        assert_eq!(found.largest_difference, 0.25);
-        assert_eq!(found.rise_mb(), Some(401));
-        assert_eq!(measured(&checks, "contradiction model", &on_card), None);
+        let part = |model, device: Option<DeviceReport>| {
+            let mut part = json!({});
+            note_device(&mut part, model, device.as_ref(), &checks);
+            part
+        };
+        let on_card = part(OnCard::Embedding, Some(DeviceReport::webgpu("A")));
         assert_eq!(
-            measured(&checks, "embedding model", &DeviceReport::cpu()),
-            None
+            on_card,
+            json!({
+                "device": "webgpu (A)",
+                "card_check": {
+                    "card": "A", "adapter": "7", "largest_difference": 0.25,
+                    "took_ms": 1500, "proven": true,
+                    "memory_rise": [
+                        { "name": "A", "adapter": "8", "software": false,
+                          "local_mb": 900, "non_local_mb": 1 },
+                        { "name": "A", "adapter": "7", "software": false,
+                          "local_mb": 400, "non_local_mb": 1 },
+                    ],
+                },
+            })
         );
+        let read = Measured::deserialize(&on_card["card_check"]).unwrap();
+        assert_eq!(read.rise_mb(), Some(401), "of the card that was chosen");
+        assert_eq!(
+            part(OnCard::Contradiction, Some(DeviceReport::webgpu("A"))),
+            json!({ "device": "webgpu (A)" })
+        );
+        assert_eq!(
+            part(OnCard::Embedding, Some(DeviceReport::cpu())),
+            json!({ "device": "cpu" })
+        );
+        assert_eq!(part(OnCard::Embedding, None), json!({ "device": null }));
     }
 
     /// The names here and the ones the models load under are the same.
     #[cfg(feature = "local-embeddings")]
     #[test]
     fn the_models_are_asked_for_under_their_own_names() {
-        assert_eq!(crate::device::EMBEDDING_MODEL, "embedding model");
-        assert_eq!(crate::device::CONTRADICTION_MODEL, "contradiction model");
+        assert_eq!(crate::device::EMBEDDING_MODEL, OnCard::Embedding.name());
+        assert_eq!(
+            crate::device::CONTRADICTION_MODEL,
+            OnCard::Contradiction.name()
+        );
     }
-    use crate::onnx::guard::{VC_RUNTIME_INSTALLER, VcVersion};
 
     #[test]
     fn the_problem_of_the_visual_c_files_names_the_file_and_the_installer() {

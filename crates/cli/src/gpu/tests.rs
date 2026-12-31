@@ -8,7 +8,10 @@ use std::io::Write;
 
 use crystalline_core::addon::{CardUse, PinnedFile};
 use crystalline_core::update::Sha256Digest;
+use crystalline_index::addon_facts::OnCard;
+use crystalline_index::device::DeviceReport;
 use crystalline_index::onnx::guard::{VC_RUNTIME_FILES, VcVersion};
+use crystalline_index::onnx::proof::{CardCheck, Rise};
 
 use super::*;
 
@@ -119,6 +122,15 @@ fn granite(state: OnnxFileState) -> ModelFile {
     }
 }
 
+/// [`granite`] in a model folder of the user.
+fn in_own_folder(state: OnnxFileState) -> ModelFile {
+    let mut file = granite(state);
+    if let ModelFile::File { user_folder, .. } = &mut file {
+        *user_folder = true;
+    }
+    file
+}
+
 /// How the daemon of a test behaves.
 #[derive(Clone, Copy, PartialEq)]
 enum Runs {
@@ -149,6 +161,8 @@ struct Fake {
     model: RefCell<ModelFile>,
     model_download: Result<(), &'static str>,
     daemon: Cell<Runs>,
+    /// How often the daemon was asked.
+    asked: Cell<usize>,
     /// What a running daemon says.
     answer_of_daemon: Value,
     can: BuildUse,
@@ -170,6 +184,7 @@ fn machine() -> Fake {
         model: RefCell::new(granite(OnnxFileState::Missing)),
         model_download: Ok(()),
         daemon: Cell::new(Runs::No),
+        asked: Cell::new(0),
         answer_of_daemon: json!({
             "embeddings": {
                 "active_model": "granite-embedding-97m-multilingual-r2",
@@ -313,13 +328,14 @@ impl Machine for Fake {
         Ok(self.model.borrow().clone())
     }
     async fn daemon(&self) -> Daemon {
+        self.asked.set(self.asked.get() + 1);
         match self.daemon.get() {
             Runs::No => Daemon::None,
             Runs::DoesNotAnswer => Daemon::Silent,
             Runs::Yes | Runs::DoesNotEnd => Daemon::Answers(daemon_models(&self.answer_of_daemon)),
         }
     }
-    async fn facts(&self) -> anyhow::Result<Facts> {
+    fn facts_beside(&self, daemon: Daemon) -> anyhow::Result<Facts> {
         Ok(Facts {
             folder: addon::addon_dir(self.state.path()),
             addon: self.examine(),
@@ -329,7 +345,7 @@ impl Machine for Fake {
             telemetry_off: true,
             marker: self.marker(),
             off: self.off,
-            daemon: self.daemon().await,
+            daemon,
             can: self.can,
         })
     }
@@ -765,22 +781,28 @@ async fn status_of_a_good_add_on_on_a_laptop() {
 fn on_the_card() -> Fake {
     let mut fake = installed();
     fake.daemon.set(Runs::Yes);
-    let measured = Measured {
+    // Written by the function the daemon uses.
+    let check = CardCheck {
+        what: "embedding model".to_string(),
         card: "The dedicated card".to_string(),
+        luid: 120327,
+        took: Duration::from_millis(1500),
         largest_difference: 0.0000021,
-        took_ms: 1500,
-        proven: true,
-        memory_rise: vec![crystalline_index::addon_facts::MemoryRise {
+        rises: vec![Rise {
+            luid: 120327,
             name: "The dedicated card".to_string(),
-            adapter: "120327".to_string(),
             software: false,
             local_mb: 812,
             non_local_mb: 3,
         }],
+        proven: true,
     };
-    let embeddings = &mut fake.answer_of_daemon["embeddings"];
-    embeddings["device"] = json!("webgpu (The dedicated card)");
-    embeddings["card_check"] = json!(measured);
+    addon_facts::note_device(
+        &mut fake.answer_of_daemon["embeddings"],
+        OnCard::Embedding,
+        Some(&DeviceReport::webgpu("The dedicated card")),
+        &[check],
+    );
     fake
 }
 
@@ -890,12 +912,20 @@ fn machines_with_a_reason() -> Vec<(Fake, CpuReason)> {
     for state in [
         OnnxFileState::Missing,
         OnnxFileState::WrongContent,
+        OnnxFileState::Unreadable,
         OnnxFileState::OlderModel,
     ] {
         let fake = installed();
         fake.model.replace(granite(state));
-        all.push((fake, addon_facts::model_file_problem(state).unwrap()));
+        let why = addon_facts::model_file_problem(state, false).unwrap();
+        all.push((fake, why));
     }
+    let fake = installed();
+    fake.model
+        .replace(in_own_folder(OnnxFileState::WrongContent));
+    let why = addon_facts::model_file_problem(OnnxFileState::WrongContent, true).unwrap();
+    assert!(why.words().contains("delete the file yourself"), "{why}");
+    all.push((fake, why));
     all
 }
 
@@ -941,19 +971,99 @@ async fn only_the_cards_can_say_that_there_is_no_dedicated_one() {
     assert_eq!(said, doctor::GpuDoctor::default());
 }
 
-#[tokio::test]
-async fn doctor_names_everything_that_is_wrong_and_loads_nothing() {
+#[test]
+fn doctor_names_everything_that_is_wrong_loads_nothing_and_asks_nobody() {
     let mut fake = installed();
     std::fs::write(fake.dll(), "damaged").unwrap();
     bad_run(fake.state.path());
     bad_run(fake.state.path());
     fake.developer_mode = DeveloperMode::On;
     fake.vc.files.clear();
-    let facts = fake.facts().await.unwrap();
-    let (device, said) = doctor::judge(&facts).unwrap();
+    fake.daemon.set(Runs::DoesNotAnswer);
+    let (device, said) = doctor::look_at(&fake, None, false).unwrap().unwrap();
     assert!(device.contains("damaged"), "{device}");
     assert_eq!(said.warnings.len(), 4, "{:?}", said.warnings);
     assert!(fake.done.borrow().is_empty(), "nothing is loaded");
+    assert_eq!(fake.asked.get(), 0);
+}
+
+/// An open note beside a daemon that does not answer is no bad end.
+#[test]
+fn doctor_counts_no_bad_end_while_a_daemon_runs() {
+    let fake = installed();
+    bad_run(fake.state.path());
+    bad_run(fake.state.path());
+    let said = |runs| doctor::look_at(&fake, None, runs).unwrap().unwrap().1;
+    assert_eq!(said(true).warnings, Vec::<String>::new());
+    assert_eq!(said(false).warnings, [CpuReason::BadEnds.explained()]);
+}
+
+#[test]
+fn doctor_says_when_a_warning_holds_while_the_model_is_on_the_card() {
+    let mut fake = on_the_card();
+    fake.developer_mode = DeveloperMode::On;
+    let status = fake.answer_of_daemon.clone();
+    let (_, said) = doctor::look_at(&fake, Some(&status), true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(said.warnings.len(), 1);
+    assert!(
+        said.warnings[0].starts_with(
+            "the model is on the graphics card now, this holds from the next start of \
+             Crystalline on: Windows Developer Mode is on"
+        ),
+        "{:?}",
+        said.warnings
+    );
+}
+
+/// The daemon can have another environment than doctor.
+#[test]
+fn doctor_says_nothing_about_an_add_on_the_daemon_has_switched_off() {
+    let mut damaged = installed();
+    std::fs::write(damaged.dll(), "damaged").unwrap();
+    damaged.developer_mode = DeveloperMode::On;
+    for fake in [machine(), damaged] {
+        for by in [OffBy::Environment, OffBy::Setting] {
+            let device = format!("cpu ({})", CpuReason::Off(by));
+            let status = json!({ "embeddings": { "active_model": "x", "device": device } });
+            let found = doctor::look_at(&fake, Some(&status), true).unwrap();
+            assert_eq!(found, Some((device, doctor::GpuDoctor::default())));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_model_file_that_cannot_be_read_is_left_alone() {
+    let fake = installed();
+    fake.model.replace(granite(OnnxFileState::Unreadable));
+    let err = install(&fake, None, true).await.unwrap_err().to_string();
+    assert!(err.contains("cannot be read now"), "{err}");
+    assert!(fake.done.borrow().is_empty(), "{:?}", fake.done);
+
+    // The add-on itself is still brought.
+    let fake = machine();
+    fake.model.replace(granite(OnnxFileState::Unreadable));
+    install(&fake, None, true).await.unwrap();
+    assert_eq!(*fake.done.borrow(), ["fetch the add-on", "stop", "install"]);
+    let said = fake.said();
+    let last = said.lines().last().unwrap();
+    assert!(
+        last.contains("does not use the add-on: the model file"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_add_on_that_cannot_be_read_is_not_called_damaged() {
+    let state = AddonState::Damaged {
+        file: "a.dll".to_string(),
+        problem: FileProblem::Unreadable("busy".to_string()),
+    };
+    assert_eq!(
+        addon_line(&state),
+        "a.dll cannot be read: busy. Maybe another program uses it, try again"
+    );
 }
 
 #[tokio::test]
@@ -1261,6 +1371,8 @@ fn a_model_file_is_fetched_only_where_it_can_be_used() {
     for (state, user_folder, step) in [
         (None, false, FileStep::Nothing),
         (Some(OnnxFileState::Good), false, FileStep::Nothing),
+        (Some(OnnxFileState::Unreadable), false, FileStep::Wait),
+        (Some(OnnxFileState::Unreadable), true, FileStep::Wait),
         (Some(OnnxFileState::OlderModel), false, FileStep::Nothing),
         (Some(OnnxFileState::Missing), true, FileStep::Download),
         (Some(OnnxFileState::WrongContent), false, FileStep::Replace),

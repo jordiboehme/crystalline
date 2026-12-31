@@ -6530,14 +6530,17 @@ mod embeddings_line_tests {
                 "the model ran on Other Card, not on the dedicated card".to_string(),
             )),
             because(BadEnds),
-            fallback("gpu add-on is for another version, run crystalline gpu install"),
-            fallback("gpu add-on is damaged: dxcompiler.dll, run crystalline gpu install"),
-            fallback("the Visual C++ runtime is missing (MSVCP140.dll), install it from <address>"),
-            fallback("telemetry could not be switched off, the add-on is not loaded"),
-            fallback("the model file for the add-on is missing, run crystalline gpu install"),
             fallback("onnxruntime did not load: broken"),
             fallback("the graphics plug-in did not load: broken"),
         ];
+        let devices: Vec<String> = devices
+            .into_iter()
+            .chain(
+                crate::gpu::doctor::refusals_of_an_add_on()
+                    .into_iter()
+                    .map(built_in),
+            )
+            .collect();
         let mut lines = Vec::new();
         for (at, device) in devices.iter().enumerate() {
             // The other model has another reason.

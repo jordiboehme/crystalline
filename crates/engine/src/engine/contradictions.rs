@@ -313,9 +313,7 @@ impl Engine {
                 .filter(|h| h.repo == m.repo)
                 .and_then(|h| h.scorer.device())
         });
-        let measured = device
-            .as_ref()
-            .and_then(crystalline_index::addon_facts::contradiction_measured);
+        use crystalline_index::addon_facts::{OnCard, card_checks, note_device};
         let mut report = json!({
             "profile": profile,
             "model": model.map(|m| m.id),
@@ -327,17 +325,18 @@ impl Engine {
             "load_retry": load_retry,
             "read_only": self.read_only,
             "embedding_pending": embedding_pending,
-            "device": device.map(|d| d.to_string()),
             "embedding_model": self.model_id,
             "line_floor": line_floor,
             "line_floor_missing": model.is_some() && line_floor.is_none(),
             "lines_embedded": lines_embedded,
             "lines_eligible": lines_eligible,
         });
-        // Only while the model is on a graphics card.
-        if let Some(measured) = measured {
-            report["card_check"] = json!(measured);
-        }
+        note_device(
+            &mut report,
+            OnCard::Contradiction,
+            device.as_ref(),
+            &card_checks(),
+        );
         Ok(report)
     }
 

@@ -51,7 +51,7 @@ pub use embed::{
     configured_model_id, download_local_model, download_onnx_file, hub_dir_name, local_model,
     lookup_local_model, older_snapshot_warning, onnx_files_in_cache, order_jobs_for_batching,
     provider_from_config, prune_model_cache, remove_onnx_file, remove_stale_model_lock_dirs,
-    retire_older_snapshots, run_embedding_pass, run_embedding_pass_with_page,
+    replace_onnx_file, retire_older_snapshots, run_embedding_pass, run_embedding_pass_with_page,
     stale_model_lock_dirs, update_local_model,
 };
 /// The size of the write pool, for the tests that fill it.

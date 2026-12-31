@@ -333,6 +333,7 @@ impl OpenGate<'_> {
         let measured = CardCheck {
             what: what.to_string(),
             card: self.card.name.clone(),
+            luid: self.card.luid,
             took: started.elapsed(),
             largest_difference: checked.difference,
             rises: kept.rises.clone(),

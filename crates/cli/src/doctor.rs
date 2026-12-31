@@ -2796,17 +2796,6 @@ pub async fn run(
         .flatten()
         .map(|d| d.to_string());
 
-    // On Windows the add-on decides too, for the embedding model alone.
-    let addon = if embedding_local {
-        // A report without this part is better than none.
-        crate::gpu::doctor::look(config_override)
-            .await
-            .unwrap_or_default()
-    } else {
-        None
-    };
-    let (addon_device, gpu_addon) = addon.unzip();
-
     // Only when a daemon already answered this run's file stamps: reusing
     // that daemon's own numbers is one extra round trip on the route that
     // already has one, never a second blind probe on the direct or absent
@@ -2843,6 +2832,24 @@ pub async fn run(
             state.compare_with(&registered);
         }
     }
+    // On Windows the add-on decides too, for the embedding model alone. The
+    // daemon had its chance to answer above, so nothing asks it again.
+    let addon = if embedding_local {
+        let runs = matches!(index, IndexAccess::Daemon)
+            || service.holder_unknown.is_some()
+            || instance::read_lock_info().is_some_and(|i| instance::process_alive(i.pid));
+        crate::gpu::doctor::look(config_override, cfg, daemon_status.as_ref(), runs).unwrap_or_else(
+            |err| {
+                // A report without this part is better than none.
+                tracing::warn!("the GPU add-on could not be looked at: {err:#}");
+                None
+            },
+        )
+    } else {
+        None
+    };
+    let (addon_device, gpu_addon) = addon.unzip();
+
     // The daemon's loaded model wins over the probe: only it knows about a
     // warm-up or runtime failure on the GPU.
     let embedding_device = live_device(

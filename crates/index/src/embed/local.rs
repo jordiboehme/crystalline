@@ -803,8 +803,9 @@ mod onnx {
     use super::*;
     use crate::addon_facts::model_file_problem;
     use crate::device::{failed_at_runtime, panic_text};
-    use crate::embed::models::{OnnxFile, sha256_file};
-    use crate::embed::{OnnxFileState, check_onnx_file};
+    use crate::embed::OnnxFileState;
+    use crate::embed::models::OnnxFile;
+    use crate::embed::onnx_file::file_state;
     use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
     use crate::onnx::gpu::{AddOn, CardGate, Checked, Gate, TokenModel};
     use crate::onnx::parity::{Row, larger, largest_difference, wrong_vectors};
@@ -923,21 +924,25 @@ mod onnx {
         model: &LocalModel,
         onnx: &OnnxFile,
     ) -> std::result::Result<std::path::PathBuf, CpuReason> {
-        let dir = files.snapshot_dir().ok();
-        let path = dir.as_ref().map(|dir| dir.join(onnx.path));
-        path.filter(|path| sha256_file(path).as_deref() == Some(onnx.sha256))
-            .ok_or_else(|| {
-                // <models>/<repository>/snapshots/<commit>
-                let state = dir
-                    .as_deref()
-                    .and_then(|dir| dir.ancestors().nth(3))
-                    .and_then(|models_dir| check_onnx_file(models_dir, model))
-                    .map(|found| found.state);
-                state
-                    .and_then(model_file_problem)
-                    .or_else(|| model_file_problem(OnnxFileState::Missing))
-                    .unwrap_or(CpuReason::NoAddon)
-            })
+        let missing = || model_file_problem(OnnxFileState::Missing, false);
+        let Ok(dir) = files.snapshot_dir() else {
+            return Err(missing().unwrap_or(CpuReason::NoAddon));
+        };
+        let path = dir.join(onnx.path);
+        let mut state = file_state(&path, onnx);
+        // <models>/<repository>/snapshots/<commit>
+        if state != OnnxFileState::Good
+            && !dir.ends_with(model.revision)
+            && let Some(models_dir) = dir.ancestors().nth(3)
+            && let SnapshotChoice::Older {
+                pinned_differs: true,
+                ..
+            } = choose_snapshot(models_dir, model)
+        {
+            state = OnnxFileState::OlderModel;
+        }
+        let own_folder = crystalline_core::config::models_dir_is_user_provided();
+        model_file_problem(state, own_folder).map_or(Ok(path), Err)
     }
 
     /// One pass: the same ids and mask as candle gets, and the same vectors
@@ -2004,8 +2009,12 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("y"));
             let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            let read = || crate::embed::models::DIGESTS_READ.get();
+            let before = read();
+            let reason = refused(found("onnx test digest", &addon, &gate, &files));
+            assert_eq!(read() - before, 1, "the large file is read once");
             assert!(matches!(
-                refused(found("onnx test digest", &addon, &gate, &files)),
+                reason,
                 CpuReason::Fallback(why)
                     if why.contains("wrong content, run crystalline gpu install")
             ));

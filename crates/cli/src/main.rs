@@ -1699,8 +1699,8 @@ enum GpuCommand {
     /// state is ok, missing, wrong_size, wrong_content, foreign or
     /// unreadable).
     ///
-    /// model_file: model, state (ok, missing, wrong_content, older_model,
-    /// none_for_this_model, not_needed), path.
+    /// model_file: model, state (ok, missing, wrong_content, unreadable,
+    /// older_model, none_for_this_model, not_needed), path.
     ///
     /// vc_runtime: usable, version, needed, files (name, state, version;
     /// state is ok, missing, too_old or unreadable), problem, installer.
@@ -1726,7 +1726,7 @@ enum GpuCommand {
     /// device is null while the model is not loaded).
     ///
     /// card_check: what the check of the model on the graphics card measured,
-    /// or null when it is not there. card, largest_difference (between the
+    /// or null when it is not there. card, adapter, largest_difference (between the
     /// results and the expected ones), took_ms, proven (whether the memory
     /// use showed that it was this card), memory_rise (of every card: name,
     /// adapter, software, local_mb in its own memory, non_local_mb in the

@@ -233,7 +233,6 @@ pub struct Reads {
 /// and the answer stays until the program is started again. So a file that
 /// could not be opened gets a second look.
 fn held_add_on(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
-    let refuse = |why: String| Err(CpuReason::Fallback(why));
     // Opened before the check, so that nothing can change in between.
     let look = || ((reads.hold)(&reads.folder), (reads.addon)());
     let (mut held, mut state) = look();
@@ -242,59 +241,95 @@ fn held_add_on(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
         (reads.pause)();
         (held, state) = look();
     }
-    let in_use = |file: &str| refuse(format!("gpu add-on is in use by another program: {file}"));
-    let damaged = |file: &str| {
-        refuse(format!(
-            "gpu add-on is damaged: {file}, run crystalline gpu install"
-        ))
-    };
     match (state, held) {
-        (AddonState::Absent, _) => Err(CpuReason::NoAddon),
-        (AddonState::OtherVersion { .. }, _) => {
-            refuse("gpu add-on is for another version, run crystalline gpu install".to_string())
-        }
         (AddonState::Ready { dir }, Ok(held)) => Ok((dir, held)),
-        (AddonState::Ready { .. }, Err(not)) if not.in_use => in_use(not.file),
-        (AddonState::Ready { .. }, Err(not)) => damaged(not.file),
-        // The check could not read it for the same reason.
-        (
-            AddonState::Damaged {
-                problem: FileProblem::Unreadable(_),
-                ..
-            },
-            Err(not),
-        ) if not.in_use => in_use(not.file),
-        (AddonState::Damaged { file, .. }, _) => damaged(&file),
+        (AddonState::Ready { .. }, Err(not)) => Err(if not.in_use {
+            unreadable(not.file)
+        } else {
+            damaged(not.file)
+        }),
+        (state, _) => Err(addon_refusal(&state).unwrap_or(CpuReason::NoAddon)),
     }
+}
+
+fn unreadable(file: &str) -> CpuReason {
+    CpuReason::Fallback(format!(
+        "gpu add-on cannot be read now: {file}, maybe another program uses it, try again"
+    ))
+}
+
+fn damaged(file: &str) -> CpuReason {
+    CpuReason::Fallback(format!(
+        "gpu add-on is damaged: {file}, run crystalline gpu install"
+    ))
+}
+
+/// Why an add-on in this state is not loaded; `None` when it is complete.
+pub(crate) fn addon_refusal(state: &AddonState) -> Option<CpuReason> {
+    match state {
+        AddonState::Ready { .. } => None,
+        AddonState::Absent => Some(CpuReason::NoAddon),
+        AddonState::OtherVersion { .. } => Some(CpuReason::Fallback(
+            "gpu add-on is for another version, run crystalline gpu install".to_string(),
+        )),
+        AddonState::Damaged {
+            file,
+            problem: FileProblem::Unreadable(_),
+        } => Some(unreadable(file)),
+        AddonState::Damaged { file, .. } => Some(damaged(file)),
+    }
+}
+
+/// The path of the add-on's folder that the plug-in can read.
+fn readable_path(reads: &Reads, dir: &Path) -> Result<PathBuf, CpuReason> {
+    match load_path(dir, &reads.fits_code_page, &reads.short_path) {
+        LoadPath::AsIs(path) | LoadPath::Short(path) => Ok(path),
+        LoadPath::Unusable => Err(CpuReason::Fallback(format!(
+            "the add-on folder {} has letters that the graphics plug-in cannot read",
+            dir.display()
+        ))),
+    }
+}
+
+/// What the checks after the add-on's own state have against a load from
+/// `dir`, in their order. Each one is made only when its answer is taken, and
+/// none changes anything.
+pub(crate) fn refusals<'a>(
+    reads: &'a Reads,
+    dir: &'a Path,
+) -> impl Iterator<Item = CpuReason> + 'a {
+    type Check = fn(&Reads, &Path) -> Option<CpuReason>;
+    let checks: [Check; 3] = [
+        |reads, _| vc_runtime_problem(&reads.vc_file).map(CpuReason::Fallback),
+        |reads, _| {
+            (!telemetry_is_off(&reads.env)).then(|| {
+                CpuReason::Fallback(
+                    "telemetry could not be switched off, the add-on is not loaded".to_string(),
+                )
+            })
+        },
+        |reads, dir| readable_path(reads, dir).err(),
+    ];
+    checks
+        .into_iter()
+        .filter_map(move |check| check(reads, dir))
 }
 
 /// Runs every check that must pass before a DLL is loaded, and gives the
 /// folder to load from with its DLLs held open. The first check that fails is
 /// the reason, and the later ones are not asked.
 pub fn folder_to_load(reads: &Reads) -> Result<(PathBuf, Vec<File>), CpuReason> {
-    let refuse = |why: String| Err(CpuReason::Fallback(why));
     let (dir, held) = held_add_on(reads)?;
-    if let Some(why) = vc_runtime_problem(&reads.vc_file) {
-        return refuse(why);
+    if let Some(reason) = refusals(reads, &dir).next() {
+        return Err(reason);
     }
-    if !telemetry_is_off(&reads.env) {
-        return refuse("telemetry could not be switched off, the add-on is not loaded".to_string());
-    }
-    let path = match load_path(&dir, &reads.fits_code_page, &reads.short_path) {
-        LoadPath::AsIs(path) | LoadPath::Short(path) => path,
-        LoadPath::Unusable => {
-            return refuse(format!(
-                "the add-on folder {} has letters that the graphics plug-in cannot read",
-                dir.display()
-            ));
-        }
-    };
+    let path = readable_path(reads, &dir)?;
     // Last, because it holds for the rest of the process.
     if !(reads.only_system_dlls)() {
-        return refuse(
+        return Err(CpuReason::Fallback(
             "Windows could not be told to load other libraries from its own folder only"
                 .to_string(),
-        );
+        ));
     }
     Ok((path, held))
 }
@@ -649,7 +684,10 @@ mod tests {
             reads.addon = Box::new(move || state.clone());
             assert_eq!(
                 folder(&reads),
-                fallback("gpu add-on is in use by another program: dxcompiler.dll")
+                fallback(
+                    "gpu add-on cannot be read now: dxcompiler.dll, maybe another program uses \
+                     it, try again"
+                )
             );
             assert_eq!(*asked.borrow(), ["pause"]);
         }
