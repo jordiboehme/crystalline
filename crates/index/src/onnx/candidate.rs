@@ -1,0 +1,80 @@
+//! The way of a model to the graphics card, the same for every model.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+
+use super::gpu::{AddOn, CardGate, Checked, Gate, TokenModel};
+use crate::device::{Candidate, CpuReason, DeviceReport, failed_at_runtime, panic_text};
+use crate::error::IndexError;
+
+/// What a model asks for on its way to the card.
+pub(crate) struct Wanted<'a, F> {
+    /// The name it loads under.
+    pub(crate) what: &'a str,
+    /// The video memory the card must have, in megabytes.
+    pub(crate) need_mb: u64,
+    /// Finds its file and reads it to check it. Asked only when the gate is
+    /// open.
+    pub(crate) file: F,
+}
+
+/// The model on the graphics card, for the list of
+/// [`load_on_best`](crate::device::load_on_best), or why there is no way to
+/// it. Nothing for a model that gave up the card earlier in this process: the
+/// loader would skip the card, so it does not even ask.
+///
+/// Loads the add-on, asks `gate`, reads the model's file, and asks the gate
+/// again for what can have changed: the file is large, so it is read only
+/// when the gate is open, and that takes a while. Downloads nothing:
+/// `crystalline gpu install` brings the file. `check` gets the session and
+/// compares what it gives with the reference.
+///
+/// The candidate holds the open gate until its build ended, which includes
+/// the check, or until it is dropped.
+///
+/// A panic is a reason too. Out of here it would read as a corrupt cache, and
+/// the model would be deleted and downloaded again.
+pub(crate) fn candidate<'a, T>(
+    wanted: Wanted<'a, impl FnOnce() -> Result<PathBuf, CpuReason>>,
+    addon: impl FnOnce() -> Result<&'a dyn AddOn, CpuReason>,
+    gate: &'a Gate,
+    check: impl FnOnce(Box<dyn TokenModel>) -> Result<Checked<T>, IndexError> + 'a,
+) -> Option<Result<Candidate<'a, T>, CpuReason>> {
+    if failed_at_runtime(wanted.what).is_some() {
+        return None;
+    }
+    let find = AssertUnwindSafe(|| find(wanted, addon, gate, check));
+    Some(catch_unwind(find).unwrap_or_else(|payload| {
+        Err(CpuReason::Fallback(format!(
+            "looking for the graphics card panicked: {}",
+            panic_text(payload.as_ref())
+        )))
+    }))
+}
+
+fn find<'a, T>(
+    wanted: Wanted<'a, impl FnOnce() -> Result<PathBuf, CpuReason>>,
+    addon: impl FnOnce() -> Result<&'a dyn AddOn, CpuReason>,
+    gate: &'a Gate,
+    check: impl FnOnce(Box<dyn TokenModel>) -> Result<Checked<T>, IndexError> + 'a,
+) -> Result<Candidate<'a, T>, CpuReason> {
+    let Wanted {
+        what,
+        need_mb,
+        file,
+    } = wanted;
+    let addon = addon()?;
+    let open = match gate.open(addon, need_mb) {
+        CardGate::Open(open) => open,
+        CardGate::Closed(reason) => return Err(reason),
+    };
+    let file = file()?;
+    let open = open.ask_again(addon)?;
+    Ok(Candidate {
+        report: DeviceReport::webgpu(open.card.name.clone()),
+        build: Box::new(move || {
+            open.load(addon, what, &file, check)
+                .map_err(IndexError::Device)
+        }),
+    })
+}

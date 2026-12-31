@@ -108,10 +108,24 @@ fn vc(version: VcVersion) -> VcRuntime {
 }
 
 fn granite(state: OnnxFileState) -> ModelFile {
+    let model = crystalline_index::local_model("granite-embedding-97m-multilingual-r2").unwrap();
+    file_of(model.into(), "<models>/onnx/model.onnx", state)
+}
+
+/// The file of the contradiction model.
+fn deberta(state: OnnxFileState) -> ModelFile {
+    file_of(
+        nli_model(NliProfile::Full).into(),
+        "<models>/contradiction/onnx/model.onnx",
+        state,
+    )
+}
+
+fn file_of(model: AddOnModel<'static>, path: &str, state: OnnxFileState) -> ModelFile {
     ModelFile::File {
-        model: crystalline_index::local_model("granite-embedding-97m-multilingual-r2").unwrap(),
+        model,
         check: OnnxFileCheck {
-            path: PathBuf::from("<models>/onnx/model.onnx"),
+            path: PathBuf::from(path),
             state,
         },
         base_missing: false,
@@ -147,6 +161,8 @@ struct Fake {
     answer: Option<bool>,
     download: Result<Vec<u8>, &'static str>,
     model: RefCell<ModelFile>,
+    /// `None` while the contradiction check is off.
+    contradiction: RefCell<Option<ModelFile>>,
     model_download: Result<(), &'static str>,
     daemon: Cell<Runs>,
     can: BuildUse,
@@ -166,6 +182,7 @@ fn machine() -> Fake {
         answer: None,
         download: Ok(good_zip()),
         model: RefCell::new(granite(OnnxFileState::Missing)),
+        contradiction: RefCell::default(),
         model_download: Ok(()),
         daemon: Cell::new(Runs::No),
         can: FULL,
@@ -246,10 +263,20 @@ impl Machine for Fake {
     fn remove_other_versions(&self) -> std::io::Result<Vec<String>> {
         addon::remove_other_versions(self.state.path())
     }
-    async fn fetch_model_file(&self) -> anyhow::Result<()> {
-        self.did("fetch the model file");
+    async fn fetch_model_file(&self, model: AddOnModel<'static>) -> anyhow::Result<()> {
+        let embeds = matches!(model, AddOnModel::Embedding(_));
+        self.did(if embeds {
+            "fetch the model file"
+        } else {
+            "fetch the contradiction model file"
+        });
         self.model_download.map_err(anyhow::Error::msg)?;
-        self.model.replace(granite(OnnxFileState::Good));
+        if embeds {
+            self.model.replace(granite(OnnxFileState::Good));
+        } else {
+            self.contradiction
+                .replace(Some(deberta(OnnxFileState::Good)));
+        }
         Ok(())
     }
     fn has_model_files(&self) -> anyhow::Result<bool> {
@@ -300,8 +327,11 @@ impl Machine for Fake {
     fn examine(&self) -> Examination {
         addon::examine_with(&table(), self.state.path())
     }
-    fn model_file(&self) -> anyhow::Result<ModelFile> {
-        Ok(self.model.borrow().clone())
+    fn model_files(&self) -> anyhow::Result<ModelFiles> {
+        Ok(ModelFiles {
+            embedding: self.model.borrow().clone(),
+            contradiction: self.contradiction.borrow().clone(),
+        })
     }
     async fn daemon(&self) -> Daemon {
         match self.daemon.get() {
@@ -320,7 +350,7 @@ impl Machine for Fake {
         Ok(Facts {
             folder: addon::addon_dir(self.state.path()),
             addon: self.examine(),
-            model: self.model_file()?,
+            models: self.model_files()?,
             vc: self.vc.clone(),
             developer_mode: self.developer_mode,
             telemetry_off: true,
@@ -397,6 +427,162 @@ async fn install_brings_back_only_the_model_file_when_only_that_is_gone() {
     assert!(said.contains("Crystalline starts again"), "{said}");
 }
 
+/// `gpu remove` goes over this list, whatever the settings say now.
+#[test]
+fn every_model_that_has_a_file_for_the_add_on_is_in_the_list() {
+    let ids: Vec<&str> = every_model()
+        .filter(|model| model.onnx().is_some())
+        .map(AddOnModel::id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "granite-embedding-97m-multilingual-r2",
+            "mdeberta-v3-base-xnli-2mil7"
+        ]
+    );
+}
+
+/// Its file is large, so it comes only for somebody who uses the check, after
+/// its size was named.
+#[tokio::test]
+async fn install_brings_the_contradiction_file_only_while_the_check_is_on() {
+    let fake = machine();
+    install(&fake, None, true).await.unwrap();
+    let said = fake.said();
+    assert!(!said.contains("mdeberta"), "{said}");
+    assert!(
+        !fake
+            .done
+            .borrow()
+            .contains(&"fetch the contradiction model file")
+    );
+    assert!(
+        said.contains("Contradiction model file: not needed, evolve.contradictions is off"),
+        "{said}"
+    );
+
+    // The check was switched on later, and so the command runs again.
+    fake.contradiction
+        .replace(Some(deberta(OnnxFileState::Missing)));
+    fake.done.borrow_mut().clear();
+    fake.said.borrow_mut().clear();
+    let err = install(&fake, None, false).await.unwrap_err();
+    assert_eq!(exit_code(&err), Some(1));
+    assert!(fake.done.borrow().is_empty(), "nobody said yes");
+    let said = fake.said();
+    for words in [
+        "the file of the model mdeberta-v3-base-xnli-2mil7 for the add-on, about 1116 MB",
+        "The model files take about 2232 MB on the disk",
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+    install(&fake, None, true).await.unwrap();
+    assert_eq!(
+        *fake.done.borrow(),
+        ["fetch the contradiction model file", "stop"]
+    );
+}
+
+#[tokio::test]
+async fn install_names_every_download_of_both_models() {
+    let mut contradiction = deberta(OnnxFileState::Missing);
+    if let ModelFile::File { base_missing, .. } = &mut contradiction {
+        *base_missing = true;
+    }
+    let fake = Fake {
+        contradiction: RefCell::new(Some(contradiction)),
+        model_download: Err("no network"),
+        ..machine()
+    };
+    let said = format!("{:#}", install(&fake, None, true).await.unwrap_err());
+    // One that fails keeps nobody from the other.
+    for model in [
+        "granite-embedding-97m-multilingual-r2",
+        "mdeberta-v3-base-xnli-2mil7",
+    ] {
+        let words = format!("the file of the model {model} for the add-on is missing: no network");
+        assert!(said.contains(&words), "{said}");
+    }
+    let said = fake.said();
+    for words in [
+        "the model mdeberta-v3-base-xnli-2mil7, about 558 MB",
+        "about 390 MB",
+        // 390 + 558 + 1116, twice.
+        "take about 4128 MB on the disk",
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+}
+
+/// With the embeddings of a service the contradiction model can still run
+/// here.
+#[tokio::test]
+async fn one_model_is_enough_to_use_the_add_on() {
+    let fake = Fake {
+        model: RefCell::new(ModelFile::Remote),
+        contradiction: RefCell::new(Some(deberta(OnnxFileState::Missing))),
+        ..machine()
+    };
+    install(&fake, None, true).await.unwrap();
+    let said = fake.said();
+    assert!(
+        said.contains("The next start of Crystalline uses the add-on."),
+        "{said}"
+    );
+}
+
+/// The card must have room for both models, and the embedding model comes
+/// first.
+#[tokio::test]
+async fn status_says_which_card_each_model_gets() {
+    let mut small = laptop();
+    small[1]
+        .facts
+        .insert("DxgiVideoMemory".to_string(), "5955 MB".to_string());
+    for (devices, line, card) in [
+        (
+            laptop(),
+            "Card for the contradiction model: The dedicated card.",
+            json!("The dedicated card"),
+        ),
+        (
+            small,
+            "Card for the contradiction model: none, The dedicated card has 5955 MB of video \
+             memory, 6144 MB are needed",
+            Value::Null,
+        ),
+    ] {
+        let fake = Fake {
+            contradiction: RefCell::new(Some(deberta(OnnxFileState::Good))),
+            devices: Devices::Listed(devices),
+            ..installed()
+        };
+        status(&fake, false).await.unwrap();
+        let said = fake.said();
+        assert!(said.contains(line), "{said}");
+        assert!(
+            said.contains("Card for the embedding model: The dedicated card."),
+            "{said}"
+        );
+        assert!(said.contains("Contradiction model file: ok, "), "{said}");
+        fake.said.borrow_mut().clear();
+        status(&fake, true).await.unwrap();
+        let answer: Value = serde_json::from_str(&fake.said()).unwrap();
+        let choice = &answer["contradiction_choice"];
+        assert_eq!(choice["card"], card);
+        assert_eq!(choice["needed_memory_mb"], 6144);
+        assert_eq!(answer["choice"]["card"], "The dedicated card");
+        assert_eq!(answer["contradiction_model_file"]["state"], "ok");
+    }
+    let fake = installed();
+    status(&fake, true).await.unwrap();
+    let answer: Value = serde_json::from_str(&fake.said()).unwrap();
+    for name in ["contradiction_choice", "contradiction_model_file"] {
+        assert_eq!(answer.get(name), Some(&Value::Null), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn install_asks_and_a_no_changes_nothing() {
     for (answer, words) in [
@@ -465,10 +651,7 @@ async fn install_from_a_zip_needs_no_network() {
     // The add-on is in, and the missing model file is the error.
     let err = install(&fake, Some(&zip), true).await.unwrap_err();
     let said = format!("{err:#}");
-    assert!(
-        said.contains("the model file for the add-on is missing"),
-        "{said}"
-    );
+    assert!(said.contains("for the add-on is missing"), "{said}");
     assert!(said.contains("no network"), "{said}");
     assert!(fake.dll().is_file());
     assert!(!fake.done.borrow().contains(&"fetch the add-on"));

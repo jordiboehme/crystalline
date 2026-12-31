@@ -16,10 +16,10 @@ mod remote;
 #[cfg(feature = "bedrock-embeddings")]
 mod bedrock;
 #[cfg(feature = "local-embeddings")]
-mod local;
+pub(crate) mod local;
 #[cfg(feature = "local-embeddings")]
 mod modernbert;
-mod onnx_file;
+pub(crate) mod onnx_file;
 
 use std::path::PathBuf;
 
@@ -44,8 +44,8 @@ pub use models::{
 };
 
 pub use onnx_file::{
-    OnnxFileCheck, OnnxFileState, check_onnx_file, download_onnx_file, onnx_files_in_cache,
-    remove_onnx_file,
+    AddOnModel, OnnxFileCheck, OnnxFileState, check_onnx_file, download_onnx_file,
+    onnx_files_in_cache, remove_onnx_file,
 };
 
 /// How many chunks are embedded per provider call.

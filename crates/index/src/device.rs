@@ -306,7 +306,7 @@ pub(crate) const CONTRADICTION_MODEL: &str = "contradiction model";
 #[cfg(all(feature = "local-embeddings", test))]
 pub(crate) use loader::{Accelerator, load_with};
 #[cfg(feature = "local-embeddings")]
-pub(crate) use loader::{Candidate, candle_candidate, load_on_best, load_on_best_device};
+pub(crate) use loader::{Candidate, candle_candidate, load_on_best};
 /// For the models that the GPU add-on can run.
 #[cfg(all(
     feature = "local-embeddings",
@@ -592,17 +592,6 @@ mod loader {
         report
     }
 
-    /// [`load_on_best`] for candle alone: the accelerator when one is usable,
-    /// the CPU otherwise. A model that already failed on the GPU at runtime in
-    /// this process loads on the CPU without the GPU being opened.
-    pub(crate) fn load_on_best_device<T>(
-        what: &str,
-        build: impl Fn(&Device) -> Result<T>,
-        warm: impl Fn(&T) -> Result<()>,
-    ) -> Result<(T, DeviceReport)> {
-        load_with(what, accelerator_for(what), build, warm)
-    }
-
     /// The accelerator for this model, which is not opened again when the
     /// model already failed on it.
     fn accelerator_for(what: &str) -> Accelerator {
@@ -621,8 +610,9 @@ mod loader {
         accelerator_for(what).with_candle(build)
     }
 
-    /// [`load_on_best_device`] with the accelerator handed in: the seam the
-    /// fallback tests drive.
+    /// [`load_on_best`] for candle alone, with the accelerator handed in: the
+    /// seam the fallback tests drive.
+    #[cfg(test)]
     pub(crate) fn load_with<T>(
         what: &str,
         accelerator: Accelerator,

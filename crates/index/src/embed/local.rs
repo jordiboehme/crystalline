@@ -22,9 +22,8 @@
 //! does the same, because it reads weights that a load on a graphics card
 //! never opened.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use candle_core::{DType, Device, Tensor};
@@ -47,6 +46,7 @@ use crate::device::{
     load_on_best,
 };
 use crate::error::{IndexError, Result};
+use crate::heal::{Heal, build_or_heal};
 use crate::hub::{HubFiles, HubRepo, cache_client, ensure_files, models_cache_dir, pad_id, read};
 
 /// The model's maximum input length in tokens. Both table entries truncate
@@ -467,70 +467,18 @@ fn slot(
     )
 }
 
-/// Whether the weights are what the Hub sent: the cache names the content of
-/// a large file by its SHA-256. `false` when that cannot be told.
-fn weights_are_intact(files: &HubFiles, cache_dir: &Path, model: &LocalModel) -> bool {
-    let blobs = cache_dir.join(model.cache_dir_name()).join("blobs");
-    let digest = files
-        .weights()
-        .ok()
-        .and_then(|path| super::models::sha256_file(path));
-    digest.is_some_and(|name| blobs.join(name).is_file())
-}
-
-/// What a later build needs to download the pinned snapshot again. Only for a
-/// slot that was loaded from that snapshot: an older one is never removed.
-struct Heal {
-    client: HFClient,
-    cache_dir: PathBuf,
-    runtime: tokio::runtime::Handle,
-    /// One download for each load of the model.
-    done: AtomicBool,
-}
-
-impl Heal {
-    fn new(client: &HFClient, cache_dir: &Path) -> Heal {
-        Heal {
-            client: client.clone(),
-            cache_dir: cache_dir.to_path_buf(),
-            runtime: tokio::runtime::Handle::current(),
-            done: AtomicBool::new(false),
-        }
-    }
-}
-
 /// The encoder on the CPU after its GPU failed. A graphics card has its own
-/// file of the model, so nobody may have read these weights yet. When they do
-/// not load, the pinned snapshot is removed and fetched again once, as in
-/// [`load_pinned`]. Weights that are as the Hub sent them stay: the load then
-/// failed for another reason, such as too little memory. Runs on a blocking
-/// thread.
+/// file of the model, so nobody may have read these weights yet: with `heal`
+/// damaged ones are downloaded again once, as in [`load_pinned`].
 fn rebuild(
     files: &HubFiles,
     config_text: &str,
     model: &'static LocalModel,
     heal: Option<&Heal>,
 ) -> Result<Encoder> {
-    let build = |files: &HubFiles| build_encoder(files, config_text, model, &Device::Cpu);
-    let first = match build(files) {
-        Ok(encoder) => return Ok(encoder),
-        Err(error) => error,
-    };
-    let Some(heal) = heal else {
-        return Err(first);
-    };
-    if weights_are_intact(files, &heal.cache_dir, model) || heal.done.swap(true, Ordering::SeqCst) {
-        return Err(first);
-    }
-    tracing::warn!(
-        model = model.id,
-        error = %first,
-        "the embedding model failed to load on the CPU; downloading it again once"
-    );
-    let user_dir = config::models_dir_is_user_provided();
-    remove_failed_pinned_snapshot(&heal.cache_dir, model, user_dir);
-    let fetch = ensure_files_with(&heal.client, &heal.cache_dir, model, true);
-    build(&heal.runtime.block_on(fetch)?)
+    build_or_heal(files, &model.pinned(), &hub_repo(model), heal, |files| {
+        build_encoder(files, config_text, model, &Device::Cpu)
+    })
 }
 
 /// The encoder from the first of these ways that works, or from `last`, and
@@ -710,7 +658,7 @@ where
 /// stays within `budget`. A row that alone exceeds the budget (only possible
 /// with a budget under one full-length row) gets a pass of its own, so every
 /// row is embedded.
-fn plan_passes(lengths: &[usize], budget: usize) -> Vec<Vec<usize>> {
+pub(crate) fn plan_passes(lengths: &[usize], budget: usize) -> Vec<Vec<usize>> {
     let mut order: Vec<usize> = (0..lengths.len()).collect();
     order.sort_by_key(|&i| lengths[i]);
     let mut passes: Vec<Vec<usize>> = Vec::new();
@@ -798,13 +746,11 @@ fn normalize_l2(v: &Tensor) -> candle_core::Result<Tensor> {
 /// The model through ONNX Runtime from the GPU add-on.
 #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
 mod onnx {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use super::*;
-    use crate::device::{failed_at_runtime, panic_text};
-    use crate::embed::models::{OnnxFile, sha256_file};
+    use crate::embed::onnx_file::onnx_file;
+    use crate::onnx::candidate::Wanted;
     use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
-    use crate::onnx::gpu::{AddOn, CardGate, Checked, Gate, TokenModel};
+    use crate::onnx::gpu::{AddOn, Checked, Gate, TokenModel};
     use crate::onnx::parity::{Row, larger, largest_difference, wrong_vectors};
 
     /// [`ATTENTION_BUDGET`] on a graphics card, which wants more work at once:
@@ -835,22 +781,9 @@ mod onnx {
         first_that_works(what, card.into_iter().chain(candle), last)
     }
 
-    /// The model on the graphics card, for the list of [`load_on_best`], or
-    /// why there is no way to it. Nothing at all for a model that is not for
-    /// the add-on.
-    ///
-    /// Loads the add-on, asks `gate`, reads the model's file, and asks the
-    /// gate again for what can have changed: the file is large, so it is read
-    /// only when the gate is open, and that takes a while. Downloads nothing:
-    /// `crystalline gpu install` brings the file. A model that gave up the
-    /// card earlier in this process does not ask at all, because the loader
-    /// would skip the card.
-    ///
-    /// The candidate holds the open gate until its build ended, which includes
-    /// the check, or until it is dropped.
-    ///
-    /// A panic is a reason too. Out of here it would read as a corrupt cache,
-    /// and the model would be deleted and downloaded again.
+    /// The model on the graphics card, or why there is no way to it, see
+    /// [`candidate`](crate::onnx::candidate::candidate). Nothing at all for a
+    /// model that is not for the add-on.
     pub(super) fn candidate<'a>(
         what: &'a str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
@@ -858,38 +791,13 @@ mod onnx {
         source: Source<'a>,
     ) -> Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>> {
         let onnx = source.model.onnx.as_ref()?;
-        if failed_at_runtime(what).is_some() {
-            return None;
-        }
-        let find = AssertUnwindSafe(|| find(what, addon, gate, source, onnx));
-        Some(catch_unwind(find).unwrap_or_else(|payload| {
-            Err(CpuReason::Fallback(format!(
-                "looking for the graphics card panicked: {}",
-                panic_text(payload.as_ref())
-            )))
-        }))
-    }
-
-    fn find<'a>(
-        what: &'a str,
-        addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
-        gate: &'a Gate,
-        source: Source<'a>,
-        onnx: &OnnxFile,
-    ) -> std::result::Result<Candidate<'a, Encoder>, CpuReason> {
-        let addon = addon()?;
-        let open = match gate.open(addon, EMBEDDING_CARD_MEMORY_MB) {
-            CardGate::Open(open) => open,
-            CardGate::Closed(reason) => return Err(reason),
+        let wanted = Wanted {
+            what,
+            need_mb: EMBEDDING_CARD_MEMORY_MB,
+            file: || onnx_file(source.files, onnx),
         };
-        let file = model_file(source.files, onnx)?;
-        let open = open.ask_again(addon)?;
-        Ok(Candidate {
-            report: DeviceReport::webgpu(open.card.name.clone()),
-            build: Box::new(move || {
-                open.load(addon, what, &file, |session| check(session, source))
-                    .map_err(IndexError::Device)
-            }),
+        crate::onnx::candidate::candidate(wanted, addon, gate, move |session| {
+            check(session, source)
         })
     }
 
@@ -912,25 +820,6 @@ mod onnx {
             difference,
             wrong: wrong_vectors(difference),
         })
-    }
-
-    /// The model's file for ONNX Runtime beside its other files, when it is
-    /// there with the pinned content.
-    pub(super) fn model_file(
-        files: &HubFiles,
-        onnx: &OnnxFile,
-    ) -> std::result::Result<std::path::PathBuf, CpuReason> {
-        files
-            .snapshot_dir()
-            .ok()
-            .map(|dir| dir.join(onnx.path))
-            .filter(|path| sha256_file(path).as_deref() == Some(onnx.sha256))
-            .ok_or_else(|| {
-                CpuReason::Fallback(
-                    "the model file for the add-on is missing, run crystalline gpu install"
-                        .to_string(),
-                )
-            })
     }
 
     /// One pass: the same ids and mask as candle gets, and the same vectors
@@ -982,7 +871,7 @@ mod onnx {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::path::Path;
@@ -1121,7 +1010,7 @@ mod tests {
     /// An hf-hub client on `cache`, whose every network call goes to
     /// `endpoint`: a listener the test controls, so a request is seen rather
     /// than answered by the real Hub.
-    fn test_client(cache: &Path, endpoint: &str) -> HFClient {
+    pub(crate) fn test_client(cache: &Path, endpoint: &str) -> HFClient {
         HFClient::builder()
             .cache_dir(cache.to_path_buf())
             .endpoint(endpoint)
@@ -1641,7 +1530,7 @@ mod tests {
     }
 
     /// [`serving_hub`] with the content of each file by its name.
-    fn serving_hub_with(
+    pub(crate) fn serving_hub_with(
         revision: &'static str,
         content: impl Fn(&str) -> Vec<u8> + Send + 'static,
     ) -> (String, Arc<AtomicU64>) {
@@ -2466,7 +2355,7 @@ mod tests {
         #[test]
         #[ignore = "needs the GPU add-on and the model's 390 MB file"]
         fn granite_parity_holds_through_onnx_runtime_on_the_cpu() {
-            use super::super::{Loaded, check_files, load_tokenizer, onnx};
+            use super::super::{Loaded, check_files, load_tokenizer};
             use crate::onnx::runtime::tests::with_the_add_on;
             use crate::onnx::session::OnnxModel;
 
@@ -2494,7 +2383,8 @@ mod tests {
                 let cache = crate::hub::models_cache_dir().unwrap();
                 let files = HubFiles::from_snapshot(&cache, &hub_repo(granite), granite.revision);
                 let config_text = check_files(&files, granite).unwrap();
-                let file = onnx::model_file(&files, &granite.onnx.unwrap()).unwrap();
+                let file =
+                    crate::embed::onnx_file::onnx_file(&files, &granite.onnx.unwrap()).unwrap();
                 let encoder = Encoder {
                     loaded: Loaded::Onnx(Box::new(OnnxModel::on_cpu(runtime, &file, 4).unwrap())),
                     tokenizer: load_tokenizer(&files, &config_text).unwrap(),

@@ -14,7 +14,7 @@ use ort::session::{Session, SessionInputValue};
 use ort::value::TensorRef;
 
 use super::card::{Card, ListedDevice, WEBGPU_PROVIDER};
-use super::gpu::{AddOn, Output, TRUST_PICK_ENV, TokenModel};
+use super::gpu::{AddOn, Output, TRUST_PICK_ENV, TokenModel, lists_for};
 use super::guard::DeveloperMode;
 use super::proof::AdapterUse;
 use super::runtime::{Runtime, adapter_use, card_opens, with_no_error_dialogs};
@@ -136,14 +136,7 @@ impl TokenModel for OnnxModel {
         len: usize,
     ) -> Result<Output, String> {
         let mut inputs: Vec<(&str, SessionInputValue<'_>)> = Vec::new();
-        for name in &self.inputs {
-            let list = match name.as_str() {
-                "input_ids" => Some(ids),
-                "attention_mask" => Some(mask),
-                "token_type_ids" => token_types,
-                _ => None,
-            }
-            .ok_or_else(|| format!("nothing to give to the model's input {name}"))?;
+        for (name, list) in lists_for(&self.inputs, ids, mask, token_types)? {
             let tensor = TensorRef::from_array_view(([rows, len], list)).map_err(text)?;
             inputs.push((name, tensor.into()));
         }

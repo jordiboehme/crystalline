@@ -33,19 +33,79 @@ pub(crate) fn embedding_reference() -> &'static [Vec<Row>] {
     &*REFERENCE
 }
 
+/// How far a logit of the contradiction model from the card may be from the
+/// reference. A real card was off by 1.3e-5.
+pub(crate) const CARD_LOGIT_LIMIT: f32 = 1e-3;
+
+/// A pair of lines and the logits it must give.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Pair {
+    pub(crate) label: String,
+    pub(crate) premise: String,
+    pub(crate) hypothesis: String,
+    pub(crate) logits: Vec<f32>,
+}
+
+/// The pairs a card must score: a contradiction, an unrelated pair and the
+/// same fact twice, three on both sides of the line of a finding and near it,
+/// and two long ones, because a card runs long rows with other shaders.
+const CARD_PAIRS: [&str; 8] = [
+    "en-version",
+    "en-unrelated",
+    "mixed-same",
+    "en-entity",
+    "de-number",
+    "de-compound",
+    "en-long",
+    "de-long-cut",
+];
+
+/// The reference of the contradiction model for a load on a card.
+pub(crate) fn contradiction_reference() -> &'static [Pair] {
+    static REFERENCE: LazyLock<Vec<Pair>> = LazyLock::new(|| {
+        let mut pairs = every_pair();
+        pairs.retain(|pair| CARD_PAIRS.contains(&pair.label.as_str()));
+        pairs
+    });
+    &REFERENCE
+}
+
+/// Every pair of the reference file.
+pub(crate) fn every_pair() -> Vec<Pair> {
+    #[derive(Deserialize)]
+    struct Fixture {
+        pairs: Vec<Pair>,
+    }
+    let text = include_str!("../../tests/fixtures/nli-parity-mdeberta-v3-base-xnli-2mil7.json");
+    let fixture: Fixture = serde_json::from_str(text).expect("the file is part of us");
+    fixture.pairs
+}
+
 /// The largest difference between a number of the vectors and of the
 /// reference. It is infinite when they do not have the same size, and no
 /// number when one of them is none.
 pub(crate) fn largest_difference(vectors: &[Vec<f32>], reference: &[Row]) -> f32 {
+    difference(vectors, reference.iter().map(|row| &row.vector))
+}
+
+/// [`largest_difference`] for the logits of the contradiction model.
+pub(crate) fn largest_logit_difference(logits: &[Vec<f32>], reference: &[Pair]) -> f32 {
+    difference(logits, reference.iter().map(|pair| &pair.logits))
+}
+
+fn difference<'a>(
+    vectors: &[Vec<f32>],
+    reference: impl ExactSizeIterator<Item = &'a Vec<f32>> + Clone,
+) -> f32 {
     let same_size = vectors.len() == reference.len()
         && vectors
             .iter()
-            .zip(reference)
-            .all(|(vector, row)| vector.len() == row.vector.len());
+            .zip(reference.clone())
+            .all(|(vector, row)| vector.len() == row.len());
     if !same_size {
         return f32::INFINITY;
     }
-    let expected = reference.iter().flat_map(|row| &row.vector);
+    let expected = reference.flatten();
     vectors
         .iter()
         .flatten()
@@ -64,6 +124,29 @@ pub(crate) fn larger(a: f32, b: f32) -> f32 {
 pub(crate) fn wrong_vectors(difference: f32) -> Option<String> {
     let good = difference <= CARD_VECTOR_LIMIT;
     (!good).then(|| format!("webgpu vectors differ by {difference:.1e}"))
+}
+
+/// What to say about logits that differ this much from their reference, or
+/// `None` when they are good. They are not when a pair is on the other side
+/// of `line` than its reference either: `score` makes its score of its logits.
+pub(crate) fn wrong_logits(
+    logits: &[Vec<f32>],
+    reference: &[Pair],
+    score: impl Fn(&[f32]) -> f32,
+    line: f32,
+) -> Option<String> {
+    let difference = largest_logit_difference(logits, reference);
+    let good = difference <= CARD_LOGIT_LIMIT;
+    if !good {
+        return Some(format!("webgpu logits differ by {difference:.1e}"));
+    }
+    let changed = logits
+        .iter()
+        .zip(reference)
+        .any(|(row, pair)| (score(row) >= line) != (score(&pair.logits) >= line));
+    changed.then(|| {
+        format!("webgpu logits differ by {difference:.1e}, and a pair changed sides at {line}")
+    })
 }
 
 #[cfg(test)]
@@ -128,5 +211,67 @@ mod tests {
         for row in short.iter().chain(long) {
             assert_eq!(row.vector.len(), 384);
         }
+    }
+
+    fn pairs(logits: &[[f32; 3]]) -> Vec<Pair> {
+        let pair = |row: &[f32; 3]| Pair {
+            label: String::new(),
+            premise: String::new(),
+            hypothesis: String::new(),
+            logits: row.to_vec(),
+        };
+        logits.iter().map(pair).collect()
+    }
+
+    /// The last logit is the score.
+    fn last(row: &[f32]) -> f32 {
+        row[2]
+    }
+
+    #[test]
+    fn the_load_check_refuses_logits_too_far_off() {
+        let reference = pairs(&[[1.0, 2.0, 0.5], [3.0, -1.0, 0.99]]);
+        let check = |by: f32| {
+            let logits = [vec![1.0, 2.0, 0.5], vec![3.0 + by, -1.0, 0.99]];
+            wrong_logits(&logits, &reference, last, 0.95)
+        };
+        assert_eq!(check(0.0), None);
+        assert_eq!(check(-0.0009), None);
+        assert_eq!(
+            check(0.0126).as_deref(),
+            Some("webgpu logits differ by 1.3e-2")
+        );
+        assert_eq!(
+            check(f32::NAN).as_deref(),
+            Some("webgpu logits differ by NaN")
+        );
+        let short = [vec![1.0, 2.0, 0.5]];
+        assert!(wrong_logits(&short, &reference, last, 0.95).is_some());
+    }
+
+    #[test]
+    fn the_load_check_refuses_a_pair_that_changed_sides() {
+        let reference = pairs(&[[0.0, 0.0, 0.9502], [0.0, 0.0, 0.9498]]);
+        let check = |scores: [f32; 2]| {
+            let logits = scores.map(|score| vec![0.0, 0.0, score]);
+            wrong_logits(&logits, &reference, last, 0.95)
+        };
+        assert_eq!(check([0.9508, 0.949]), None);
+        for scores in [[0.9499, 0.9498], [0.9502, 0.9501]] {
+            let why = check(scores).unwrap();
+            assert!(why.contains("a pair changed sides at 0.95"), "{why}");
+            assert!(why.starts_with("webgpu logits differ by "), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_contradiction_reference_has_eight_pairs_short_and_long() {
+        let pairs = contradiction_reference();
+        assert_eq!(pairs.len(), 8);
+        assert_eq!(every_pair().len(), 21);
+        assert!(pairs.iter().all(|pair| pair.logits.len() == 3));
+        let characters = |pair: &Pair| pair.premise.len() + pair.hypothesis.len();
+        assert!(pairs.iter().any(|pair| characters(pair) < 60));
+        assert!(pairs.iter().any(|pair| characters(pair) > 2000));
     }
 }

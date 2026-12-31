@@ -3,8 +3,8 @@
 //! nothing about Windows. On another system the answers say so.
 
 use crate::device::CpuReason;
-pub use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
 use crate::onnx::card::ListedDevice;
+pub use crate::onnx::card::{CONTRADICTION_CARD_MEMORY_MB, EMBEDDING_CARD_MEMORY_MB};
 use crate::onnx::guard::{self, DeveloperMode, VcFile};
 use crate::onnx::proof::CARD_CAN_BE_PROVEN;
 

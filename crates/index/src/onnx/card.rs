@@ -15,6 +15,20 @@ pub const WEBGPU_PROVIDER: &str = "WebGpuExecutionProvider";
 /// The video memory a card must have for the embedding model, in megabytes.
 pub const EMBEDDING_CARD_MEMORY_MB: u64 = 2048;
 
+/// The video memory the contradiction model takes for itself, in megabytes.
+/// Its file is 1,116 MB of numbers, all of which go on the card. With candle
+/// it was measured at 1.8 GB loaded and 3.2 GB while it scored 16 of the
+/// longest pairs at once, eight times what one pass on a card holds. The rest
+/// is for the screen and for a runtime that keeps its buffers.
+const CONTRADICTION_MODEL_MEMORY_MB: u64 = 4096;
+
+/// The video memory a card must have for the contradiction model, in
+/// megabytes: its own and that of the embedding model beside it. Every search
+/// needs the embedding model, so its part stays free whichever model loads
+/// first. A card of 4 or 6 GB runs the embedding model alone.
+pub const CONTRADICTION_CARD_MEMORY_MB: u64 =
+    EMBEDDING_CARD_MEMORY_MB + CONTRADICTION_MODEL_MEMORY_MB;
+
 /// One device of the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedDevice {

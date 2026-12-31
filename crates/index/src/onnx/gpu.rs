@@ -70,6 +70,30 @@ pub(crate) trait TokenModel: Send + Sync {
     ) -> Result<Output, String>;
 }
 
+/// The list for each input that the model names, in the model's order. A list
+/// it does not name is left out, and an input without a list is an error.
+#[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
+pub(crate) fn lists_for<'a, 'l>(
+    inputs: &'a [String],
+    ids: &'l [i64],
+    mask: &'l [i64],
+    token_types: Option<&'l [i64]>,
+) -> Result<Vec<(&'a str, &'l [i64])>, String> {
+    inputs
+        .iter()
+        .map(|name| {
+            let list = match name.as_str() {
+                "input_ids" => Some(ids),
+                "attention_mask" => Some(mask),
+                "token_type_ids" => token_types,
+                _ => None,
+            };
+            list.map(|list| (name.as_str(), list))
+                .ok_or_else(|| format!("nothing to give to the model's input {name}"))
+        })
+        .collect()
+}
+
 /// What a load needs from the add-on. The loaded runtime is the real one, and
 /// a test's own shows which questions are asked, in which order.
 pub(crate) trait AddOn {
@@ -644,6 +668,11 @@ pub(crate) mod tests {
     #[derive(Clone, Default)]
     pub(crate) struct Recorder {
         pub(crate) runs: Arc<Mutex<Vec<Run>>>,
+        /// The token types of every run.
+        pub(crate) types: Arc<Mutex<Vec<Option<Vec<i64>>>>>,
+        /// Answers as a classifier with three labels: two zeros and the id of
+        /// the row's first token.
+        pub(crate) classifies: bool,
         /// The output is no number any more.
         pub(crate) broken: Arc<AtomicBool>,
         /// A gate to look at in every run, and whether it was free.
@@ -656,14 +685,22 @@ pub(crate) mod tests {
             &self,
             ids: &[i64],
             mask: &[i64],
-            _token_types: Option<&[i64]>,
+            token_types: Option<&[i64]>,
             rows: usize,
             len: usize,
         ) -> Result<Output, String> {
             let run = (ids.to_vec(), mask.to_vec(), rows, len);
             self.runs.lock().unwrap().push(run);
+            let types = token_types.map(<[i64]>::to_vec);
+            self.types.lock().unwrap().push(types);
             let free = self.gate.map(|gate| is_free(gate));
             self.gate_was_free.lock().unwrap().extend(free);
+            if self.classifies {
+                let broken = self.broken.load(Ordering::Relaxed);
+                let score = |row: &[i64]| if broken { f32::NAN } else { row[0] as f32 };
+                let numbers = ids.chunks(len).flat_map(|row| [0.0, 0.0, score(row)]);
+                return Ok((vec![rows, 3], numbers.collect()));
+            }
             if self.broken.load(Ordering::Relaxed) {
                 return Ok((vec![rows, len, 2], vec![f32::NAN; rows * len * 2]));
             }
@@ -999,9 +1036,58 @@ pub(crate) mod tests {
         assert!(is_free(&gate));
     }
 
-    /// Loads a model through the gate the way `embed/local.rs` does, and runs
+    #[test]
+    fn a_model_without_token_type_input_gets_none() {
+        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let (ids, mask, types) = ([3, 4], [1, 1], [0, 1]);
+        let two = names(&["attention_mask", "input_ids"]);
+        assert_eq!(
+            lists_for(&two, &ids, &mask, Some(&types)).unwrap(),
+            [("attention_mask", &mask[..]), ("input_ids", &ids[..])]
+        );
+        let three = names(&["input_ids", "token_type_ids", "attention_mask"]);
+        assert_eq!(
+            lists_for(&three, &ids, &mask, Some(&types)).unwrap()[1],
+            ("token_type_ids", &types[..])
+        );
+        // An input that nobody fills is an error and no guess.
+        for (inputs, name) in [(three, "token_type_ids"), (names(&["pixels"]), "pixels")] {
+            assert_eq!(
+                lists_for(&inputs, &ids, &mask, None).unwrap_err(),
+                format!("nothing to give to the model's input {name}")
+            );
+        }
+    }
+
+    /// Cards say a little less than their size. A card for both models takes
+    /// both, and a smaller one keeps its memory for the embedding model.
+    #[test]
+    fn a_small_card_is_kept_for_the_embedding_model() {
+        use crate::onnx::card::{CONTRADICTION_CARD_MEMORY_MB, EMBEDDING_CARD_MEMORY_MB};
+        for (memory_mb, embedding, contradiction) in [
+            (1_990, false, false),
+            (3_980, true, false),
+            (5_955, true, false),
+            (7_956, true, true),
+        ] {
+            let gate = Gate::new();
+            let addon = FakeAddOn {
+                devices: vec![dedicated("A Card", 7, memory_mb)],
+                ..FakeAddOn::default()
+            };
+            // The order makes no difference.
+            for _ in 0..2 {
+                let nli = answer(&gate, &addon, CONTRADICTION_CARD_MEMORY_MB);
+                assert_eq!(nli.is_ok(), contradiction, "{memory_mb}: {nli:?}");
+                let embeds = answer(&gate, &addon, EMBEDDING_CARD_MEMORY_MB);
+                assert_eq!(embeds.is_ok(), embedding, "{memory_mb}: {embeds:?}");
+            }
+        }
+    }
+
+    /// Loads a model through the gate the way `candidate.rs` does, and runs
     /// it once. The numbers are off by `difference`, and more than 1 is wrong.
-    fn load(
+    pub(crate) fn load(
         what: &str,
         gate: &Gate,
         addon: &FakeAddOn,

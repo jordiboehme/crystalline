@@ -1,4 +1,4 @@
-//! The file of an embedding model for ONNX Runtime, as `crystalline gpu` sees
+//! The file of a model for ONNX Runtime, as `crystalline gpu` sees
 //! it: is it there, fetch it, remove it.
 //!
 //! The loader only looks: it takes the file from beside the model files it
@@ -8,8 +8,72 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::models::{LocalModel, SnapshotChoice, choose_snapshot, hub_dir_name, sha256_file};
+use super::models::{
+    LocalModel, OnnxFile, SnapshotChoice, choose_snapshot, hub_dir_name, sha256_file,
+};
 use crate::error::Result;
+use crate::nli::NliModel;
+
+/// A model that the add-on may have a file for.
+#[derive(Debug, Clone, Copy)]
+pub enum AddOnModel<'a> {
+    /// The embedding model.
+    Embedding(&'a LocalModel),
+    /// The model of the contradiction check.
+    Contradiction(&'a NliModel),
+}
+
+impl<'a> From<&'a LocalModel> for AddOnModel<'a> {
+    fn from(model: &'a LocalModel) -> Self {
+        AddOnModel::Embedding(model)
+    }
+}
+
+impl<'a> From<&'a NliModel> for AddOnModel<'a> {
+    fn from(model: &'a NliModel) -> Self {
+        AddOnModel::Contradiction(model)
+    }
+}
+
+impl AddOnModel<'_> {
+    /// The short id of the model.
+    pub fn id(self) -> &'static str {
+        match self {
+            AddOnModel::Embedding(model) => model.id,
+            AddOnModel::Contradiction(model) => model.id,
+        }
+    }
+
+    /// The approximate download of the model's own files, in megabytes.
+    pub fn download_mb(self) -> u64 {
+        match self {
+            AddOnModel::Embedding(model) => model.download_mb,
+            AddOnModel::Contradiction(model) => model.download_mb,
+        }
+    }
+
+    /// Its file for the add-on, when it has one.
+    pub fn onnx(self) -> Option<OnnxFile> {
+        match self {
+            AddOnModel::Embedding(model) => model.onnx,
+            AddOnModel::Contradiction(model) => model.onnx,
+        }
+    }
+
+    fn repo(self) -> &'static str {
+        match self {
+            AddOnModel::Embedding(model) => model.repo,
+            AddOnModel::Contradiction(model) => model.repo,
+        }
+    }
+
+    fn revision(self) -> &'static str {
+        match self {
+            AddOnModel::Embedding(model) => model.revision,
+            AddOnModel::Contradiction(model) => model.revision,
+        }
+    }
+}
 
 /// What [`check_onnx_file`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,28 +98,57 @@ pub struct OnnxFileCheck {
     pub state: OnnxFileState,
 }
 
-fn snapshot_file(models_dir: &Path, model: &LocalModel, commit: &str, file: &str) -> PathBuf {
+fn snapshot_file(models_dir: &Path, repo: &str, commit: &str, file: &str) -> PathBuf {
     models_dir
-        .join(hub_dir_name(model.repo))
+        .join(hub_dir_name(repo))
         .join("snapshots")
         .join(commit)
         .join(file)
 }
 
+/// The model's file for ONNX Runtime beside the files a load reads, when it is
+/// there with the pinned content.
+#[cfg(all(
+    feature = "local-embeddings",
+    any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
+))]
+pub(crate) fn onnx_file(
+    files: &crate::hub::HubFiles,
+    onnx: &OnnxFile,
+) -> std::result::Result<PathBuf, crate::device::CpuReason> {
+    let there = files.snapshot_dir().ok().map(|dir| dir.join(onnx.path));
+    there
+        .filter(|path| sha256_file(path).as_deref() == Some(onnx.sha256))
+        .ok_or_else(|| {
+            crate::device::CpuReason::Fallback(
+                "the model file for the add-on is missing, run crystalline gpu install".to_string(),
+            )
+        })
+}
+
 /// Looks for the model's file and reads it whole to check its digest, which
 /// takes about a second. `None` for a model that has no such file. No network.
-pub fn check_onnx_file(models_dir: &Path, model: &LocalModel) -> Option<OnnxFileCheck> {
-    let onnx = model.onnx.as_ref()?;
-    let (commit, older) = match choose_snapshot(models_dir, model) {
+pub fn check_onnx_file<'a>(
+    models_dir: &Path,
+    model: impl Into<AddOnModel<'a>>,
+) -> Option<OnnxFileCheck> {
+    let model = model.into();
+    let onnx = model.onnx()?;
+    let choice = match model {
+        AddOnModel::Embedding(model) => choose_snapshot(models_dir, model),
+        // Its loader takes the pinned commit and never an older one.
+        AddOnModel::Contradiction(_) => SnapshotChoice::Missing,
+    };
+    let (commit, older) = match choice {
         SnapshotChoice::Older {
             commit,
             pinned_differs,
         } => (commit, pinned_differs),
         SnapshotChoice::Pinned { .. } | SnapshotChoice::Missing => {
-            (model.revision.to_string(), false)
+            (model.revision().to_string(), false)
         }
     };
-    let path = snapshot_file(models_dir, model, &commit, onnx.path);
+    let path = snapshot_file(models_dir, model.repo(), &commit, onnx.path);
     let state = if older {
         OnnxFileState::OlderModel
     } else if !path.is_file() {
@@ -72,23 +165,34 @@ pub fn check_onnx_file(models_dir: &Path, model: &LocalModel) -> Option<OnnxFile
 /// the usual notice and progress line, and returns where it is. A file that is
 /// there already is not fetched again, whatever its content: remove a bad one
 /// first. The model's own files are not part of it.
-pub async fn download_onnx_file(models_dir: &Path, model: &'static LocalModel) -> Result<PathBuf> {
+pub async fn download_onnx_file(
+    models_dir: &Path,
+    model: impl Into<AddOnModel<'static>>,
+) -> Result<PathBuf> {
+    let model = model.into();
     #[cfg(feature = "local-embeddings")]
     {
         use crate::error::IndexError;
         use crate::hub::{HubRepo, ensure_files};
-        let Some(onnx) = &model.onnx else {
-            return Err(IndexError::Embedding(format!(
+        let onnx: &'static OnnxFile = match model {
+            AddOnModel::Embedding(model) => model.onnx.as_ref(),
+            AddOnModel::Contradiction(model) => model.onnx.as_ref(),
+        }
+        .ok_or_else(|| {
+            IndexError::Embedding(format!(
                 "the model {} has no file for the GPU add-on",
-                model.id
-            )));
-        };
+                model.id()
+            ))
+        })?;
         let repo = HubRepo {
-            repo: model.repo,
-            revision: model.revision,
+            repo: model.repo(),
+            revision: model.revision(),
             files: std::slice::from_ref(&onnx.path),
             download_mb: onnx.download_mb,
-            what: "GPU file of the embedding model",
+            what: match model {
+                AddOnModel::Embedding(_) => "GPU file of the embedding model",
+                AddOnModel::Contradiction(_) => "GPU file of the contradiction model",
+            },
         };
         let files = ensure_files(models_dir, &repo, true).await?;
         files.required(onnx.path).cloned()
@@ -105,11 +209,15 @@ pub async fn download_onnx_file(models_dir: &Path, model: &'static LocalModel) -
 /// Everything the cache holds of the model's file for ONNX Runtime: the file
 /// in every snapshot, the content behind it, and what a download that broke
 /// off left. The model's other files are not in it. No network.
-pub fn onnx_files_in_cache(models_dir: &Path, model: &LocalModel) -> io::Result<Vec<PathBuf>> {
-    let Some(onnx) = &model.onnx else {
+pub fn onnx_files_in_cache<'a>(
+    models_dir: &Path,
+    model: impl Into<AddOnModel<'a>>,
+) -> io::Result<Vec<PathBuf>> {
+    let model = model.into();
+    let Some(onnx) = model.onnx() else {
         return Ok(Vec::new());
     };
-    let repo = models_dir.join(hub_dir_name(model.repo));
+    let repo = models_dir.join(hub_dir_name(model.repo()));
     let mut found = Vec::new();
     let snapshots = match std::fs::read_dir(repo.join("snapshots")) {
         Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
@@ -138,7 +246,10 @@ pub fn onnx_files_in_cache(models_dir: &Path, model: &LocalModel) -> io::Result<
 /// Removes everything [`onnx_files_in_cache`] finds; `false` when there was
 /// nothing. Only for Crystalline's own cache, never for a folder the user
 /// provides.
-pub fn remove_onnx_file(models_dir: &Path, model: &LocalModel) -> io::Result<bool> {
+pub fn remove_onnx_file<'a>(
+    models_dir: &Path,
+    model: impl Into<AddOnModel<'a>>,
+) -> io::Result<bool> {
     let mut removed = false;
     for path in onnx_files_in_cache(models_dir, model)? {
         removed |= remove_file(&path)?;
@@ -197,11 +308,11 @@ mod tests {
     fn snapshot(cache: &Path, commit: &str, weights: &str, onnx: Option<&str>) -> PathBuf {
         let model = model();
         for name in model.files {
-            let path = snapshot_file(cache, &model, commit, name);
+            let path = snapshot_file(cache, model.repo, commit, name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, weights).unwrap();
         }
-        let path = snapshot_file(cache, &model, commit, "onnx/model.onnx");
+        let path = snapshot_file(cache, model.repo, commit, "onnx/model.onnx");
         if let Some(content) = onnx {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, content).unwrap();
@@ -312,5 +423,38 @@ mod tests {
         assert!(remove_onnx_file(cache.path(), &model()).unwrap());
         assert!(path.symlink_metadata().is_err());
         assert!(outside.path().join("model.onnx").exists());
+    }
+
+    /// The contradiction model has no older version in use: its loader takes
+    /// the pinned commit alone.
+    #[test]
+    fn the_file_of_the_contradiction_model_is_checked_and_removed_the_same_way() {
+        let cache = tempfile::tempdir().unwrap();
+        let nli = NliModel {
+            onnx: model().onnx,
+            ..crate::nli::NLI_MODELS[0]
+        };
+        let state = || check_onnx_file(cache.path(), &nli).unwrap().state;
+        let write = |commit: &str, file: &str, content: &str| {
+            let path = snapshot_file(cache.path(), nli.repo, commit, file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+            path
+        };
+        for file in nli.files {
+            write("2222222222222222222222222222222222222222", file, "old");
+        }
+        assert_eq!(state(), OnnxFileState::Missing);
+        write(nli.revision, "onnx/model.onnx", "bad");
+        assert_eq!(state(), OnnxFileState::WrongContent);
+        let file = write(nli.revision, "onnx/model.onnx", "good");
+        let weights = write(nli.revision, "model.safetensors", "w");
+        assert_eq!(state(), OnnxFileState::Good);
+        assert_eq!(
+            onnx_files_in_cache(cache.path(), &nli).unwrap(),
+            std::slice::from_ref(&file)
+        );
+        assert!(remove_onnx_file(cache.path(), &nli).unwrap());
+        assert!(!file.exists() && weights.is_file());
     }
 }

@@ -1647,12 +1647,16 @@ enum ModelCommand {
 
 #[derive(Subcommand, Debug)]
 enum GpuCommand {
-    /// Download and install the add-on and the model file it needs.
+    /// Download and install the add-on and the model files it needs.
     ///
     /// Says first what it downloads and how much, then asks. The add-on comes
-    /// from the GitHub release of this version, the model file from Hugging
+    /// from the GitHub release of this version, the model files from Hugging
     /// Face. Every file is checked before it is used. It needs no account and
     /// sends nothing. When all is there already, nothing is downloaded.
+    ///
+    /// The file of the contradiction model is large, so it is part of this
+    /// only while `evolve.contradictions` is on. When you switch that on
+    /// later, run this command again.
     ///
     /// Windows keeps the files of a running program in use, so a running
     /// Crystalline is stopped before the files change. It finishes a share
@@ -1674,7 +1678,7 @@ enum GpuCommand {
         #[arg(long)]
         config: Option<PathBuf>,
     },
-    /// Remove the add-on and the model file it needs.
+    /// Remove the add-on and the model files it needs.
     ///
     /// Stops a running Crystalline first, because Windows keeps the files of
     /// a running program in use. If it does not end within 90 seconds,
@@ -1700,7 +1704,9 @@ enum GpuCommand {
     /// unreadable).
     ///
     /// model_file: model, state (ok, missing, wrong_content, older_model,
-    /// none_for_this_model, not_needed), path.
+    /// none_for_this_model, not_needed), path. This is the embedding model.
+    /// contradiction_model_file: the same for the contradiction model, or null
+    /// while evolve.contradictions is off.
     ///
     /// vc_runtime: usable, version, needed, files (name, state, version;
     /// state is ok, missing, too_old or unreadable), problem, installer.
@@ -1719,7 +1725,10 @@ enum GpuCommand {
     /// is made in a process of its own, so a driver that ends it is a reason
     /// here and not the end of this command.
     ///
-    /// choice: needed_memory_mb, card, reason (why there is no card).
+    /// choice: needed_memory_mb, card, reason (why there is no card), for the
+    /// embedding model. contradiction_choice: the same for the contradiction
+    /// model, or null while evolve.contradictions is off. It needs its memory
+    /// beside that of the embedding model.
     ///
     /// daemon: running, answers (false when it runs and does not say its
     /// status within a few seconds), models (kind, model, device; device is null while

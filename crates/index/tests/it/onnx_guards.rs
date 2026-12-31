@@ -171,13 +171,19 @@ fn older_add_ons_go_after_a_model_is_on_the_card() {
             callers.push(path.clone());
         }
     }
-    let load = "crates/index/src/embed/local.rs";
-    assert_eq!(callers, [load]);
-    assert_order(
-        load,
-        "async fn build_on_blocking(",
-        &["= loaded?;", "== DeviceKind::WebGpu", &word],
-    );
+    callers.sort();
+    let loads = [
+        "crates/index/src/embed/local.rs",
+        "crates/index/src/nli/local.rs",
+    ];
+    assert_eq!(callers, loads);
+    for load in loads {
+        assert_order(
+            load,
+            "async fn build_on_blocking(",
+            &["= loaded?;", "== DeviceKind::WebGpu", &word],
+        );
+    }
 }
 
 /// After an update the add-on on the disk can be the one for the version
