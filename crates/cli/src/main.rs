@@ -7674,10 +7674,11 @@ struct DaemonConfig {
 
 /// What asking the daemon for its configuration gave.
 enum DaemonAnswer {
-    /// Nobody listens at the daemon's socket.
+    /// Nobody listens at the daemon's socket and nobody holds its lock.
     Nobody,
-    /// Somebody listens and gave no usable answer: it refused (a standby has
-    /// not read the database), the wait ran out or the answer does not read.
+    /// Somebody is there and gave no usable answer: it does not listen yet,
+    /// it refused (a standby has not read the database), the wait ran out or
+    /// the answer does not read.
     Unknown,
     /// Its configuration.
     Config(Box<DaemonConfig>),
@@ -7699,7 +7700,13 @@ async fn daemon_routing_config(packaged: bool) -> anyhow::Result<DaemonAnswer> {
         .await??
     };
     let Some(data) = data else {
-        return Ok(DaemonAnswer::Nobody);
+        // A daemon takes its lock before it listens, and one that waits for
+        // the database holds it for longer: a held lock is no free place.
+        return Ok(if crystalline_service::instance::service_lock_is_free() {
+            DaemonAnswer::Nobody
+        } else {
+            DaemonAnswer::Unknown
+        });
     };
     Ok(DaemonAnswer::Config(Box::new(DaemonConfig {
         config: serde_json::from_value(data["config"].clone())?,

@@ -2944,6 +2944,26 @@ fn session_start_changes_nothing_beside_a_daemon_that_does_not_name_its_settings
     );
 }
 
+/// A daemon takes its lock before it listens, and an autostarted one waits
+/// for the database in between: the lock alone says somebody is there.
+#[test]
+fn session_start_changes_nothing_while_a_daemon_starts() {
+    let m = installed_with_a_file_that_names_no_database("dbstarting");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(m.env.state_dir().join("service.lock"))
+        .unwrap();
+    fs4::FileExt::try_lock(&lock).expect("the test holds the service lock");
+    let (_, notices) = m.session_start();
+    drop(lock);
+    assert!(m.all_installed(), "{notices}");
+    assert!(m.commands_and_agents_stay(), "{notices}");
+    assert_eq!(notices, "", "nothing is said");
+}
+
 /// With nobody listening and a file that names no database, the file is the
 /// configuration, as ever.
 #[test]
