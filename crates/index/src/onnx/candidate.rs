@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::gpu::{AddOn, CardGate, Checked, Gate, TokenModel};
 use crate::device::{
-    Candidate, CpuReason, DeviceReport, failed_at_runtime, failed_on_onnx_cpu, one_line,
+    Candidate, CpuReason, DeviceReport, OffBy, failed_at_runtime, failed_on_onnx_cpu, one_line,
     panic_text, remember_onnx_cpu_failure,
 };
 use crate::error::IndexError;
@@ -57,6 +57,23 @@ pub(crate) fn candidate<'a, T>(
     }))
 }
 
+/// The add-on from `load` in the daemon. Every other process gets the reason
+/// why not, and `load` is not asked. `there` says whether this version's
+/// add-on has a folder.
+pub(crate) fn only_in_the_daemon<T>(
+    is_the_daemon: bool,
+    off: Option<OffBy>,
+    there: impl FnOnce() -> bool,
+    load: impl FnOnce() -> Result<T, CpuReason>,
+) -> Result<T, CpuReason> {
+    match off {
+        _ if is_the_daemon => load(),
+        Some(by) => Err(CpuReason::Off(by)),
+        None if there() => Err(CpuReason::OnlyDaemon),
+        None => Err(CpuReason::NoAddon),
+    }
+}
+
 /// The add-on, asked once for every way of a model. A panic is a reason, as
 /// in [`candidate`].
 pub(crate) fn asked<'a>(
@@ -71,9 +88,10 @@ pub(crate) fn asked<'a>(
 }
 
 /// The model through ONNX Runtime on the CPU, or why there is no way to it.
-/// Nothing in a process that is not the daemon: a command embeds one short
+/// Nothing in a process that is not the daemon: most commands embed one short
 /// text, and reading the add-on and the model's file to check them takes
-/// longer than candle needs for all of it.
+/// longer than candle needs for all of it. `reindex --embed` and `sync --embed`
+/// pay for that when no daemon runs: they embed a whole index with candle.
 ///
 /// It needs no gate and no note, because it loads no graphics plug-in. `file`
 /// is asked when the model is built, so not when the card works. A session
@@ -93,10 +111,10 @@ pub(crate) fn on_cpu<'a, T>(
     if !addon.is_the_daemon() {
         return None;
     }
-    if let Some(why) = failed_on_onnx_cpu(what) {
-        return Some(Err(CpuReason::Runtime(why)));
-    }
     let build = move || {
+        if let Some(why) = failed_on_onnx_cpu(what) {
+            return Err(IndexError::Device(CpuReason::Runtime(why)));
+        }
         let file = file().map_err(IndexError::Device)?;
         let run = AssertUnwindSafe(|| {
             let failed = |why: &str| format!("onnx runtime failed: {}", one_line(why));
@@ -154,4 +172,23 @@ fn find<'a, T>(
                 .map_err(IndexError::Device)
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_gets_its_reason_before_anything_looks_into_the_add_on() {
+        let ask = |off, there: bool| {
+            let load = || -> Result<(), CpuReason> { panic!("this is not the daemon") };
+            only_in_the_daemon(false, off, || there, load)
+        };
+        assert_eq!(ask(None, true), Err(CpuReason::OnlyDaemon));
+        assert_eq!(ask(None, false), Err(CpuReason::NoAddon));
+        let off = OffBy::Setting;
+        assert_eq!(ask(Some(off), true), Err(CpuReason::Off(off)));
+        let daemon = only_in_the_daemon(true, None, || panic!("the load looks"), || Ok(7));
+        assert_eq!(daemon, Ok(7));
+    }
 }

@@ -99,11 +99,19 @@ struct Encoder {
 enum Loaded {
     Bert(Box<BertModel>),
     ModernBert(ModernBert),
-    /// Through ONNX Runtime, on a graphics card.
-    #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
     /// Through ONNX Runtime, and whether on the graphics card, where its calls
     /// go before those of the contradiction check.
+    #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
     Onnx(Box<dyn crate::onnx::gpu::TokenModel>, bool),
+}
+
+/// Who waits for an embedding call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// Somebody who searches.
+    Search,
+    /// Nobody: texts for the index, or a test of the model.
+    Documents,
 }
 
 impl LocalProvider {
@@ -124,16 +132,18 @@ impl LocalProvider {
     }
 
     /// The batch path both entry points share: already prefixed and capped.
-    async fn run(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
+    async fn run(&self, texts: Vec<String>, purpose: Purpose) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
         let inner = self.inner.clone();
         // A GPU failure here moves the model to the CPU and serves this same
         // batch there, so a query embedding never fails a search because of it.
-        tokio::task::spawn_blocking(move || inner.run(|encoder| embed_texts(encoder, &texts)))
-            .await
-            .map_err(|e| IndexError::Embedding(format!("embedding task failed: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            inner.run(|encoder| embed_texts(encoder, &texts, purpose))
+        })
+        .await
+        .map_err(|e| IndexError::Embedding(format!("embedding task failed: {e}")))?
     }
 }
 
@@ -148,7 +158,7 @@ impl EmbeddingProvider for LocalProvider {
             .iter()
             .map(|t| cap_chars(t, MAX_INPUT_CHARS).to_string())
             .collect();
-        self.run(prepared).await
+        self.run(prepared, Purpose::Documents).await
     }
 
     async fn embed_queries(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -158,7 +168,7 @@ impl EmbeddingProvider for LocalProvider {
             .iter()
             .map(|t| self.model.query_text(cap_chars(t, MAX_INPUT_CHARS)))
             .collect();
-        self.run(prepared).await
+        self.run(prepared, Purpose::Search).await
     }
 
     fn model_id(&self) -> &str {
@@ -428,7 +438,7 @@ async fn build_on_blocking(
         #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
         let loaded = onnx::load(
             EMBEDDING_MODEL,
-            || crate::onnx::runtime::runtime().map(|r| r as &dyn crate::onnx::gpu::AddOn),
+            crate::onnx::runtime::for_a_load,
             &crate::onnx::gpu::CARD_GATE,
             onnx::Source {
                 files: &files,
@@ -458,10 +468,7 @@ async fn build_on_blocking(
                 move |files, config_text| {
                     onnx::again(
                         EMBEDDING_MODEL,
-                        || {
-                            crate::onnx::runtime::runtime()
-                                .map(|r| r as &dyn crate::onnx::gpu::AddOn)
-                        },
+                        crate::onnx::runtime::for_a_load,
                         &crate::onnx::gpu::CARD_GATE,
                         onnx::Source {
                             files,
@@ -523,7 +530,7 @@ fn first_that_works<'a>(
         if on.engine == Engine::OnnxRuntime {
             return Ok(());
         }
-        embed_texts(encoder, &["warm-up".to_string()]).map(|_| ())
+        embed_texts(encoder, &["warm-up".to_string()], Purpose::Documents).map(|_| ())
     })
 }
 
@@ -626,11 +633,15 @@ fn cap_chars(text: &str, max_chars: usize) -> &str {
     }
 }
 
-fn embed_texts(encoder: &Encoder, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-    // The contradiction check on the same card lets this call go first.
+/// The vectors of these texts, in passes. `purpose` decides whose pass comes
+/// first where ONNX Runtime runs the model. candle has no queue.
+#[cfg_attr(
+    not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)),
+    allow(unused_variables)
+)]
+fn embed_texts(encoder: &Encoder, texts: &[String], purpose: Purpose) -> Result<Vec<Vec<f32>>> {
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
-    let _first = matches!(encoder.loaded, Loaded::Onnx(_, true))
-        .then(|| crate::onnx::turns::CARD_TURNS.first());
+    let (_first, behind) = onnx::turns(encoder, purpose);
     // The last line of defense before `encode_batch`, a no-op on a batch the
     // caller already capped. The batch is copied for `encode_batch` either way,
     // so the cap costs nothing on top.
@@ -651,6 +662,8 @@ fn embed_texts(encoder: &Encoder, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         .map(|e| e.get_attention_mask().iter().filter(|&&m| m != 0).count())
         .collect();
     embed_in_passes(&lengths, encoder.pass_budget, |rows, len| {
+        #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
+        let _turn = behind.map(crate::onnx::turns::Turns::behind);
         encode_pass(encoder, &encodings, rows, len)
             .map_err(|e| IndexError::Embedding(format!("inference: {e}")))
     })
@@ -795,6 +808,7 @@ mod onnx {
     use crate::onnx::parity::{
         CARD_VECTOR_LIMIT, CPU_VECTOR_LIMIT, Row, larger, largest_difference, wrong_vectors,
     };
+    use crate::onnx::turns::{CARD_TURNS, CPU_TURNS, First, Turns};
 
     /// What depends on where ONNX Runtime runs the model.
     #[derive(Clone, Copy)]
@@ -815,10 +829,9 @@ mod onnx {
         limit: CARD_VECTOR_LIMIT,
     };
 
-    /// With the passes that candle gets.
     const ON_CPU: Way = Way {
         engine: "onnx runtime",
-        pass_budget: ATTENTION_BUDGET,
+        pass_budget: CPU_ATTENTION_BUDGET,
         shares_card: false,
         limit: CPU_VECTOR_LIMIT,
     };
@@ -826,6 +839,13 @@ mod onnx {
     /// [`ATTENTION_BUDGET`] on a graphics card, which wants more work at once:
     /// 16 rows at the 512-token cap, a whole batch of the embedding pass.
     pub(super) const CARD_ATTENTION_BUDGET: usize = 16 * MAX_INPUT_TOKENS * MAX_INPUT_TOKENS;
+
+    /// [`ATTENTION_BUDGET`] for ONNX Runtime on the CPU: one row at the
+    /// 512-token cap, half of what candle gets. A search waits for the pass
+    /// that runs, so a pass is short. Measured on a busy Mac (2026-12-31, the
+    /// two budgets in turns): 1 to 16 percent slower with rows at the cap,
+    /// about 5 percent with 250 words, no slower with mixed lengths.
+    pub(super) const CPU_ATTENTION_BUDGET: usize = MAX_INPUT_TOKENS * MAX_INPUT_TOKENS;
 
     /// What a build of the model reads.
     #[derive(Clone, Copy)]
@@ -938,6 +958,23 @@ mod onnx {
             .ok()
     }
 
+    /// The place of a call among the others: what it holds when it goes
+    /// first, or where each of its passes waits for those that do. On the card
+    /// the contradiction check lets every call go first. On the CPU a call for
+    /// documents holds the session as long as it has passes, so there only a
+    /// search goes first.
+    pub(super) fn turns(
+        encoder: &Encoder,
+        purpose: Purpose,
+    ) -> (Option<First<'static>>, Option<&'static Turns>) {
+        match (&encoder.loaded, purpose) {
+            (Loaded::Onnx(_, true), _) => (Some(CARD_TURNS.first()), None),
+            (Loaded::Onnx(_, false), Purpose::Search) => (Some(CPU_TURNS.first()), None),
+            (Loaded::Onnx(_, false), Purpose::Documents) => (None, Some(&CPU_TURNS)),
+            _ => (None, None),
+        }
+    }
+
     /// The encoder with this session, after it embedded the reference texts.
     fn check(
         session: Box<dyn TokenModel>,
@@ -953,7 +990,7 @@ mod onnx {
         let mut difference = 0.0;
         for rows in (source.reference)() {
             let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
-            let vectors = embed_texts(&encoder, &texts)?;
+            let vectors = embed_texts(&encoder, &texts, Purpose::Documents)?;
             difference = larger(largest_difference(&vectors, rows), difference);
         }
         Ok(Checked {
@@ -1809,11 +1846,13 @@ pub(crate) mod tests {
         use candle_nn::VarBuilder;
 
         use super::super::onnx::{
-            CARD_ATTENTION_BUDGET, Source, again, candidate, cls_vectors, load, with_a_way_back,
+            CARD_ATTENTION_BUDGET, CPU_ATTENTION_BUDGET, Source, again, candidate, cls_vectors,
+            load, with_a_way_back,
         };
         use super::super::{
-            ATTENTION_BUDGET, Encoder, Heal, Loaded, MAX_INPUT_TOKENS, ModernBert, build_encoder,
-            cls_pool, embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
+            ATTENTION_BUDGET, Encoder, Heal, Loaded, LocalProvider, MAX_INPUT_TOKENS, ModernBert,
+            Purpose, build_encoder, cls_pool, embed_texts, hub_repo, normalize_l2, parse_config,
+            plan_passes,
         };
         use super::{serving_hub, serving_hub_with, test_client};
         use crate::device::{
@@ -1940,7 +1979,13 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn the_cpu_budget_is_unchanged() {
+        fn a_long_row_is_a_pass_of_its_own_with_onnx_runtime_on_the_cpu() {
+            let long = [MAX_INPUT_TOKENS; 16];
+            assert_eq!(plan_passes(&long, CPU_ATTENTION_BUDGET).len(), 16);
+        }
+
+        #[test]
+        fn the_budget_of_candle_is_unchanged() {
             assert_eq!(ATTENTION_BUDGET, 2 * 512 * 512);
             let long = [MAX_INPUT_TOKENS; 16];
             assert_eq!(plan_passes(&long, ATTENTION_BUDGET).len(), 8);
@@ -1970,7 +2015,7 @@ pub(crate) mod tests {
             // Without the runs of the check.
             assert_eq!(addon.model.runs.lock().unwrap().drain(..).count(), 2);
             let texts = ["one two three", "two", "three one"].map(String::from);
-            let vectors = embed_texts(&encoder, &texts).unwrap();
+            let vectors = embed_texts(&encoder, &texts, Purpose::Documents).unwrap();
             // One pass, shortest row first and padded on the right: what
             // candle gets as `u32`.
             assert_eq!(
@@ -2131,12 +2176,14 @@ pub(crate) mod tests {
                     ..FakeAddOn::default()
                 };
                 let gate = Gate::new();
-                let (_, report) = loaded("onnx test panic", &addon, &gate, &files);
+                let what = &format!("onnx test panic {question}");
+                let (_, report) = loaded(what, &addon, &gate, &files);
                 assert_eq!(
                     report.to_string(),
                     format!(
                         "cpu (fallback: looking for the graphics card panicked: \
-                         no answer to {question})"
+                         no answer to {question}; \
+                         fallback: onnx runtime failed: no cpu in this test)"
                     )
                 );
                 assert!(is_free(&gate));
@@ -2229,7 +2276,10 @@ pub(crate) mod tests {
                 );
                 let slot = with_a_way_back(slot, gate, source_files, load);
                 let texts = ["one two".to_string()];
-                let embeds = || slot.run(|encoder| embed_texts(encoder, &texts)).unwrap();
+                let embeds = || {
+                    slot.run(|encoder| embed_texts(encoder, &texts, Purpose::Documents))
+                        .unwrap()
+                };
                 let on_card = embeds();
                 scores().unwrap();
 
@@ -2317,9 +2367,94 @@ pub(crate) mod tests {
                 device: Device::Cpu,
                 pass_budget: CARD_ATTENTION_BUDGET,
             };
-            let why = embed_texts(&encoder, &["one".to_string()]).unwrap_err();
+            let why = embed_texts(&encoder, &["one".to_string()], Purpose::Documents).unwrap_err();
             assert!(why.to_string().contains("has no direction"), "{why}");
             assert!(first.load(Ordering::SeqCst) >= 1);
+        }
+
+        /// The index and the contradiction walk embed documents side by side,
+        /// and a session on the CPU runs one pass at a time.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_search_on_the_cpu_waits_for_the_running_pass_only() {
+            use crate::embed::EmbeddingProvider;
+            use crate::onnx::turns::CPU_TURNS;
+
+            /// Notes the first token of each pass. The first pass ends when a
+            /// search is there.
+            struct Session {
+                one_at_a_time: std::sync::Mutex<()>,
+                runs: Arc<std::sync::Mutex<Vec<i64>>>,
+            }
+            impl crate::onnx::gpu::TokenModel for Session {
+                fn run(
+                    &self,
+                    ids: &[i64],
+                    _: &[i64],
+                    _: Option<&[i64]>,
+                    rows: usize,
+                    len: usize,
+                ) -> std::result::Result<crate::onnx::gpu::Output, String> {
+                    let _session = self.one_at_a_time.lock().unwrap();
+                    let first = {
+                        let mut runs = self.runs.lock().unwrap();
+                        runs.push(ids[0]);
+                        runs.len() == 1
+                    };
+                    let started = std::time::Instant::now();
+                    while first && CPU_TURNS.waiting() == 0 && started.elapsed().as_secs() < 5 {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if first {
+                        // So that the search is at the session by now.
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    Ok((vec![rows, len, 2], vec![1.0; rows * len * 2]))
+                }
+            }
+
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), None);
+            let runs = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let session = Session {
+                one_at_a_time: std::sync::Mutex::default(),
+                runs: runs.clone(),
+            };
+            let encoder = Encoder {
+                loaded: Loaded::Onnx(Box::new(session), false),
+                tokenizer: super::super::load_tokenizer(&files, CONFIG).unwrap(),
+                device: Device::Cpu,
+                // Each text is a pass.
+                pass_budget: 1,
+            };
+            let slot = ModelSlot::new(
+                "onnx test search first",
+                encoder,
+                DeviceReport::onnx_cpu(),
+                IndexError::Embedding,
+                || panic!("nothing fails"),
+            );
+            let provider = Arc::new(LocalProvider {
+                inner: Arc::new(slot),
+                model: small_granite(),
+            });
+            let documents = |word: &str| {
+                let (provider, texts) = (provider.clone(), vec![word.to_string(); 8]);
+                tokio::spawn(async move { provider.embed(&texts).await.unwrap() })
+            };
+            let index = documents("one");
+            while runs.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let walk = documents("two");
+            // So that its first pass waits already.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let search = ["three".to_string()];
+            assert_eq!(provider.embed_queries(&search).await.unwrap().len(), 1);
+            assert_eq!(index.await.unwrap().len(), 8);
+            assert_eq!(walk.await.unwrap().len(), 8);
+            let runs = runs.lock().unwrap();
+            assert_eq!(runs[..2], [2, 4], "{runs:?}");
+            assert_eq!(runs.len(), 17);
         }
 
         /// The card comes before candle's own GPU, and the gate is held while
@@ -2411,7 +2546,7 @@ pub(crate) mod tests {
             let addon = cpu_only();
             let (encoder, report) = load("onnx test cpu 2", &addon);
             assert_eq!(report.to_string(), format!("cpu (onnx runtime; {NO_CARD})"));
-            assert_eq!(encoder.pass_budget, ATTENTION_BUDGET);
+            assert_eq!(encoder.pass_budget, CPU_ATTENTION_BUDGET);
             assert!(matches!(encoder.loaded, Loaded::Onnx(_, false)));
             let file = files.snapshot_dir().unwrap().join("onnx/model.onnx");
             assert_eq!(*addon.cpu_sessions.borrow(), [file]);
@@ -2449,6 +2584,17 @@ pub(crate) mod tests {
             let why = CpuReason::BadEnds.to_string();
             check("onnx test closed 2", &ended, &why, false);
             assert!(!ended.asked.borrow().contains(&"session"));
+
+            // `gpu install` brings the file, so it is named beside the mode.
+            let tmp = tempfile::tempdir().unwrap();
+            let no_file = self::files(tmp.path(), None);
+            write_weights(&no_file);
+            let (_, report) = loaded("onnx test closed 5", &developer, &Gate::new(), &no_file);
+            assert_eq!(
+                report.to_string(),
+                "cpu (Windows Developer Mode is on, the graphics card cannot be used with it; \
+                 fallback: the model file for the add-on is missing, run crystalline gpu install)"
+            );
 
             let unproven = addon();
             unproven.took.set(Took::Nobody);
@@ -2503,7 +2649,7 @@ pub(crate) mod tests {
             let (_, report) = loaded("onnx test command", &command, &Gate::new(), &files);
             assert_eq!(
                 report.to_string(),
-                "cpu (only the running Crystalline uses the graphics card)"
+                "cpu (only the running Crystalline uses the add-on)"
             );
             assert!(command.cpu_sessions.borrow().is_empty());
         }
@@ -2599,11 +2745,15 @@ pub(crate) mod tests {
                 on_candle(&again)
             });
             let texts = ["one two".to_string()];
-            let embeds = || slot.run(|encoder| embed_texts(encoder, &texts)).unwrap();
+            let embeds = || {
+                slot.run(|encoder| embed_texts(encoder, &texts, Purpose::Documents))
+                    .unwrap()
+            };
             assert_eq!(slot.report().engine, Engine::OnnxRuntime);
             embeds();
             broken.store(true, Ordering::Relaxed);
-            let expected = embed_texts(&on_candle(&files).unwrap(), &texts).unwrap();
+            let expected =
+                embed_texts(&on_candle(&files).unwrap(), &texts, Purpose::Documents).unwrap();
             assert_eq!(embeds(), expected);
             let report = slot.report();
             let why = "onnx runtime failed at runtime: ";
@@ -2659,7 +2809,8 @@ pub(crate) mod tests {
             write_weights(&files);
             let (addon, gate) = (FakeAddOn::default(), Gate::new());
             let texts = ["one two three", "two"].map(String::from);
-            let expected = embed_texts(&on_candle(&files).unwrap(), &texts).unwrap();
+            let expected =
+                embed_texts(&on_candle(&files).unwrap(), &texts, Purpose::Documents).unwrap();
 
             let (encoder, report) = loaded(WHAT, &addon, &gate, &files);
             assert_eq!(report, DeviceReport::webgpu("Big Card"));
@@ -2667,7 +2818,9 @@ pub(crate) mod tests {
                 on_candle(&rebuilt)
             });
             addon.model.broken.store(true, Ordering::Relaxed);
-            let vectors = slot.run(|encoder| embed_texts(encoder, &texts)).unwrap();
+            let vectors = slot
+                .run(|encoder| embed_texts(encoder, &texts, Purpose::Documents))
+                .unwrap();
             assert_eq!(vectors, expected);
             assert_eq!(
                 slot.report().to_string(),
@@ -2680,7 +2833,8 @@ pub(crate) mod tests {
             assert_eq!(
                 report.to_string(),
                 "cpu (fallback: webgpu failed: embedding error: inference: \
-                 row 0 of the output has no direction)"
+                 row 0 of the output has no direction; \
+                 fallback: onnx runtime failed: no cpu in this test)"
             );
         }
 
@@ -2716,12 +2870,13 @@ pub(crate) mod tests {
             };
             assert_eq!(
                 load(WHAT).to_string(),
-                "cpu (fallback: webgpu vectors differ by 2.0e-4)"
+                "cpu (fallback: webgpu vectors differ by 2.0e-4; \
+                 fallback: onnx runtime failed: no cpu in this test)"
             );
             assert_eq!(addon.sessions.borrow().len(), 1);
             assert_eq!(
                 load(WHAT).to_string(),
-                "cpu (webgpu vectors differ by 2.0e-4)"
+                "cpu (webgpu vectors differ by 2.0e-4; onnx runtime failed: no cpu in this test)"
             );
             assert_eq!(addon.sessions.borrow().len(), 1, "no second session");
             // Within the limit it is good.
@@ -2809,7 +2964,8 @@ pub(crate) mod tests {
             tokio::task::spawn_blocking(move || {
                 [(); 2].map(|()| {
                     let texts = ["one two".to_string()];
-                    let vectors = slot.run(|encoder| embed_texts(encoder, &texts));
+                    let vectors =
+                        slot.run(|encoder| embed_texts(encoder, &texts, Purpose::Documents));
                     vectors.err().map(|error| error.to_string())
                 })
             })
@@ -3018,7 +3174,7 @@ pub(crate) mod tests {
                 calls.push(long);
                 for call in calls {
                     let texts: Vec<String> = call.iter().map(|item| item.text.clone()).collect();
-                    let vectors = embed_texts(&encoder, &texts).unwrap();
+                    let vectors = embed_texts(&encoder, &texts, Purpose::Documents).unwrap();
                     for (item, vector) in call.iter().zip(&vectors) {
                         assert_eq!(vector.len(), item.vector.len());
                         let diff = vector

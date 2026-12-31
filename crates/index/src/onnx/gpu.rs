@@ -249,9 +249,9 @@ fn decide(
         CardChoice::None(why) => Err(CpuReason::NoCard(why.to_string())),
     };
     if !addon.is_the_daemon() {
-        // Without a card nobody uses it, the daemon neither. The note stays
-        // as it is.
-        return choose().and(Err(CpuReason::OnlyDaemon));
+        // The cards are not even listed, which would load the graphics
+        // plug-in, and the note stays as it is.
+        return Err(CpuReason::OnlyDaemon);
     }
     if sessions.ended_badly(addon)? {
         return Err(CpuReason::BadEnds);
@@ -1012,14 +1012,8 @@ pub(crate) mod tests {
         let before = addon.note();
         addon.is_the_daemon = false;
         assert_eq!(answer(&Gate::new(), &addon, 0), Err(CpuReason::OnlyDaemon));
-        assert_eq!(*addon.asked.borrow(), ["devices"]);
+        assert!(addon.asked.borrow().is_empty(), "{:?}", addon.asked);
         assert_eq!(addon.note(), before);
-        // Where no card would do, that is the reason.
-        addon.devices.clear();
-        assert!(matches!(
-            answer(&Gate::new(), &addon, 0),
-            Err(CpuReason::NoCard(_))
-        ));
     }
 
     #[test]

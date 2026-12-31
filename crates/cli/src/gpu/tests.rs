@@ -9,7 +9,6 @@ use std::io::Write;
 use crystalline_core::addon::{CardUse, PinnedFile};
 use crystalline_core::update::Sha256Digest;
 use crystalline_index::addon_facts::OnCard;
-use crystalline_index::device::DeviceReport;
 use crystalline_index::onnx::guard::{VC_RUNTIME_FILES, VcVersion};
 use crystalline_index::onnx::proof::{CardCheck, Rise};
 
@@ -909,10 +908,7 @@ async fn install_says_what_keeps_the_add_on_or_the_card_from_being_used() {
 async fn nothing_promises_onnx_runtime_when_the_library_is_not_loaded() {
     let mut facts = installed().facts().await.unwrap();
     facts.developer_mode = DeveloperMode::On;
-    let runs = "ONNX Runtime runs it on the CPU.";
-    let devices = Devices::Listed(laptop());
     assert!(next_start(&facts).contains("uses the add-on on the CPU"));
-    assert!(render_devices(&facts, &devices).contains(runs));
 
     facts.telemetry_off = false;
     let next = next_start(&facts);
@@ -920,12 +916,38 @@ async fn nothing_promises_onnx_runtime_when_the_library_is_not_loaded() {
         next.contains("does not use the add-on: telemetry"),
         "{next}"
     );
-    assert!(!render_devices(&facts, &devices).contains(runs));
+}
 
-    // Without its file no engine of the add-on runs the model.
-    facts.telemetry_off = true;
-    facts.models.embedding = granite(OnnxFileState::Missing);
-    assert!(!render_devices(&facts, &devices).contains(runs));
+/// Nothing on disk says that ONNX Runtime gave wrong results, only the daemon
+/// does.
+#[tokio::test]
+async fn onnx_runtime_on_the_cpu_is_named_when_the_daemon_says_so() {
+    let mut fake = installed();
+    fake.developer_mode = DeveloperMode::On;
+    let mode = CpuReason::DeveloperMode(DeveloperModeWhy::On);
+    let onnx = format!("cpu (onnx runtime; {mode})");
+    let candle = format!("cpu ({mode}; fallback: onnx runtime vectors differ by 1.0e-2)");
+    let later = "cpu (onnx runtime failed at runtime: lost)".to_string();
+    for (device, daemon, named) in [
+        (&onnx, Runs::Yes, true),
+        (&onnx, Runs::No, false),
+        (&onnx, Runs::DoesNotAnswer, false),
+        (&candle, Runs::Yes, false),
+        (&later, Runs::Yes, false),
+    ] {
+        fake.daemon.set(daemon);
+        fake.answer_of_daemon = json!({ "embeddings": { "active_model": "x", "device": device } });
+        let facts = fake.facts().await.unwrap();
+        let said = render_devices(&facts, &fake.devices);
+        assert_eq!(
+            said.contains("ONNX Runtime runs it on the CPU."),
+            named,
+            "{said}"
+        );
+        // Every reason is in the daemon's own line.
+        let line = format!("embedding model x: {device}");
+        assert_eq!(said.contains(&line), daemon == Runs::Yes, "{said}");
+    }
 }
 
 // --- remove and retry ------------------------------------------------------------
