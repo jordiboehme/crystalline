@@ -149,7 +149,7 @@ To restart Crystalline, run `crystalline ctl shutdown`. A model keeps its reason
 | `fallback: the model file for the add-on cannot be read now, maybe another program uses it, restart Crystalline to try again` | Restart Crystalline |
 | `fallback: the index uses an older version of the model, and the add-on has no file for it` | Nothing. The model stays on the CPU. The current version of the model would need every engram embedded again, so Crystalline does not switch on its own |
 | `fallback: the add-on folder <folder> has letters that the graphics plug-in cannot read` | The path has letters that the language setting of Windows does not know. The models stay on the CPU |
-| `fallback: telemetry could not be switched off, the add-on is not loaded` | This should not happen. Please report it |
+| `fallback: telemetry could not be switched off (<variable> not set to 1), the add-on is not loaded` | This should not happen. Please report it |
 | `fallback: Windows cannot open the graphics card with Direct3D 12: <why>` | Update the graphics driver |
 | `fallback: webgpu vectors differ by <value>`, `fallback: webgpu logits differ by <value>` | The card calculated wrong results, so it is not used. Update the graphics driver, and report it when that does not help |
 | `fallback: webgpu failed: <error>`, `fallback: onnxruntime did not load: <error>` | Update the graphics driver and restart Crystalline. Report it when it stays |

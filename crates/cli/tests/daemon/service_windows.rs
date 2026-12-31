@@ -836,3 +836,55 @@ fn a_task_started_daemon_stops_cleanly_when_the_session_ends() {
         fs4::FileExt::try_lock(&file).expect("the lock was released");
     }
 }
+
+/// `gpu install` from a zip while a daemon runs and an AI tool is connected:
+/// it stops the daemon, puts the add-on in place, and the session of the tool
+/// goes on with a new daemon. Needs the zip of `scripts/gpu-addon.sh`, which
+/// the CI job gpu-addon names, and says that it skips without it.
+#[test]
+fn gpu_install_replaces_the_daemon_under_a_connected_session() {
+    const ZIP: &str = "CRYSTALLINE_TEST_GPU_ZIP";
+    let Some(zip) = std::env::var_os(ZIP).map(PathBuf::from) else {
+        eprintln!("SKIPPED: {ZIP} does not name the zip of the GPU add-on");
+        return;
+    };
+    let env = Env::new("win-gpu-install");
+    let mut bridge = Bridge::attach(&env);
+    bridge.initialize();
+    let first = wait_for_record(&env)["pid"].as_u64().unwrap();
+    assert!(bridge.list_tools().get("result").is_some());
+
+    let (ok, said) = run(
+        &env,
+        &["gpu", "install", "--from", zip.to_str().unwrap(), "--yes"],
+    );
+    println!("{said}");
+    assert!(ok, "{said}");
+    assert!(said.contains("Stopped the running Crystalline"), "{said}");
+    assert!(said.contains("Installed the GPU add-on"), "{said}");
+    let state = crystalline_core::addon::inspect(&env.state_dir());
+    assert!(
+        matches!(state, crystalline_core::addon::AddonState::Ready { .. }),
+        "{state:?}"
+    );
+
+    // The same session, without a new handshake.
+    let tools = bridge.list_tools();
+    assert!(tools.pointer("/result/tools").is_some(), "{tools}");
+    let second = wait_for_record(&env)["pid"].as_u64().unwrap();
+    assert_ne!(first, second, "the first daemon still runs");
+
+    // The installed files load in a process of the program.
+    let (ok, listed) = run(&env, &["gpu", "list-cards"]);
+    assert!(ok && listed.contains("CPUExecutionProvider"), "{listed}");
+
+    // A second install finds everything in place and stops nobody.
+    let (ok, said) = run(
+        &env,
+        &["gpu", "install", "--from", zip.to_str().unwrap(), "--yes"],
+    );
+    assert!(ok && said.contains("installed and complete"), "{said}");
+    assert_eq!(wait_for_record(&env)["pid"].as_u64().unwrap(), second);
+    drop(bridge);
+    shutdown_daemon(&env);
+}

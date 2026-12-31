@@ -73,6 +73,13 @@ slow-timeout = { period = "120s", terminate-after = 10 }
 filter = 'package(crystalline-index) & binary(it) & test(/^nli_model::/)'
 slow-timeout = { period = "120s", terminate-after = 15 }
 
+# The real embedding model on the software graphics adapter of Windows (the CI
+# job gpu-addon): the first test downloads 600 MB, and the adapter embeds less
+# than one text a second. Elsewhere these tests return at once.
+[[profile.default.overrides]]
+filter = 'package(crystalline-index) & binary(it) & (test(/^onnx_models::/) | test(/^embed_model::/))'
+slow-timeout = { period = "120s", terminate-after = 10 }
+
 # The CI profile: the default one, plus one retry.
 #
 # Windows runners have twice in four days failed a test on the environment

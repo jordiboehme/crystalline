@@ -24,7 +24,7 @@
 # --self-test builds twice, in other folders and at another time, compares the
 # digests, reads the zip back with tar, and proves that a damaged package or file, a
 # name outside the table, a D3D12 folder and a Visual C++ runtime file are
-# refused.
+# refused. It also looks into the DLLs for the switch of Microsoft's telemetry.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -334,6 +334,38 @@ build_with_table() {
     build "$@"
 }
 
+# How often the text "$2" is in the file "$1", as bytes or as UTF-16.
+count_text() {
+    LC_ALL=C tr -d '\000' < "$1" | LC_ALL=C grep -acF -- "$2" || true
+}
+
+# Crystalline turns Microsoft's telemetry off with two variables
+# (TELEMETRY_SWITCH and TRACING_SWITCH in crates/index/src/onnx/guard.rs). A
+# DLL in the folder "$1" that knows the address of Microsoft's collector must
+# know the first, and the graphics plug-in must know both. A DLL that knows
+# neither has no uploader. onnxruntime.dll is such a one; it writes its events
+# to the tracing of Windows instead, until the second variable stops it. So
+# that one must be in both DLLs of ONNX Runtime. What they do with it only a
+# real run shows (crates/index/tests/it/onnx_telemetry.rs).
+check_telemetry_switch() {
+    local folder="$1" file address=mobile.events.data.microsoft.com
+    for file in "$folder"/*.dll; do
+        if [ "$(count_text "$file" "$address")" -gt 0 ]; then
+            [ "$(count_text "$file" ORT_DISABLE_TELEMETRY)" -gt 0 ] \
+                || die "${file##*/} reports to $address and does not know the switch"
+            echo "gpu-addon: ${file##*/} has an uploader and its switch"
+        else
+            echo "gpu-addon: ${file##*/} has no uploader"
+        fi
+    done
+    [ "$(count_text "$folder/onnxruntime_providers_webgpu.dll" "$address")" -gt 0 ] \
+        || die "the graphics plug-in no longer names $address, look how it reports now"
+    for file in onnxruntime.dll onnxruntime_providers_webgpu.dll; do
+        [ "$(count_text "$folder/$file" ORT_RUNNING_UNIT_TESTS)" -gt 0 ] \
+            || die "$file does not know ORT_RUNNING_UNIT_TESTS, look how to stop its events now"
+    done
+}
+
 self_test() {
     local name first second table="$pins" planted n url sha file bytes
     name="$(asset_name 0.0.0)"
@@ -355,6 +387,19 @@ self_test() {
     first="$(sha256_of "$work/one/$name")"
     second="$(sha256_of "$work/another folder/deeper/two/$name")"
     [ "$first" = "$second" ] || die "self-test: two builds differ: $first and $second"
+
+    # The switch for the telemetry, and a plug-in that lost it.
+    check_telemetry_switch "$work/build-one/stage"
+    mkdir "$work/no-switch"
+    LC_ALL=C tr -d '\000' < "$work/build-one/stage/onnxruntime_providers_webgpu.dll" \
+        | LC_ALL=C sed 's/ORT_DISABLE_TELEMETRY/ORT_ANOTHER_TELEMETRY/g' \
+        > "$work/no-switch/onnxruntime_providers_webgpu.dll"
+    refuses "does not know the switch" check_telemetry_switch "$work/no-switch"
+    printf 'nothing' > "$work/no-switch/onnxruntime_providers_webgpu.dll"
+    refuses "no longer names" check_telemetry_switch "$work/no-switch"
+    cp "$work/build-one/stage/onnxruntime_providers_webgpu.dll" "$work/no-switch/"
+    printf 'nothing' > "$work/no-switch/onnxruntime.dll"
+    refuses "onnxruntime.dll does not know" check_telemetry_switch "$work/no-switch"
 
     # A file too many, in the list of the finished zip.
     cp "$work/build-one/read-back.names" "$work/names"

@@ -167,7 +167,7 @@ fn problems_with(
     if addon == Some(CpuReason::NoAddon) {
         return vec![CpuReason::NoAddon];
     }
-    let (switch, off) = guard::TELEMETRY_SWITCH;
+    let switches = [guard::TELEMETRY_SWITCH, guard::TRACING_SWITCH];
     let telemetry_off = known.telemetry_off;
     let vc = known.vc.clone();
     // What was read already. The loader's own checks look at it.
@@ -177,7 +177,10 @@ fn problems_with(
         pause: Box::new(|| {}),
         addon: Box::new(|| AddonState::Absent),
         vc_file: Box::new(move |name| vc.file(name)),
-        env: Box::new(move |name| (name == switch && telemetry_off).then(|| off.to_string())),
+        env: Box::new(move |name| {
+            let (_, off) = switches.iter().find(|(switch, _)| *switch == name)?;
+            telemetry_off.then(|| off.to_string())
+        }),
         fits_code_page: Box::new(fits_code_page),
         short_path: Box::new(short_path),
         only_system_dlls: Box::new(|| true),
@@ -414,7 +417,9 @@ mod tests {
             [
                 "gpu add-on is for another version, run crystalline gpu install".to_string(),
                 no_file.problem().unwrap(),
-                "telemetry could not be switched off, the add-on is not loaded".to_string(),
+                "telemetry could not be switched off (ORT_DISABLE_TELEMETRY and \
+                 ORT_RUNNING_UNIT_TESTS not set to 1), the add-on is not loaded"
+                    .to_string(),
                 CpuReason::BadEnds.to_string(),
                 CpuReason::DeveloperMode(DeveloperModeWhy::On).to_string(),
             ]

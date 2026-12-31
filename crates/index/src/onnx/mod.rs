@@ -42,6 +42,12 @@ pub mod runtime;
 ))]
 pub(crate) mod session;
 #[cfg(all(
+    feature = "testing",
+    feature = "local-embeddings",
+    any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
+))]
+pub mod testing;
+#[cfg(all(
     feature = "local-embeddings",
     any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
 ))]
