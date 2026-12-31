@@ -293,7 +293,10 @@ fn refused_while_open(state_dir: &Path, write: bool, share: u32) {
     let _open = options.open(&dll).unwrap();
     assert_eq!(
         refused(load_with(&Reads::system(copy.path()))),
-        format!("gpu add-on is in use by another program: {PLUGIN_DLL}")
+        format!(
+            "gpu add-on cannot be read now: {PLUGIN_DLL}, maybe another program uses it, \
+             restart Crystalline to try again"
+        )
     );
     nothing_is_loaded();
 }

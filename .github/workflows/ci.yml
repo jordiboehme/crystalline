@@ -720,7 +720,12 @@ jobs:
             filter: package(crystalline) & test(gpu_install_replaces_the_daemon)
             threads: 1
           - leg: models
-            filter: package(crystalline-index) & test(/^onnx_models::/)
+            filter: package(crystalline-index) & test(/^onnx_models::/) & !test(/^onnx_models::both_/)
+            threads: 1
+          # The contradiction model beside the embedding model. A leg of its
+          # own, because it downloads 1.7 GB that no cache holds.
+          - leg: contradiction
+            filter: package(crystalline-index) & test(/^onnx_models::both_/)
             threads: 1
           # The same rows through candle, which runs the model for everybody
           # without the add-on. Slow in a build without optimization.
@@ -754,23 +759,25 @@ jobs:
           bash scripts/ci/gpu-runner.sh developer-mode-off
           bash scripts/ci/gpu-runner.sh add-on gpu-addon-zip/crystalline-gpu-v0.0.0-windows-amd64.zip
           bash scripts/ci/gpu-runner.sh collector
-          printf '%s\n' \
-            "CRYSTALLINE_TEST_GPU_ZIP=$GITHUB_WORKSPACE\\gpu-addon-zip\\crystalline-gpu-v0.0.0-windows-amd64.zip" \
-            "CRYSTALLINE_MODELS_DIR=$GITHUB_WORKSPACE\\gpu-addon-models" >> "$GITHUB_ENV"
+          echo "CRYSTALLINE_TEST_GPU_ZIP=$GITHUB_WORKSPACE\\gpu-addon-zip\\crystalline-gpu-v0.0.0-windows-amd64.zip" >> "$GITHUB_ENV"
 
       # By the commits and the digests that models.rs pins. What is missing,
-      # the tests download.
+      # the tests download: the contradiction model always, because its 1.7 GB
+      # would push the caches of the other jobs out.
       - name: Name the models
         id: pins
-        if: ${{ matrix.leg == 'models' || matrix.leg == 'candle' }}
+        if: ${{ matrix.leg == 'models' || matrix.leg == 'contradiction' || matrix.leg == 'candle' }}
         shell: bash
         run: |
           pins=$(grep -E '^ +(revision|sha256): "' crates/index/src/embed/models.rs)
           echo "key=gpu-addon-models-$(sha256sum <<<"$pins" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          # Not in the other legs: a folder of one's own changes what a model
+          # says when its file is wrong.
+          echo "CRYSTALLINE_MODELS_DIR=$GITHUB_WORKSPACE\\gpu-addon-models" >> "$GITHUB_ENV"
 
       - name: Restore the models
         id: models
-        if: ${{ matrix.leg == 'models' || matrix.leg == 'candle' }}
+        if: ${{ matrix.leg == 'models' || matrix.leg == 'contradiction' || matrix.leg == 'candle' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: gpu-addon-models
@@ -798,7 +805,8 @@ jobs:
           cargo-nextest nextest run --archive-file gpu-addon-tests.tar.zst --workspace-remap . "${how[@]}" \
             --run-ignored "$IGNORED" --no-tests=fail --no-fail-fast --test-threads "$THREADS" -E "$FILTER"
 
-      # Only the leg with every file. See the add-on's cache above.
+      # Only the leg that has both files of the embedding model and nothing
+      # else. See the add-on's cache above.
       - name: Save the models
         if: ${{ matrix.leg == 'models' && steps.models.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

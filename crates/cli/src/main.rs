@@ -2672,8 +2672,8 @@ impl std::fmt::Display for ExitWith {
 impl std::error::Error for ExitWith {}
 
 fn main() -> std::process::ExitCode {
-    // The optional GPU add-on's DLLs read these while they load, and are
-    // refused without them. The first is the documented switch for the
+    // The optional GPU add-on's DLLs read these when they load or later, and
+    // are refused without them. The first is the documented switch for the
     // telemetry of ONNX Runtime. The second is an internal signal of its own
     // tests: onnxruntime.dll writes three events to the tracing of Windows at
     // each load, and the documented switch does not stop them. The CI job

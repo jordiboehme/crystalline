@@ -65,8 +65,10 @@ pub const VC_RUNTIME_INSTALLER: &str = "https://aka.ms/vs/17/release/vc_redist.x
 
 /// The documented variable that turns the telemetry of ONNX Runtime off, and
 /// the value that does it. It stops the uploader, which only the graphics
-/// plug-in has. The DLLs read it while they are loaded, so the program sets
-/// it as the first thing in `main`, and [`TRACING_SWITCH`] with it.
+/// plug-in has. The plug-in reads it when its uploader starts, which is at
+/// the first error, and `onnxruntime.dll` reads [`TRACING_SWITCH`] when it is
+/// loaded. So the program sets both as the first thing in `main` and never
+/// changes them.
 pub const TELEMETRY_SWITCH: (&str, &str) = ("ORT_DISABLE_TELEMETRY", "1");
 
 /// The variable that keeps `onnxruntime.dll` from the tracing of Windows.

@@ -22,6 +22,10 @@ pub const SKIP_DEVELOPER_MODE_ENV: &str = "CRYSTALLINE_TEST_GPU_SKIP_DEVELOPER_M
 /// something the processor does and not as a card.
 const PLUGIN_ACCEPTS_SOFTWARE_ENV: &str = "ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER";
 
+/// How far a logit of the contradiction model on a card may be from its
+/// reference.
+pub const LOGIT_LIMIT: f32 = super::parity::CARD_LOGIT_LIMIT;
+
 fn is_set(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| value == "1")
 }
