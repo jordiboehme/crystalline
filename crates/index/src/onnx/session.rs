@@ -2,18 +2,22 @@
 //! cannot make one without a device: a session that names none lets the
 //! library pick.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
+use crystalline_core::config;
 use ort::device::Device;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionInputValue};
 use ort::value::TensorRef;
 
 use super::card::{Card, ListedDevice, WEBGPU_PROVIDER};
-use super::gpu::{AddOn, CARD_CAN_BE_PROVEN, Output, TokenModel};
+use super::gpu::{AddOn, Output, TRUST_PICK_ENV, TokenModel};
 use super::guard::DeveloperMode;
-use super::runtime::{Runtime, with_no_error_dialogs};
+use super::proof::AdapterUse;
+use super::runtime::{Runtime, adapter_use, card_opens, with_no_error_dialogs};
 
 /// What a session on a card tells the plug-in. It ignores the device that the
 /// session names, and with these it takes the first card of the list that the
@@ -163,13 +167,28 @@ impl AddOn for Runtime {
         self.developer_mode()
     }
 
-    /// Nothing counts bad ends yet.
-    fn ended_badly(&self) -> bool {
-        false
+    fn is_the_daemon(&self) -> bool {
+        super::CARD_ALLOWED.load(Ordering::Relaxed)
     }
 
-    fn can_prove_the_card(&self) -> bool {
-        CARD_CAN_BE_PROVEN
+    fn state_dir(&self) -> Option<PathBuf> {
+        config::state_dir().ok()
+    }
+
+    fn card_opens(&self, card: &Card) -> Result<(), String> {
+        with_no_error_dialogs(|| card_opens(card.luid))
+    }
+
+    fn adapter_use(&self) -> Result<Vec<AdapterUse>, String> {
+        adapter_use()
+    }
+
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+
+    fn trusts_the_pick(&self) -> bool {
+        std::env::var(TRUST_PICK_ENV).is_ok_and(|value| value.trim() == "1")
     }
 
     fn on_card(&self, card: &Card, file: &Path) -> Result<Box<dyn TokenModel>, String> {

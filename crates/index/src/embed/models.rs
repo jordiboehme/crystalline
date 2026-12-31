@@ -523,6 +523,10 @@ pub fn retire_older_snapshots(models_dir: &Path, model: &LocalModel) -> Vec<Stri
 ///   Where the snapshot's files are copies rather than links (Windows), the
 ///   blobs cannot be told apart and stay; that is logged, because the fetch
 ///   may reuse them.
+///
+/// A file in the snapshot that is not one of `model.files` stays in every
+/// case, with its blob: the model's file for the GPU add-on is one, and this
+/// load never read it.
 pub fn remove_failed_pinned_snapshot(models_dir: &Path, model: &LocalModel, user_dir: bool) {
     remove_failed_snapshot(models_dir, &model.pinned(), user_dir);
 }
@@ -534,6 +538,10 @@ pub fn remove_failed_snapshot(models_dir: &Path, model: &PinnedRepo<'_>, user_di
     let repo_dir = models_dir.join(hub_dir_name(model.repo));
     let snapshots = repo_dir.join("snapshots");
     let pinned = [model.revision.to_string()];
+    let extra = extra_files(&snapshots.join(model.revision), model.files);
+    if !extra.is_empty() {
+        return remove_failed_files(&repo_dir, model, &extra, user_dir);
+    }
     if user_dir {
         remove_snapshots(&repo_dir, model, &pinned, false);
         return;
@@ -561,14 +569,97 @@ pub fn remove_failed_snapshot(models_dir: &Path, model: &PinnedRepo<'_>, user_di
         .unwrap_or(false);
     remove_snapshots(&repo_dir, model, &pinned, true);
     if copied {
-        tracing::warn!(
-            model = model.id,
-            path = %repo_dir.join("blobs").display(),
-            "removed the pinned snapshot of the {} that failed to load, but its \
-             files were copies, so the blobs they came from stay and the next fetch may reuse them",
-            model.what
-        );
+        warn_about_copies(&repo_dir, model);
     }
+}
+
+/// The files below a folder, at any depth. A link counts as a file.
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .flat_map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => files_below(&entry.path()),
+            _ => vec![entry.path()],
+        })
+        .collect()
+}
+
+/// The files of a snapshot that the loader did not ask for by name.
+fn extra_files(snapshot: &Path, files: &[&str]) -> Vec<PathBuf> {
+    let mut found = files_below(snapshot);
+    found.retain(|path| !files.iter().any(|file| *path == snapshot.join(file)));
+    found
+}
+
+/// [`remove_failed_snapshot`] for a snapshot that also holds `extra` files:
+/// these and their blobs stay.
+fn remove_failed_files(repo_dir: &Path, model: &PinnedRepo<'_>, extra: &[PathBuf], user_dir: bool) {
+    let snapshots = repo_dir.join("snapshots");
+    let failed: Vec<PathBuf> = model
+        .files
+        .iter()
+        .map(|file| snapshots.join(model.revision).join(file))
+        .filter(|path| path.symlink_metadata().is_ok())
+        .collect();
+    let blobs: Vec<Option<String>> = failed.iter().map(|f| blob_name(repo_dir, f)).collect();
+    let remove = |path: &Path| {
+        if let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), "leaving a file of the {} in place: {e}", model.what);
+        }
+    };
+    failed.iter().for_each(|path| remove(path));
+    if user_dir {
+        return;
+    }
+    let others: Vec<String> = snapshot_commits(&snapshots)
+        .into_iter()
+        .filter(|c| c != model.revision)
+        .collect();
+    let (complete, broken): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|c| snapshot_complete(&snapshots.join(c), model.files));
+    if complete.is_empty() {
+        // Everything else goes, so the fetch starts clean. A copied file
+        // needs no blob, so only linked ones keep theirs.
+        remove_snapshots(repo_dir, model, &broken, true);
+        let needed: Vec<String> = extra
+            .iter()
+            .filter_map(|f| blob_name(repo_dir, f))
+            .collect();
+        for blob in files_below(&repo_dir.join("blobs")) {
+            let name = blob.file_name().unwrap_or_default().to_string_lossy();
+            if !needed.iter().any(|n| *n == name) {
+                remove(&blob);
+            }
+        }
+        return;
+    }
+    let kept: Vec<String> = files_below(&snapshots)
+        .iter()
+        .filter_map(|f| blob_name(repo_dir, f))
+        .collect();
+    for blob in blobs.iter().flatten().filter(|b| !kept.contains(b)) {
+        remove(&repo_dir.join("blobs").join(blob));
+    }
+    if blobs.contains(&None) {
+        warn_about_copies(repo_dir, model);
+    }
+}
+
+/// The next fetch may take the damaged content again.
+fn warn_about_copies(repo_dir: &Path, model: &PinnedRepo<'_>) {
+    tracing::warn!(
+        model = model.id,
+        path = %repo_dir.join("blobs").display(),
+        "removed the pinned snapshot of the {} that failed to load, but its \
+         files were copies, so the blobs they came from stay and the next fetch may reuse them",
+        model.what
+    );
 }
 
 /// Remove the given snapshot directories of one repository and, with
@@ -583,12 +674,10 @@ fn remove_snapshots(
 ) -> Vec<String> {
     let snapshots = repo_dir.join("snapshots");
     let blobs_of = |commit: &str| -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(snapshots.join(commit)) else {
-            return Vec::new();
-        };
-        entries
-            .flatten()
-            .filter_map(|e| blob_name(repo_dir, &e.path()))
+        // Also the file for the GPU add-on, which is in a folder of its own.
+        files_below(&snapshots.join(commit))
+            .iter()
+            .filter_map(|file| blob_name(repo_dir, file))
             .collect()
     };
     let mut removed = Vec::new();
@@ -1688,6 +1777,69 @@ mod tests {
             );
         }
         assert_eq!(choose_snapshot(root, g), SnapshotChoice::Missing);
+    }
+
+    /// The file for the GPU add-on is 390 MB and was never read by the load
+    /// that failed, so it stays with its blob, alone, beside an older
+    /// snapshot and in a folder the user provides.
+    #[cfg(unix)]
+    #[test]
+    fn the_self_heal_keeps_the_file_for_the_gpu_add_on() {
+        let g = granite();
+        for (older, user_dir) in [(false, false), (true, false), (false, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            if older {
+                linked_snapshot(root, g, OLD_A, "old");
+            }
+            linked_snapshot(root, g, g.revision, "new");
+            let repo = root.join(g.cache_dir_name());
+            let snapshot = repo.join("snapshots").join(g.revision);
+            let onnx = etag("new", "onnx/model.onnx");
+            std::fs::write(repo.join("blobs").join(&onnx), "onnx").unwrap();
+            std::fs::create_dir(snapshot.join("onnx")).unwrap();
+            let link = snapshot.join("onnx").join("model.onnx");
+            std::os::unix::fs::symlink(format!("../../../blobs/{onnx}"), &link).unwrap();
+
+            remove_failed_pinned_snapshot(root, g, user_dir);
+            assert_eq!(std::fs::read_to_string(&link).unwrap(), "onnx");
+            for file in g.files {
+                assert!(!snapshot.join(file).exists(), "{file}");
+                let blob = |tag| repo.join("blobs").join(etag(tag, file)).is_file();
+                assert_eq!(blob("new"), user_dir, "{file}");
+                assert_eq!(blob("old"), older, "{file}");
+                let old = repo.join("snapshots").join(OLD_A).join(file);
+                assert_eq!(old.is_file(), older, "{file}");
+            }
+            // A snapshot that goes takes the blob of that file with it.
+            if older {
+                let pinned = [g.revision.to_string()];
+                remove_snapshots(&repo, &g.pinned(), &pinned, true);
+                assert!(!repo.join("blobs").join(&onnx).exists());
+            }
+        }
+    }
+
+    /// The same where the cache copies: the damaged content goes, or the next
+    /// fetch would take it again.
+    #[test]
+    fn the_self_heal_keeps_a_copied_file_for_the_gpu_add_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let g = granite();
+        copied_snapshot(tmp.path(), g, g.revision, b"corrupt");
+        let repo = tmp.path().join(g.cache_dir_name());
+        let snapshot = repo.join("snapshots").join(g.revision);
+        std::fs::create_dir(snapshot.join("onnx")).unwrap();
+        std::fs::write(snapshot.join("onnx").join("model.onnx"), "onnx").unwrap();
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::write(repo.join("blobs").join("stale"), b"corrupt").unwrap();
+
+        remove_failed_pinned_snapshot(tmp.path(), g, false);
+        assert!(snapshot.join("onnx").join("model.onnx").is_file());
+        assert!(!repo.join("blobs").join("stale").exists());
+        for file in g.files {
+            assert!(!snapshot.join(file).exists(), "{file}");
+        }
     }
 
     /// In a folder the user provides, the self-heal removes the pinned

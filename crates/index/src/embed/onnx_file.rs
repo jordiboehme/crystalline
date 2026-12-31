@@ -102,16 +102,15 @@ pub async fn download_onnx_file(models_dir: &Path, model: &'static LocalModel) -
     }
 }
 
-/// Removes the model's file for ONNX Runtime from every snapshot in the cache,
-/// and the content behind it; `false` when there was none. The model's other
-/// files stay. Only for Crystalline's own cache, never for a folder the user
-/// provides.
-pub fn remove_onnx_file(models_dir: &Path, model: &LocalModel) -> io::Result<bool> {
+/// Everything the cache holds of the model's file for ONNX Runtime: the file
+/// in every snapshot, the content behind it, and what a download that broke
+/// off left. The model's other files are not in it. No network.
+pub fn onnx_files_in_cache(models_dir: &Path, model: &LocalModel) -> io::Result<Vec<PathBuf>> {
     let Some(onnx) = &model.onnx else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     let repo = models_dir.join(hub_dir_name(model.repo));
-    let mut removed = false;
+    let mut found = Vec::new();
     let snapshots = match std::fs::read_dir(repo.join("snapshots")) {
         Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
         Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -123,16 +122,33 @@ pub fn remove_onnx_file(models_dir: &Path, model: &LocalModel) -> io::Result<boo
             continue;
         }
         let file = snapshot.path().join(onnx.path);
-        let folder = file.parent().unwrap_or(&file).to_path_buf();
-        if !folder.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-            continue;
+        let folder = file.parent().unwrap_or(&file);
+        if folder.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            found.push(file);
         }
-        removed |= remove_file(&file)?;
-        // Only when the model file was all it held.
-        let _ = std::fs::remove_dir(&folder);
     }
     // The cache names the content of a large file by its SHA-256.
-    removed |= remove_file(&repo.join("blobs").join(onnx.sha256))?;
+    let blobs = repo.join("blobs");
+    found.push(blobs.join(onnx.sha256));
+    found.push(blobs.join(format!("{}.incomplete", onnx.sha256)));
+    found.retain(|path| path.symlink_metadata().is_ok());
+    Ok(found)
+}
+
+/// Removes everything [`onnx_files_in_cache`] finds; `false` when there was
+/// nothing. Only for Crystalline's own cache, never for a folder the user
+/// provides.
+pub fn remove_onnx_file(models_dir: &Path, model: &LocalModel) -> io::Result<bool> {
+    let mut removed = false;
+    for path in onnx_files_in_cache(models_dir, model)? {
+        removed |= remove_file(&path)?;
+        // Only the folder of a snapshot, and only when it is empty now.
+        if let Some(folder) = path.parent()
+            && !folder.ends_with("blobs")
+        {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
     Ok(removed)
 }
 
@@ -247,6 +263,7 @@ mod tests {
         let blobs = repo.join("blobs");
         std::fs::create_dir_all(&blobs).unwrap();
         std::fs::write(blobs.join(GOOD), "good").unwrap();
+        std::fs::write(blobs.join(format!("{GOOD}.incomplete")), "go").unwrap();
         std::fs::write(blobs.join("another"), "w").unwrap();
         for commit in [older, model().revision] {
             snapshot(cache.path(), commit, "w", Some("good"));
@@ -256,6 +273,12 @@ mod tests {
         assert!(remove_onnx_file(cache.path(), &model()).unwrap());
         assert_eq!(state(cache.path()), OnnxFileState::Missing);
         assert!(!blobs.join(GOOD).exists());
+        assert!(!blobs.join(format!("{GOOD}.incomplete")).exists());
+        assert!(
+            onnx_files_in_cache(cache.path(), &model())
+                .unwrap()
+                .is_empty()
+        );
         assert!(blobs.join("another").exists());
         for commit in [older, model().revision] {
             let snapshot = repo.join("snapshots").join(commit);

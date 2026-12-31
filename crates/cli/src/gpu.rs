@@ -3,14 +3,19 @@
 //!
 //! Each command is a plain course of steps over a [`Machine`], so all of them
 //! are tested on every system. [`Here`] is the real one. Nothing in this file
-//! loads a DLL but `gpu status`, which lists the graphics cards and ends.
+//! loads a DLL but the hidden `gpu list-cards`, a process of its own that
+//! `gpu status` starts: a driver that ends it takes no answer away.
 //!
 //! Windows does not replace or delete a DLL that a program has loaded. So
 //! whatever changes the add-on's folder stops the daemon first and waits until
 //! its process is gone, and changes nothing when it does not end.
+//!
+//! What a complete add-on is used for depends on the build ([`BuildUse`]), and
+//! every text about it asks for that.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use crystalline_core::addon::{
@@ -19,14 +24,15 @@ use crystalline_core::addon::{
 use crystalline_core::config::{self, EmbeddingsConfig};
 use crystalline_core::update::display_path;
 use crystalline_index::addon_facts::{
-    self, ADDON_EXISTS_HERE, EMBEDDING_CARD_MEMORY_MB, VcRuntime,
+    self, ADDON_EXISTS_HERE, BuildUse, EMBEDDING_CARD_MEMORY_MB, VcRuntime,
 };
 use crystalline_index::onnx::card::{Card, CardChoice, ListedDevice, choose_card};
 use crystalline_index::onnx::guard::{
     DeveloperMode, VC_RUNTIME_INSTALLER, VC_RUNTIME_MINIMUM, VcFile,
 };
 use crystalline_index::{LocalModel, OnnxFileCheck, OnnxFileState, SnapshotChoice};
-use crystalline_service::instance::{DaemonStop, StoppedDaemon};
+use crystalline_service::instance::{DaemonStop, SessionsHeld};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ExitWith;
@@ -43,7 +49,23 @@ const ADDON_DOWNLOAD_MB: u64 = 21;
 const FROM_HINT: &str =
     "If you have the zip of the add-on, install it with: crystalline gpu install --from <zip>";
 
+const NOTHING_NOTED: &str = "No bad run on the graphics card is noted. Nothing was changed.";
+
 const FILES_IN_USE: &str = "Windows does not change files that are in use";
+
+const TAKES_LONGER: &str = "Waiting for the running Crystalline to end. It finishes a share that \
+     runs first, so this can take over a minute.";
+
+/// How long the daemon may take to say its status.
+const STATUS_WAIT: Duration = Duration::from_secs(5);
+
+/// How long the process that lists the graphics cards may take.
+const LIST_WAIT: Duration = Duration::from_secs(30);
+
+const NO_CARD_YET: &str = "this version of Crystalline does not use the graphics card yet";
+
+const NOT_USED_YET: &str = "This version of Crystalline does not use the add-on yet. The models \
+     run on the CPU as before.";
 
 const STARTS_AGAIN: &str = "Crystalline starts again with the next session of your AI tool. \
      If you started it yourself, start it again the same way.";
@@ -67,7 +89,7 @@ enum ModelFile {
 }
 
 impl ModelFile {
-    /// Whether `gpu install` can bring something.
+    /// Whether `gpu install` must bring something.
     fn must_be_fetched(&self) -> bool {
         matches!(
             self,
@@ -106,10 +128,10 @@ impl ModelFile {
 
 /// What happened to a running daemon.
 enum Stop {
-    /// None ran.
-    None,
+    /// None ran. Connected sessions start none while the value lives.
+    None(#[allow(dead_code)] Option<SessionsHeld>),
     /// It ended. Connected sessions wait while the value lives.
-    Ended(#[allow(dead_code)] Option<StoppedDaemon>),
+    Ended(#[allow(dead_code)] Option<SessionsHeld>),
     /// It is still there.
     Running(Option<u32>),
 }
@@ -126,8 +148,20 @@ struct DaemonModel {
     device: Option<String>,
 }
 
-/// What the graphics cards were asked.
+/// The running daemon, as far as it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum Daemon {
+    /// None runs.
+    None,
+    /// It runs and does not say its status.
+    Silent,
+    Answers(Vec<DaemonModel>),
+}
+
+/// What the graphics cards were asked. It is also the answer of the process
+/// that lists them, one line of JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Devices {
     Listed(Vec<ListedDevice>),
     /// They could not be listed, or nobody asked: why.
@@ -146,13 +180,15 @@ struct Facts {
     marker: Option<Marker>,
     /// Who switched the graphics card off, in the words of the device line.
     off: Option<String>,
-    /// The models of the running daemon, `None` when none runs.
-    daemon: Option<Vec<DaemonModel>>,
+    daemon: Daemon,
+    /// What this build does with the add-on.
+    can: BuildUse,
 }
 
 /// Everything the commands do to the machine.
 trait Machine {
     fn addon_exists_here(&self) -> bool;
+    fn build_use(&self) -> BuildUse;
     fn say(&self, text: &str);
     /// Asks a question at the terminal; `None` when there is no terminal.
     fn ask(&self, question: &str) -> Option<bool>;
@@ -160,19 +196,29 @@ trait Machine {
     async fn fetch_zip(&self) -> anyhow::Result<Vec<u8>>;
     fn check_zip(&self, zip: &[u8]) -> Result<(), AddonError>;
     fn install_zip(&self, zip: &[u8]) -> Result<PathBuf, AddonError>;
+    /// Notes a zip that holds the very files that are installed.
+    fn note_same_files(&self, zip: &[u8]) -> bool;
     fn remove_addon(&self) -> std::io::Result<bool>;
     fn remove_other_versions(&self) -> std::io::Result<Vec<String>>;
     /// Fetches what is missing of the model's files and checks it.
     async fn fetch_model_file(&self) -> anyhow::Result<()>;
+    /// Whether the model cache holds files that only the add-on needs; never
+    /// in a folder the user provides.
+    fn has_model_files(&self) -> anyhow::Result<bool>;
     /// Removes the add-on's model files; `None` in a folder the user provides.
     fn remove_model_files(&self) -> anyhow::Result<Option<bool>>;
+    /// The note about the earlier runs, as it is on disk.
+    fn marker(&self) -> Option<Marker>;
     fn forget_bad_ends(&self) -> std::io::Result<bool>;
     async fn stop_daemon(&self) -> Stop;
     fn examine(&self) -> Examination;
     fn model_file(&self) -> anyhow::Result<ModelFile>;
+    /// Asks the running daemon for its status, for a few seconds at most.
+    async fn daemon(&self) -> Daemon;
     async fn facts(&self) -> anyhow::Result<Facts>;
-    /// Loads the add-on to list the graphics cards. Only `gpu status` may.
-    fn list_devices(&self) -> Devices;
+    /// Lists the graphics cards in a process of its own. Only `gpu status`
+    /// may, because that process loads the add-on.
+    async fn list_devices(&self) -> Devices;
 }
 
 fn only_here(machine: &impl Machine) -> anyhow::Result<()> {
@@ -184,8 +230,8 @@ fn only_here(machine: &impl Machine) -> anyhow::Result<()> {
     Err(ExitWith(EXIT_NOT_HERE).into())
 }
 
-/// Stops the daemon before `what` changes, and says `why`. The caller keeps the answer until
-/// its change is done.
+/// Stops the daemon before `what` changes, and says `why`. The caller keeps
+/// the answer until its change is done.
 async fn stop_before(machine: &impl Machine, what: &str, why: &str) -> anyhow::Result<Stop> {
     let stop = machine.stop_daemon().await;
     if let Stop::Running(pid) = stop {
@@ -193,9 +239,9 @@ async fn stop_before(machine: &impl Machine, what: &str, why: &str) -> anyhow::R
             .map(|pid| format!(" (process {pid})"))
             .unwrap_or_default();
         bail!(
-            "Crystalline is still running{process}, and {why}. \
-             {what} was not changed. Close your AI tools, run crystalline ctl shutdown, and try \
-             again"
+            "Crystalline is still running{process}, and {why}. {what} was not changed. It may \
+             still finish a share, so try again in a few minutes. If it stays, close your AI \
+             tools, run crystalline ctl shutdown, and try again"
         );
     }
     if matches!(stop, Stop::Ended(_)) {
@@ -208,9 +254,21 @@ async fn stop_before(machine: &impl Machine, what: &str, why: &str) -> anyhow::R
 
 async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyhow::Result<()> {
     only_here(machine)?;
+    let can = machine.build_use();
     let state = machine.examine().state;
     let addon_ready = matches!(state, AddonState::Ready { .. });
     let model = machine.model_file()?;
+    if addon_ready && let Some(path) = from {
+        // Noted, so the next update knows this zip. One that cannot be read
+        // is no loss here.
+        if let Ok(zip) = machine.read_zip(path) {
+            machine.note_same_files(&zip);
+        }
+        machine.say(&format!(
+            "The add-on is complete, so {} was not used.",
+            display_path(path)
+        ));
+    }
     if addon_ready && !model.must_be_fetched() {
         machine.say(&format!(
             "The GPU add-on {ADDON_VERSION} is installed and complete. Nothing to download."
@@ -220,7 +278,7 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
         return Ok(());
     }
 
-    machine.say(&introduction(addon_ready, from, &model));
+    machine.say(&introduction(can, addon_ready, from, &model));
     if !yes {
         match machine.ask("Install it now? [y/N] ") {
             Some(true) => {}
@@ -271,19 +329,17 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
         ));
     }
     remove_others(machine);
-    let was_running = matches!(stopped, Stop::Ended(_));
-    drop(stopped);
 
     let facts = machine.facts().await?;
     machine.say(&render_checks(&facts));
     if let Some(err) = model_error {
         bail!(
-            "the model file for the add-on is missing: {err:#}. The model stays on the CPU until \
-             it is there. Run crystalline gpu install again when the network works"
+            "the model file for the add-on is missing: {err:#}. Without it the add-on runs no \
+             model. Run crystalline gpu install again when the network works"
         );
     }
     machine.say(&next_start(&facts));
-    if was_running {
+    if matches!(stopped, Stop::Ended(_)) {
         machine.say(STARTS_AGAIN);
     }
     Ok(())
@@ -302,14 +358,42 @@ fn remove_others(machine: &impl Machine) {
     }
 }
 
-fn introduction(addon_ready: bool, from: Option<&Path>, model: &ModelFile) -> String {
+/// What the add-on is for, as far as this build goes.
+fn purpose(can: BuildUse) -> &'static str {
+    match (can.card, can.onnx_cpu) {
+        (true, true) => {
+            "The GPU add-on lets the embedding model run on a dedicated graphics card. Without a \
+             fitting card it runs the model on the CPU."
+        }
+        (true, false) => {
+            "The GPU add-on lets the embedding model run on a dedicated graphics card."
+        }
+        (false, true) => {
+            "The GPU add-on runs the embedding model on the CPU with ONNX Runtime. This version \
+             of Crystalline does not use the graphics card yet."
+        }
+        (false, false) => {
+            "The GPU add-on is there to run the embedding model on a dedicated graphics card. \
+             This version of Crystalline does not use it yet. The models run on the CPU as \
+             before."
+        }
+    }
+}
+
+fn introduction(
+    can: BuildUse,
+    addon_ready: bool,
+    from: Option<&Path>,
+    model: &ModelFile,
+) -> String {
     let mut lines = vec![
-        "The GPU add-on lets the embedding model run on a dedicated graphics card. It holds \
-         ONNX Runtime and its WebGPU plug-in from Microsoft."
+        purpose(can).to_string(),
+        "It holds ONNX Runtime and its WebGPU plug-in from Microsoft. It is optional, needs no \
+         account and sends nothing."
             .to_string(),
-        "It is optional, needs no account and sends nothing.".to_string(),
     ];
     let mut downloads = Vec::new();
+    let mut model_mb = 0;
     if !addon_ready {
         match from {
             Some(path) => lines.push(format!(
@@ -330,7 +414,9 @@ fn introduction(addon_ready: bool, from: Option<&Path>, model: &ModelFile) -> St
         && model.must_be_fetched()
         && let Some(onnx) = &local.onnx
     {
+        model_mb = onnx.download_mb;
         if *base_missing {
+            model_mb += local.download_mb;
             downloads.push(format!(
                 "  the model {}, about {} MB, from Hugging Face",
                 local.id, local.download_mb
@@ -345,7 +431,15 @@ fn introduction(addon_ready: bool, from: Option<&Path>, model: &ModelFile) -> St
         lines.push("It downloads:".to_string());
         lines.append(&mut downloads);
     }
+    if model_mb > 0 {
+        lines.push(format!(
+            "The model files take about {} MB on the disk, because the model cache keeps two \
+             copies of each file on Windows.",
+            2 * model_mb
+        ));
+    }
     lines.extend(model.note());
+    lines.push("A running Crystalline is stopped for a moment.".to_string());
     lines.join("\n")
 }
 
@@ -357,7 +451,7 @@ fn render_checks(facts: &Facts) -> String {
         format!("  Visual C++ runtime: {}", vc_line(&facts.vc)),
         format!(
             "  Windows Developer Mode: {}",
-            developer_mode_line(facts.developer_mode)
+            developer_mode_line(facts.developer_mode, facts.can)
         ),
     ];
     lines.push(format!("  Model file: {}", model_line(&facts.model)));
@@ -366,18 +460,29 @@ fn render_checks(facts: &Facts) -> String {
 
 /// What the next start does with a complete install.
 fn next_start(facts: &Facts) -> String {
+    let BuildUse { card, onnx_cpu } = facts.can;
     if facts.model.note().is_some() {
-        "No model of this setup uses the add-on.".to_string()
-    } else if let Some(off) = &facts.off {
-        format!("The graphics card is {off}, so the next start does not use the add-on.")
-    } else if facts.vc.problem().is_some() {
-        "The next start uses the add-on when the Visual C++ runtime is installed.".to_string()
-    } else if card_allowed(facts) == GpuAllowed::No {
-        "The next start uses the add-on, but not the graphics card, because two runs on it ended \
-         badly. To try the card again, run: crystalline gpu retry"
-            .to_string()
-    } else {
-        "The next start of Crystalline uses the add-on.".to_string()
+        return "No model of this setup uses the add-on.".to_string();
+    }
+    if !card && !onnx_cpu {
+        return NOT_USED_YET.to_string();
+    }
+    if let Some(off) = &facts.off {
+        return format!("The graphics card is {off}, so the next start does not use the add-on.");
+    }
+    if facts.vc.problem().is_some() {
+        return "The next start uses the add-on when the Visual C++ runtime is installed."
+            .to_string();
+    }
+    match (card_closed(facts), onnx_cpu) {
+        (None, _) => "The next start of Crystalline uses the add-on.".to_string(),
+        (Some(why), true) => format!(
+            "The next start of Crystalline uses the add-on on the CPU and not the graphics card: \
+             {why}."
+        ),
+        (Some(why), false) => {
+            format!("The next start of Crystalline does not use the add-on: {why}.")
+        }
     }
 }
 
@@ -385,6 +490,12 @@ fn next_start(facts: &Facts) -> String {
 
 async fn remove(machine: &impl Machine) -> anyhow::Result<()> {
     only_here(machine)?;
+    if matches!(machine.examine().state, AddonState::Absent) && !machine.has_model_files()? {
+        // What a run that died left behind, and nothing a program has loaded.
+        remove_others(machine);
+        machine.say("The GPU add-on is not installed. Nothing was changed.");
+        return Ok(());
+    }
     let stopped = stop_before(machine, "The add-on", FILES_IN_USE).await?;
     let addon = machine
         .remove_addon()
@@ -413,6 +524,10 @@ async fn remove(machine: &impl Machine) -> anyhow::Result<()> {
 
 async fn retry(machine: &impl Machine) -> anyhow::Result<()> {
     only_here(machine)?;
+    if earlier_runs(machine.marker(), &machine.daemon().await).0 == 0 {
+        machine.say(NOTHING_NOTED);
+        return Ok(());
+    }
     // A daemon that uses the card writes its own count again when it stops,
     // so it goes first.
     let stopped = stop_before(
@@ -424,10 +539,14 @@ async fn retry(machine: &impl Machine) -> anyhow::Result<()> {
     let forgot = machine
         .forget_bad_ends()
         .context("The count of bad runs could not be removed")?;
-    machine.say(if forgot {
-        "The next start of Crystalline tries the graphics card again."
-    } else {
-        "No run on the graphics card was noted, so there was nothing to forget."
+    machine.say(match (forgot, machine.build_use().card) {
+        (true, true) => "The next start of Crystalline tries the graphics card again.",
+        (true, false) => {
+            "The bad runs are forgotten. This version of Crystalline does not use the graphics \
+             card yet."
+        }
+        // Another run of this command was faster.
+        (false, _) => NOTHING_NOTED,
     });
     if matches!(stopped, Stop::Ended(_)) {
         machine.say(STARTS_AGAIN);
@@ -440,51 +559,77 @@ async fn retry(machine: &impl Machine) -> anyhow::Result<()> {
 async fn status(machine: &impl Machine, as_json: bool) -> anyhow::Result<()> {
     only_here(machine)?;
     let facts = machine.facts().await?;
+    let devices = if matches!(facts.addon.state, AddonState::Ready { .. }) {
+        machine.list_devices().await
+    } else {
+        Devices::Unknown("the add-on is not ready".to_string())
+    };
     if as_json {
-        machine.say(&status_json(&facts, &devices(machine, &facts)).to_string());
-        return Ok(());
+        machine.say(&status_json(&facts, &devices).to_string());
+    } else {
+        machine.say(&render_facts(&facts));
+        machine.say(&render_devices(&facts, &devices));
     }
-    // A driver that ends the process while it lists its cards takes only the
-    // second part away.
-    machine.say(&render_facts(&facts));
-    machine.say(&render_devices(&facts, &devices(machine, &facts)));
     Ok(())
 }
 
-fn devices(machine: &impl Machine, facts: &Facts) -> Devices {
-    if matches!(facts.addon.state, AddonState::Ready { .. }) {
-        machine.list_devices()
-    } else {
-        Devices::Unknown("the add-on is not ready".to_string())
-    }
-}
-
-/// Whether the earlier runs allow the card at the next start. A note that is
-/// open while a daemon runs is that daemon's and no bad end.
-fn card_allowed(facts: &Facts) -> GpuAllowed {
-    let mut marker = facts.marker.clone();
+/// What the next start would make of the note: how many runs ended badly, the
+/// last one among them, and whether the card may be used. A note that is open
+/// while a daemon runs is that daemon's and no bad end.
+fn earlier_runs(mut marker: Option<Marker>, daemon: &Daemon) -> (u32, GpuAllowed) {
     if let Some(marker) = &mut marker
-        && facts.daemon.is_some()
+        && *daemon != Daemon::None
     {
         marker.open = false;
     }
-    addon::on_start(marker, ADDON_VERSION, crystalline_core::VERSION).1
+    let (marker, allowed) = addon::on_start(marker, ADDON_VERSION, crystalline_core::VERSION);
+    (marker.bad_ends, allowed)
+}
+
+/// Why no graphics card is used, whatever cards there are; `None` when the
+/// cards decide.
+fn card_closed(facts: &Facts) -> Option<String> {
+    let why = if !facts.can.card {
+        NO_CARD_YET
+    } else if let Some(off) = &facts.off {
+        off
+    } else {
+        match facts.developer_mode {
+            DeveloperMode::On => "Windows Developer Mode is on",
+            DeveloperMode::Unknown => "could not read whether Windows Developer Mode is on",
+            DeveloperMode::Off
+                if earlier_runs(facts.marker.clone(), &facts.daemon).1 == GpuAllowed::No =>
+            {
+                "two runs on it ended badly, to try it again run crystalline gpu retry"
+            }
+            DeveloperMode::Off => return None,
+        }
+    };
+    Some(why.to_string())
 }
 
 /// Which card the rule takes for the embedding model, or why none.
 fn choice(facts: &Facts, listed: &[ListedDevice]) -> Result<Card, String> {
-    if let Some(off) = &facts.off {
-        return Err(off.clone());
+    match &facts.model {
+        ModelFile::Remote => return Err("the embeddings come from a service".to_string()),
+        ModelFile::None { .. } => return Err("this model has no file for the add-on".to_string()),
+        ModelFile::File { check, .. } => match check.state {
+            OnnxFileState::Good => {}
+            OnnxFileState::Missing => {
+                return Err("its file is missing, run crystalline gpu install".to_string());
+            }
+            OnnxFileState::WrongContent => {
+                return Err(
+                    "its file has the wrong content, run crystalline gpu install".to_string(),
+                );
+            }
+            OnnxFileState::OlderModel => {
+                return Err("the index uses an older version of the model".to_string());
+            }
+        },
     }
-    match facts.developer_mode {
-        DeveloperMode::Off => {}
-        DeveloperMode::On => return Err("Windows Developer Mode is on".to_string()),
-        DeveloperMode::Unknown => {
-            return Err("could not read whether Windows Developer Mode is on".to_string());
-        }
-    }
-    if card_allowed(facts) == GpuAllowed::No {
-        return Err("two runs on the card ended badly, run crystalline gpu retry".to_string());
+    if let Some(why) = card_closed(facts) {
+        return Err(why);
     }
     match choose_card(listed, EMBEDDING_CARD_MEMORY_MB) {
         CardChoice::Card(card) => Ok(card),
@@ -500,17 +645,20 @@ fn vc_line(vc: &VcRuntime) -> String {
     }
 }
 
-fn developer_mode_line(mode: DeveloperMode) -> &'static str {
-    match mode {
-        DeveloperMode::Off => "off",
+fn developer_mode_line(mode: DeveloperMode, can: BuildUse) -> String {
+    let start = match mode {
+        DeveloperMode::Off => return "off".to_string(),
         DeveloperMode::On => {
-            "on. The graphics card is not used, because the plug-in would end Crystalline. The \
-             add-on still runs the model on the CPU."
+            "on. The graphics card is not used with it, because the plug-in would end Crystalline."
         }
         DeveloperMode::Unknown => {
-            "could not be read. That counts as on: the graphics card is not used, and the add-on \
-             still runs the model on the CPU."
+            "could not be read. That counts as on, and the graphics card is not used."
         }
+    };
+    if can.onnx_cpu {
+        format!("{start} The add-on still runs the model on the CPU.")
+    } else {
+        format!("{start} The model runs on the CPU.")
     }
 }
 
@@ -566,25 +714,15 @@ fn vc_file_text(found: &VcFile) -> String {
 }
 
 fn earlier_runs_line(facts: &Facts) -> String {
-    let bad_ends = facts.marker.as_ref().map_or(0, |marker| marker.bad_ends);
-    let open = facts.marker.as_ref().is_some_and(|marker| marker.open);
-    let mut line = match (bad_ends, card_allowed(facts)) {
+    let mut line = match earlier_runs(facts.marker.clone(), &facts.daemon) {
         (0, _) => "none ended badly".to_string(),
         (n, GpuAllowed::Yes) => format!("{n} ended badly"),
         (n, GpuAllowed::No) => format!(
             "{n} ended badly, so the card is not used. To try it again, run: crystalline gpu retry"
         ),
     };
-    if open {
-        line = match (&facts.daemon, card_allowed(facts)) {
-            (Some(_), _) => format!("{line}. A model is on the card now"),
-            (None, GpuAllowed::Yes) => {
-                format!("{line}, and the last one did not end cleanly")
-            }
-            (None, GpuAllowed::No) => "the last ones ended badly, so the card is not used. To try \
-                 it again, run: crystalline gpu retry"
-                .to_string(),
-        };
+    if facts.daemon != Daemon::None && facts.marker.as_ref().is_some_and(|marker| marker.open) {
+        line.push_str(". A model is on the card now");
     }
     line
 }
@@ -611,7 +749,7 @@ fn render_facts(facts: &Facts) -> String {
     }
     lines.push(format!(
         "Windows Developer Mode: {}",
-        developer_mode_line(facts.developer_mode)
+        developer_mode_line(facts.developer_mode, facts.can)
     ));
     lines.push(format!(
         "Telemetry of ONNX Runtime: {}",
@@ -656,8 +794,14 @@ fn render_devices(facts: &Facts, devices: &Devices) -> String {
         }
     }
     match &facts.daemon {
-        None => lines.push("Running Crystalline: none".to_string()),
-        Some(models) => {
+        Daemon::None => lines.push("Running Crystalline: none".to_string()),
+        Daemon::Silent => {
+            lines.push("Running Crystalline: running, but it does not answer".to_string());
+        }
+        Daemon::Answers(models) if models.is_empty() => {
+            lines.push("Running Crystalline: running, it names no model".to_string());
+        }
+        Daemon::Answers(models) => {
             lines.push("Running Crystalline:".to_string());
             lines.extend(models.iter().map(|model| {
                 format!(
@@ -764,6 +908,11 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
             })
         })
         .collect();
+    let (bad_ends, card_allowed) = earlier_runs(facts.marker.clone(), &facts.daemon);
+    let models = match &facts.daemon {
+        Daemon::Answers(models) => &models[..],
+        Daemon::None | Daemon::Silent => &[],
+    };
     let chosen = not_listed.is_none().then(|| choice(facts, listed));
     json!({
         "addon": {
@@ -790,9 +939,9 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
         "telemetry_off": facts.telemetry_off,
         "switched_off": facts.off,
         "earlier_runs": {
-            "bad_ends": facts.marker.as_ref().map_or(0, |marker| marker.bad_ends),
+            "bad_ends": bad_ends,
             "open": facts.marker.as_ref().is_some_and(|marker| marker.open),
-            "card_allowed": card_allowed(facts) == GpuAllowed::Yes,
+            "card_allowed": card_allowed == GpuAllowed::Yes,
         },
         "cards": cards,
         "cards_not_listed": not_listed,
@@ -802,8 +951,9 @@ fn status_json(facts: &Facts, devices: &Devices) -> Value {
             "reason": chosen.as_ref().and_then(|c| c.as_ref().err()),
         },
         "daemon": {
-            "running": facts.daemon.is_some(),
-            "models": facts.daemon.iter().flatten().map(|model| json!({
+            "running": facts.daemon != Daemon::None,
+            "answers": matches!(facts.daemon, Daemon::Answers(_)),
+            "models": models.iter().map(|model| json!({
                 "kind": model.kind,
                 "model": model.model,
                 "device": model.device,
@@ -844,6 +994,8 @@ fn daemon_models(status: &Value) -> Vec<DaemonModel> {
 
 /// This machine with the configuration of this run.
 struct Here {
+    /// The config file somebody named, for the process that lists the cards.
+    config: Option<PathBuf>,
     state_dir: PathBuf,
     cache_dir: PathBuf,
     models_dir: PathBuf,
@@ -856,6 +1008,7 @@ impl Here {
         let cfg = crate::cmd::load(config)?.effective;
         crystalline_index::device::set_acceleration_setting(cfg.acceleration_off());
         Ok(Self {
+            config: config.map(Path::to_path_buf),
             state_dir: std::path::absolute(config::state_dir()?)?,
             cache_dir: config::cache_dir()?,
             models_dir: config::models_dir()?,
@@ -905,6 +1058,10 @@ impl Machine for Here {
         ADDON_EXISTS_HERE
     }
 
+    fn build_use(&self) -> BuildUse {
+        addon_facts::build_use()
+    }
+
     fn say(&self, text: &str) {
         println!("{text}");
     }
@@ -936,6 +1093,10 @@ impl Machine for Here {
         addon::install_from_zip(zip, &self.state_dir)
     }
 
+    fn note_same_files(&self, zip: &[u8]) -> bool {
+        addon::note_same_files(zip, &self.state_dir)
+    }
+
     fn remove_addon(&self) -> std::io::Result<bool> {
         addon::remove(&self.state_dir)
     }
@@ -950,11 +1111,17 @@ impl Machine for Here {
         };
         crystalline_index::download_local_model(&self.embeddings).await?;
         let check = || crystalline_index::check_onnx_file(&self.models_dir, model);
-        if check().is_some_and(|found| found.state == OnnxFileState::WrongContent) {
-            if self.user_folder {
-                bail!("the model file in your own model folder has the wrong content, delete it");
+        // Looked at only now: with the model's own files there, the index may
+        // turn out to use an older version, which has no such file.
+        match file_step(check().map(|found| found.state), self.user_folder) {
+            FileStep::Nothing => return Ok(()),
+            FileStep::Refuse => {
+                bail!("the model file in your own model folder has the wrong content, delete it")
             }
-            crystalline_index::remove_onnx_file(&self.models_dir, model)?;
+            FileStep::Replace => {
+                crystalline_index::remove_onnx_file(&self.models_dir, model)?;
+            }
+            FileStep::Download => {}
         }
         crystalline_index::download_onnx_file(&self.models_dir, model).await?;
         match check().map(|found| found.state) {
@@ -969,6 +1136,18 @@ impl Machine for Here {
         }
     }
 
+    fn has_model_files(&self) -> anyhow::Result<bool> {
+        if self.user_folder {
+            return Ok(false);
+        }
+        for model in &crystalline_index::embed::LOCAL_MODELS {
+            if !crystalline_index::onnx_files_in_cache(&self.models_dir, model)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn remove_model_files(&self) -> anyhow::Result<Option<bool>> {
         if self.user_folder {
             return Ok(None);
@@ -981,14 +1160,18 @@ impl Machine for Here {
         Ok(Some(removed))
     }
 
+    fn marker(&self) -> Option<Marker> {
+        addon::read_marker(&self.state_dir)
+    }
+
     fn forget_bad_ends(&self) -> std::io::Result<bool> {
         addon::retry(&self.state_dir)
     }
 
     async fn stop_daemon(&self) -> Stop {
-        match crystalline_service::instance::stop_daemon().await {
-            DaemonStop::None => Stop::None,
-            DaemonStop::Stopped(stopped) => Stop::Ended(Some(stopped)),
+        match crystalline_service::instance::stop_daemon(|| self.say(TAKES_LONGER)).await {
+            DaemonStop::None(held) => Stop::None(Some(held)),
+            DaemonStop::Stopped(held) => Stop::Ended(Some(held)),
             DaemonStop::StillRunning { pid } => Stop::Running(pid),
         }
     }
@@ -1016,13 +1199,16 @@ impl Machine for Here {
         })
     }
 
-    async fn facts(&self) -> anyhow::Result<Facts> {
+    async fn daemon(&self) -> Daemon {
         let ask = json!({ "v": 1, "cmd": "status" });
-        let daemon = match crystalline_service::client::ctl_if_running_passive(ask).await {
-            Ok(answer) => answer.map(|answer| daemon_models(&answer)),
-            // It is there and does not answer.
-            Err(_) => Some(Vec::new()),
-        };
+        daemon_answer(
+            crystalline_service::client::ctl_if_running_passive(ask),
+            STATUS_WAIT,
+        )
+        .await
+    }
+
+    async fn facts(&self) -> anyhow::Result<Facts> {
         Ok(Facts {
             folder: addon::addon_dir(&self.state_dir),
             addon: self.examine(),
@@ -1030,28 +1216,136 @@ impl Machine for Here {
             vc: addon_facts::vc_runtime(),
             developer_mode: addon_facts::developer_mode(),
             telemetry_off: addon_facts::telemetry_is_off(),
-            marker: addon::read_marker(&self.state_dir),
+            marker: self.marker(),
             off: crystalline_index::device::acceleration_off()
                 .map(|by| crystalline_index::CpuReason::Off(by).to_string()),
-            daemon,
+            daemon: self.daemon().await,
+            can: self.build_use(),
         })
     }
 
-    fn list_devices(&self) -> Devices {
-        match addon_facts::list_devices() {
-            Ok(listed) => Devices::Listed(listed),
-            Err(crystalline_index::CpuReason::NoAddon) => {
-                Devices::Unknown("the add-on is not installed".to_string())
-            }
-            Err(crystalline_index::CpuReason::Fallback(why)) => Devices::Unknown(why),
-            Err(why) => Devices::Unknown(why.to_string()),
+    async fn list_devices(&self) -> Devices {
+        let program = match std::env::current_exe() {
+            Ok(program) => program,
+            Err(err) => return Devices::Unknown(format!("{NOT_STARTED}: {err}")),
+        };
+        let mut command = tokio::process::Command::new(program);
+        command.args(["gpu", "list-cards"]);
+        if let Some(config) = &self.config {
+            command.arg("--config").arg(config);
         }
+        ask_lister(command, LIST_WAIT).await
+    }
+}
+
+/// What a daemon says about itself, waiting `wait` at most.
+async fn daemon_answer(
+    ask: impl Future<Output = anyhow::Result<Option<Value>>>,
+    wait: Duration,
+) -> Daemon {
+    match tokio::time::timeout(wait, ask).await {
+        Ok(Ok(None)) => Daemon::None,
+        Ok(Ok(Some(answer))) => Daemon::Answers(daemon_models(&answer)),
+        Ok(Err(_)) | Err(_) => Daemon::Silent,
+    }
+}
+
+/// What to do about the add-on's model file in a state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileStep {
+    Nothing,
+    Download,
+    /// Remove the bad one, then download.
+    Replace,
+    /// A bad one in a folder the user provides.
+    Refuse,
+}
+
+fn file_step(state: Option<OnnxFileState>, user_folder: bool) -> FileStep {
+    match state {
+        None | Some(OnnxFileState::Good | OnnxFileState::OlderModel) => FileStep::Nothing,
+        Some(OnnxFileState::Missing) => FileStep::Download,
+        Some(OnnxFileState::WrongContent) if user_folder => FileStep::Refuse,
+        Some(OnnxFileState::WrongContent) => FileStep::Replace,
+    }
+}
+
+const NOT_STARTED: &str = "the process that lists them could not start";
+
+/// Runs `command`, which prints its [`Devices`] in one line, and takes the
+/// first answer. Whatever happens to the process ends as a reason here.
+async fn ask_lister(mut command: tokio::process::Command, wait: Duration) -> Devices {
+    use std::process::Stdio;
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        // A driver may write here, and none of it is for a person.
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(err) => return Devices::Unknown(format!("{NOT_STARTED}: {err}")),
+    };
+    // With an answer or at the timeout the child is dropped, which ends the
+    // process: a driver can hang while it exits.
+    match tokio::time::timeout(wait, first_answer(&mut child)).await {
+        Ok(Ok(devices)) => devices,
+        Ok(Err(err)) => Devices::Unknown(format!(
+            "the process that lists them could not be read: {err}"
+        )),
+        Err(_) => Devices::Unknown(format!(
+            "the process that lists them did not end within {} seconds",
+            wait.as_secs()
+        )),
+    }
+}
+
+/// The first line of the child that is an answer, or how it ended without one.
+async fn first_answer(child: &mut tokio::process::Child) -> std::io::Result<Devices> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    if let Some(stdout) = child.stdout.take() {
+        // As bytes: a driver may print in any code page.
+        let mut lines = BufReader::new(stdout).split(b'\n');
+        while let Some(line) = lines.next_segment().await? {
+            if let Ok(devices) = serde_json::from_slice(&line) {
+                return Ok(devices);
+            }
+        }
+    }
+    let status = child.wait().await?;
+    Ok(Devices::Unknown(if crashed(status.code()) {
+        format!(
+            "the process that lists them crashed ({status}), maybe through the driver of a \
+             graphics card"
+        )
+    } else {
+        format!("the process that lists them gave no answer ({status})")
+    }))
+}
+
+/// Whether an exit code is a crash and no answer of the program: Windows ends
+/// a crashed process with an error of the system, from 0xC0000000 on, and
+/// elsewhere a signal leaves no code.
+fn crashed(code: Option<i32>) -> bool {
+    code.is_none_or(|code| code.cast_unsigned() >= 0xC000_0000)
+}
+
+/// Loads the add-on into this process and lists the graphics cards.
+fn list_here() -> Devices {
+    match addon_facts::list_devices() {
+        Ok(listed) => Devices::Listed(listed),
+        Err(crystalline_index::CpuReason::NoAddon) => {
+            Devices::Unknown("the add-on is not installed".to_string())
+        }
+        Err(crystalline_index::CpuReason::Fallback(why)) => Devices::Unknown(why),
+        Err(why) => Devices::Unknown(why.to_string()),
     }
 }
 
 /// `crystalline gpu <command>`.
 pub(crate) async fn run(command: crate::GpuCommand, json: bool) -> anyhow::Result<()> {
-    use crate::GpuCommand::{Install, Remove, Retry, Status};
+    use crate::GpuCommand::{Install, ListCards, Remove, Retry, Status};
     // Before the configuration: this answer needs none.
     if !ADDON_EXISTS_HERE {
         eprintln!("{NOT_HERE}");
@@ -1066,6 +1360,12 @@ pub(crate) async fn run(command: crate::GpuCommand, json: bool) -> anyhow::Resul
         }
         Remove { config } => remove(&Here::new(config.as_deref())?).await,
         Status { config } => status(&Here::new(config.as_deref())?, json).await,
+        ListCards { config } => {
+            // For the settings that switch the card off.
+            Here::new(config.as_deref())?;
+            println!("{}", serde_json::to_string(&list_here())?);
+            Ok(())
+        }
         Retry { config } => retry(&Here::new(config.as_deref())?).await,
     }
 }

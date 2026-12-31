@@ -217,8 +217,9 @@ futures = "0.3.34"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_JobObjects", "Win32_System_Threading"] }
-# The list of graphics cards (DXGI) on Windows, for the optional GPU add-on.
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+# The list of graphics cards (DXGI) and Direct3D 12 on Windows, for the
+# optional GPU add-on.
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 # ONNX Runtime for the optional GPU add-on on Windows x64. `load-dynamic`
 # links nothing: the library is loaded from the installed add-on at run time.
 # `api-24` refuses a library older than 1.24; the add-on has 1.32. No download

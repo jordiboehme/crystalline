@@ -693,30 +693,30 @@ fn a_refused_breakaway_without_a_shaping_variable_lets_the_task_stand_in() {
     );
 }
 
-/// The clean stop at the session end, end to end: Windows ends a windowless
-/// process at sign-out without a word, so a daemon started the way the task
-/// starts it has the hidden window, and WM_ENDSESSION through that window
-/// runs the graceful stop to its end. What this cannot show is that Windows
-/// itself sends the message at a real sign-out; that stays a check on a real
-/// machine.
-#[test]
-fn a_task_started_daemon_stops_cleanly_when_the_session_ends() {
+/// Starts a daemon the way the task does, with the note of a model on the
+/// graphics card, and sends it the end of the session. Returns when the
+/// daemon answered. `hold` is how long its stop takes at least.
+fn end_the_session(tag: &str, hold: Option<Duration>) -> (Env, Reap, Instant) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         ENDSESSION_LOGOFF, FindWindowW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_ENDSESSION,
     };
 
-    let env = Env::new("win-session-end");
+    let env = Env::new(tag);
     let mut serve = Command::new(bin());
     env.apply(&mut serve);
     serve
         .env_remove("RUST_LOG")
         .env("CRYSTALLINE_TEST_NO_KEYCHAIN", "1")
+        .env("CRYSTALLINE_TEST_GPU_NOTE", "1")
         .args(["serve", "--from-task"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(hold) = hold {
+        let hold = hold.as_millis().to_string();
+        serve.env("CRYSTALLINE_TEST_STOP_HOLD_MS", hold);
+    }
     let mut daemon = Reap(serve.spawn().unwrap());
-    let state = env.state_dir();
 
     let deadline = Instant::now() + Duration::from_secs(60);
     let class: Vec<u16> = "CrystallineSessionEnd".encode_utf16().chain([0]).collect();
@@ -741,6 +741,9 @@ fn a_task_started_daemon_stops_cleanly_when_the_session_ends() {
         std::thread::sleep(Duration::from_millis(100));
     };
 
+    if cfg!(target_arch = "x86_64") {
+        assert_eq!(gpu_note_is_open(&env), Some(true));
+    }
     let mut result = 0usize;
     let started = Instant::now();
     // SAFETY: a window handle FindWindowW just returned; the call waits at
@@ -756,6 +759,43 @@ fn a_task_started_daemon_stops_cleanly_when_the_session_ends() {
             &mut result,
         )
     };
+    (env, daemon, started)
+}
+
+/// What the note about the graphics card says, `None` without one. Only a
+/// build for x64 writes it.
+fn gpu_note_is_open(env: &Env) -> Option<bool> {
+    let text = std::fs::read_to_string(env.state_dir().join("gpu-in-use")).ok()?;
+    serde_json::from_str::<Value>(text.trim()).ok()?["open"].as_bool()
+}
+
+/// Windows ends the process soon after the daemon's window answered, 4 s
+/// after the message at the latest. The note must be closed by then, also
+/// when the stop still waits, for example for a running share.
+#[test]
+fn a_slow_stop_at_the_end_of_the_session_closes_the_note_about_the_card_in_time() {
+    let hold = Duration::from_secs(30);
+    let (env, mut daemon, started) = end_the_session("win-session-slow", Some(hold));
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(
+        daemon.0.try_wait().unwrap().is_none(),
+        "the stop still waits"
+    );
+    if cfg!(target_arch = "x86_64") {
+        assert_eq!(gpu_note_is_open(&env), Some(false));
+    }
+}
+
+/// The clean stop at the session end, end to end: Windows ends a windowless
+/// process at sign-out without a word, so a daemon started the way the task
+/// starts it has the hidden window, and WM_ENDSESSION through that window
+/// runs the graceful stop to its end. What this cannot show is that Windows
+/// itself sends the message at a real sign-out; that stays a check on a real
+/// machine.
+#[test]
+fn a_task_started_daemon_stops_cleanly_when_the_session_ends() {
+    let (env, mut daemon, started) = end_the_session("win-session-end", None);
+    let state = env.state_dir();
     let exit = loop {
         if let Some(status) = daemon.0.try_wait().unwrap() {
             break status;
@@ -783,6 +823,9 @@ fn a_task_started_daemon_stops_cleanly_when_the_session_ends() {
         "the watchdog was not needed: {log}"
     );
     assert!(!env.info_path().exists(), "the record is gone");
+    if cfg!(target_arch = "x86_64") {
+        assert_eq!(gpu_note_is_open(&env), Some(false));
+    }
     let lock = state.join("service.lock");
     if lock.exists() {
         let file = std::fs::OpenOptions::new()

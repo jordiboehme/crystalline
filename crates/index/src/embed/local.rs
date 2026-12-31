@@ -18,10 +18,13 @@
 //! the async runtime; the download itself is async and is awaited before that
 //! thread starts. A load
 //! failure of the pinned snapshot self-heals: that snapshot is removed and
-//! fetched once more before giving up.
+//! fetched once more before giving up. The move to the CPU after a GPU failure
+//! does the same, because it reads weights that a load on a graphics card
+//! never opened.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use candle_core::{DType, Device, Tensor};
@@ -40,7 +43,8 @@ use super::models::{
 use super::modernbert::{Config as ModernBertConfig, ModernBert};
 use super::{DEFAULT_MODEL_ID, EmbeddingProvider};
 use crate::device::{
-    Candidate, CpuReason, DeviceReport, EMBEDDING_MODEL, ModelSlot, candle_candidate, load_on_best,
+    Candidate, CpuReason, DeviceKind, DeviceReport, EMBEDDING_MODEL, ModelSlot, candle_candidate,
+    load_on_best,
 };
 use crate::error::{IndexError, Result};
 use crate::hub::{HubFiles, HubRepo, cache_client, ensure_files, models_cache_dir, pad_id, read};
@@ -317,7 +321,7 @@ async fn load_encoder_with(
     } = choice
     {
         let snapshot = files.snapshot_dir()?;
-        match build_on_blocking(files, model).await {
+        match build_on_blocking(files, model, None).await {
             Ok(encoder) => {
                 note_loaded_snapshot(&snapshot);
                 return Ok(encoder);
@@ -358,7 +362,8 @@ async fn load_pinned(
     files: HubFiles,
 ) -> Result<ModelSlot<Encoder>> {
     let snapshot = files.snapshot_dir()?;
-    match build_on_blocking(files, model).await {
+    let heal = Heal::new(client, cache_dir);
+    match build_on_blocking(files, model, Some(heal)).await {
         Ok(encoder) => {
             note_loaded_snapshot(&snapshot);
             Ok(encoder)
@@ -376,7 +381,8 @@ async fn load_pinned(
             remove_failed_pinned_snapshot(cache_dir, model, config::models_dir_is_user_provided());
             let files = ensure_files_with(client, cache_dir, model, true).await?;
             let snapshot = files.snapshot_dir()?;
-            let encoder = build_on_blocking(files, model).await?;
+            // This was the one download, so the slot does not do another.
+            let encoder = build_on_blocking(files, model, None).await?;
             note_loaded_snapshot(&snapshot);
             Ok(encoder)
         }
@@ -402,11 +408,13 @@ fn check_files(files: &HubFiles, model: &LocalModel) -> Result<String> {
 /// CPU's.
 ///
 /// The slot keeps the files to build the model once more on the CPU when the
-/// GPU fails after this load. That rebuild runs no warm-up and never reaches
-/// the self-heal: its error is returned to the call that needed it.
+/// GPU fails after this load. That rebuild runs no warm-up. With `heal` it
+/// may download the files again once, see [`rebuild`]; its error is returned
+/// to the call that needed it.
 async fn build_on_blocking(
     files: HubFiles,
     model: &'static LocalModel,
+    heal: Option<Heal>,
 ) -> Result<ModelSlot<Encoder>> {
     tokio::task::spawn_blocking(move || {
         let config_text = check_files(&files, model)?;
@@ -422,6 +430,7 @@ async fn build_on_blocking(
                 files: &files,
                 config_text: &config_text,
                 model,
+                reference: &|| crate::onnx::parity::embedding_reference(),
             },
             candle,
             last,
@@ -429,26 +438,113 @@ async fn build_on_blocking(
         #[cfg(not(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")))]
         let loaded = first_that_works(EMBEDDING_MODEL, candle, last);
         let (encoder, report) = loaded?;
-        Ok(ModelSlot::new(
-            EMBEDDING_MODEL,
-            encoder,
-            report,
-            IndexError::Embedding,
-            move || build_encoder(&files, &config_text, model, &Device::Cpu),
-        ))
+        // Only a daemon gets this far, and its add-on works now.
+        #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
+        if report.kind == DeviceKind::WebGpu {
+            crate::onnx::remove_older_add_ons();
+        }
+        Ok(slot(encoder, report, files, config_text, model, heal))
     })
     .await
     .map_err(|e| IndexError::Embedding(format!("model load task failed: {e}")))?
 }
 
+/// The loaded encoder, with [`rebuild`] for the time when its GPU fails.
+fn slot(
+    encoder: Encoder,
+    report: DeviceReport,
+    files: HubFiles,
+    config_text: String,
+    model: &'static LocalModel,
+    heal: Option<Heal>,
+) -> ModelSlot<Encoder> {
+    ModelSlot::new(
+        EMBEDDING_MODEL,
+        encoder,
+        report,
+        IndexError::Embedding,
+        move || rebuild(&files, &config_text, model, heal.as_ref()),
+    )
+}
+
+/// Whether the weights are what the Hub sent: the cache names the content of
+/// a large file by its SHA-256. `false` when that cannot be told.
+fn weights_are_intact(files: &HubFiles, cache_dir: &Path, model: &LocalModel) -> bool {
+    let blobs = cache_dir.join(model.cache_dir_name()).join("blobs");
+    let digest = files
+        .weights()
+        .ok()
+        .and_then(|path| super::models::sha256_file(path));
+    digest.is_some_and(|name| blobs.join(name).is_file())
+}
+
+/// What a later build needs to download the pinned snapshot again. Only for a
+/// slot that was loaded from that snapshot: an older one is never removed.
+struct Heal {
+    client: HFClient,
+    cache_dir: PathBuf,
+    runtime: tokio::runtime::Handle,
+    /// One download for each load of the model.
+    done: AtomicBool,
+}
+
+impl Heal {
+    fn new(client: &HFClient, cache_dir: &Path) -> Heal {
+        Heal {
+            client: client.clone(),
+            cache_dir: cache_dir.to_path_buf(),
+            runtime: tokio::runtime::Handle::current(),
+            done: AtomicBool::new(false),
+        }
+    }
+}
+
+/// The encoder on the CPU after its GPU failed. A graphics card has its own
+/// file of the model, so nobody may have read these weights yet. When they do
+/// not load, the pinned snapshot is removed and fetched again once, as in
+/// [`load_pinned`]. Weights that are as the Hub sent them stay: the load then
+/// failed for another reason, such as too little memory. Runs on a blocking
+/// thread.
+fn rebuild(
+    files: &HubFiles,
+    config_text: &str,
+    model: &'static LocalModel,
+    heal: Option<&Heal>,
+) -> Result<Encoder> {
+    let build = |files: &HubFiles| build_encoder(files, config_text, model, &Device::Cpu);
+    let first = match build(files) {
+        Ok(encoder) => return Ok(encoder),
+        Err(error) => error,
+    };
+    let Some(heal) = heal else {
+        return Err(first);
+    };
+    if weights_are_intact(files, &heal.cache_dir, model) || heal.done.swap(true, Ordering::SeqCst) {
+        return Err(first);
+    }
+    tracing::warn!(
+        model = model.id,
+        error = %first,
+        "the embedding model failed to load on the CPU; downloading it again once"
+    );
+    let user_dir = config::models_dir_is_user_provided();
+    remove_failed_pinned_snapshot(&heal.cache_dir, model, user_dir);
+    let fetch = ensure_files_with(&heal.client, &heal.cache_dir, model, true);
+    build(&heal.runtime.block_on(fetch)?)
+}
+
 /// The encoder from the first of these ways that works, or from `last`, and
-/// what it runs on. A way works when it embeds a text.
+/// what it runs on. A way works when it embeds a text. The way to a graphics
+/// card has done far more than that before it gives the encoder out.
 fn first_that_works<'a>(
     what: &str,
     ways: impl IntoIterator<Item = std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
     last: impl Fn() -> Result<Encoder>,
 ) -> Result<(Encoder, DeviceReport)> {
-    load_on_best(what, ways.into_iter().collect(), last, |encoder, _| {
+    load_on_best(what, ways.into_iter().collect(), last, |encoder, on| {
+        if on.kind == DeviceKind::WebGpu {
+            return Ok(());
+        }
         embed_texts(encoder, &["warm-up".to_string()]).map(|_| ())
     })
 }
@@ -707,14 +803,13 @@ mod onnx {
     use super::*;
     use crate::device::{failed_at_runtime, panic_text};
     use crate::embed::models::{OnnxFile, sha256_file};
-    use crate::onnx::gpu::{AddOn, CardGate, Gate, OpenGate, TokenModel};
+    use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
+    use crate::onnx::gpu::{AddOn, CardGate, Checked, Gate, TokenModel};
+    use crate::onnx::parity::{Row, larger, largest_difference, wrong_vectors};
 
     /// [`ATTENTION_BUDGET`] on a graphics card, which wants more work at once:
     /// 16 rows at the 512-token cap, a whole batch of the embedding pass.
     pub(super) const CARD_ATTENTION_BUDGET: usize = 16 * MAX_INPUT_TOKENS * MAX_INPUT_TOKENS;
-
-    /// The video memory a card must have for this model.
-    const CARD_MEMORY_MB: u64 = 2048;
 
     /// What a build of the model reads.
     #[derive(Clone, Copy)]
@@ -722,35 +817,27 @@ mod onnx {
         pub(super) files: &'a HubFiles,
         pub(super) config_text: &'a str,
         pub(super) model: &'a LocalModel,
+        /// What the model must give on a card, one list for each call. Read
+        /// only for a session on a card.
+        pub(super) reference: &'a dyn Fn() -> &'a [Vec<Row>],
     }
 
     /// [`first_that_works`] with the graphics card before `candle`.
     pub(super) fn load<'a>(
-        what: &str,
+        what: &'a str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
-        gate: &Gate,
+        gate: &'a Gate,
         source: Source<'a>,
         candle: Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
         last: impl Fn() -> Result<Encoder>,
     ) -> Result<(Encoder, DeviceReport)> {
-        let found = candidate(what, addon, gate, source);
-        let loaded = first_that_works(what, found.candidate.into_iter().chain(candle), last);
-        // Only now, after the model ran once: no other model may be the first
-        // one on the card at the same time.
-        drop(found.gate);
-        loaded
+        let card = candidate(what, addon, gate, source);
+        first_that_works(what, card.into_iter().chain(candle), last)
     }
 
-    /// What [`candidate`] found.
-    pub(super) struct Found<'a, 'g> {
-        /// The way to load the model on the card, or why there is none.
-        /// Nothing at all for a model that is not for the add-on.
-        pub(super) candidate: Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>>,
-        /// The open gate, to be kept until the model ran once.
-        pub(super) gate: Option<OpenGate<'g>>,
-    }
-
-    /// The model on the graphics card, for the list of [`load_on_best`].
+    /// The model on the graphics card, for the list of [`load_on_best`], or
+    /// why there is no way to it. Nothing at all for a model that is not for
+    /// the add-on.
     ///
     /// Loads the add-on, asks `gate`, reads the model's file, and asks the
     /// gate again for what can have changed: the file is large, so it is read
@@ -759,74 +846,72 @@ mod onnx {
     /// card earlier in this process does not ask at all, because the loader
     /// would skip the card.
     ///
+    /// The candidate holds the open gate until its build ended, which includes
+    /// the check, or until it is dropped.
+    ///
     /// A panic is a reason too. Out of here it would read as a corrupt cache,
     /// and the model would be deleted and downloaded again.
-    pub(super) fn candidate<'a, 'g>(
-        what: &str,
+    pub(super) fn candidate<'a>(
+        what: &'a str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
-        gate: &'g Gate,
+        gate: &'a Gate,
         source: Source<'a>,
-    ) -> Found<'a, 'g> {
-        catch_unwind(AssertUnwindSafe(|| find(what, addon, gate, source))).unwrap_or_else(
-            |payload| Found {
-                candidate: Some(Err(CpuReason::Fallback(format!(
-                    "looking for the graphics card panicked: {}",
-                    panic_text(payload.as_ref())
-                )))),
-                gate: None,
-            },
-        )
+    ) -> Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>> {
+        let onnx = source.model.onnx.as_ref()?;
+        if failed_at_runtime(what).is_some() {
+            return None;
+        }
+        let find = AssertUnwindSafe(|| find(what, addon, gate, source, onnx));
+        Some(catch_unwind(find).unwrap_or_else(|payload| {
+            Err(CpuReason::Fallback(format!(
+                "looking for the graphics card panicked: {}",
+                panic_text(payload.as_ref())
+            )))
+        }))
     }
 
-    fn find<'a, 'g>(
-        what: &str,
+    fn find<'a>(
+        what: &'a str,
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
-        gate: &'g Gate,
+        gate: &'a Gate,
         source: Source<'a>,
-    ) -> Found<'a, 'g> {
-        let Source {
-            files,
-            config_text,
-            model,
-        } = source;
-        let without = |candidate| Found {
-            candidate,
-            gate: None,
+        onnx: &OnnxFile,
+    ) -> std::result::Result<Candidate<'a, Encoder>, CpuReason> {
+        let addon = addon()?;
+        let open = match gate.open(addon, EMBEDDING_CARD_MEMORY_MB) {
+            CardGate::Open(open) => open,
+            CardGate::Closed(reason) => return Err(reason),
         };
-        let Some(onnx) = &model.onnx else {
-            return without(None);
+        let file = model_file(source.files, onnx)?;
+        let open = open.ask_again(addon)?;
+        Ok(Candidate {
+            report: DeviceReport::webgpu(open.card.name.clone()),
+            build: Box::new(move || {
+                open.load(addon, what, &file, |session| check(session, source))
+                    .map_err(IndexError::Device)
+            }),
+        })
+    }
+
+    /// The encoder with this session, after it embedded the reference texts.
+    fn check(session: Box<dyn TokenModel>, source: Source<'_>) -> Result<Checked<Encoder>> {
+        let encoder = Encoder {
+            loaded: Loaded::Onnx(session),
+            tokenizer: load_tokenizer(source.files, source.config_text)?,
+            device: Device::Cpu,
+            pass_budget: CARD_ATTENTION_BUDGET,
         };
-        if failed_at_runtime(what).is_some() {
-            return without(None);
+        let mut difference = 0.0;
+        for rows in (source.reference)() {
+            let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
+            let vectors = embed_texts(&encoder, &texts)?;
+            difference = larger(largest_difference(&vectors, rows), difference);
         }
-        let ready = addon().and_then(|addon| {
-            let open = match gate.open(addon, CARD_MEMORY_MB) {
-                CardGate::Open(open) => open,
-                CardGate::Closed(reason) => return Err(reason),
-            };
-            let file = model_file(files, onnx)?;
-            Ok((addon, file, open.ask_again(addon)?))
-        });
-        let (addon, file, open) = match ready {
-            Ok(ready) => ready,
-            Err(reason) => return without(Some(Err(reason))),
-        };
-        let card = open.card.clone();
-        Found {
-            candidate: Some(Ok(Candidate {
-                report: DeviceReport::webgpu(card.name.clone()),
-                build: Box::new(move || {
-                    let session = addon.on_card(&card, &file).map_err(IndexError::Embedding)?;
-                    Ok(Encoder {
-                        loaded: Loaded::Onnx(session),
-                        tokenizer: load_tokenizer(files, config_text)?,
-                        device: Device::Cpu,
-                        pass_budget: CARD_ATTENTION_BUDGET,
-                    })
-                }),
-            })),
-            gate: Some(open),
-        }
+        Ok(Checked {
+            model: encoder,
+            difference,
+            wrong: wrong_vectors(difference),
+        })
     }
 
     /// The model's file for ONNX Runtime beside its other files, when it is
@@ -1453,7 +1538,7 @@ mod tests {
         let older = "1111111111111111111111111111111111111111";
         cache_from_main(tmp.path(), granite, older);
         let files = HubFiles::from_snapshot(tmp.path(), &hub_repo(granite), older);
-        let err = build_on_blocking(files, granite)
+        let err = build_on_blocking(files, granite, None)
             .await
             .err()
             .unwrap()
@@ -1552,6 +1637,14 @@ mod tests {
     /// commit, then GET with the bytes), and counts the GETs. What it serves
     /// is not a model, so every build of it fails.
     fn serving_hub(revision: &'static str) -> (String, Arc<AtomicU64>) {
+        serving_hub_with(revision, |_| b"x".to_vec())
+    }
+
+    /// [`serving_hub`] with the content of each file by its name.
+    fn serving_hub_with(
+        revision: &'static str,
+        content: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    ) -> (String, Arc<AtomicU64>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let gets = Arc::new(AtomicU64::new(0));
@@ -1578,14 +1671,16 @@ mod tests {
                     use sha2::{Digest, Sha256};
                     crate::hex_lower(&Sha256::digest(file.as_bytes()))
                 };
+                let body = content(file);
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nETag: \"{etag}\"\r\nX-Repo-Commit: {revision}\r\n\
-                     Content-Length: 1\r\nConnection: close\r\n\r\n"
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
                 if line.starts_with("GET") {
                     counter.fetch_add(1, Ordering::SeqCst);
-                    let _ = stream.write_all(b"x");
+                    let _ = stream.write_all(&body);
                 }
             }
         });
@@ -1669,28 +1764,29 @@ mod tests {
     mod onnx_add_on {
         use std::cell::Cell;
         use std::path::Path;
-        use std::sync::LazyLock;
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{Arc, LazyLock};
 
         use candle_core::{DType, Device, Tensor};
         use candle_nn::VarBuilder;
 
-        use super::super::onnx::{
-            CARD_ATTENTION_BUDGET, Found, Source, candidate, cls_vectors, load,
-        };
+        use super::super::onnx::{CARD_ATTENTION_BUDGET, Source, candidate, cls_vectors, load};
         use super::super::{
-            ATTENTION_BUDGET, Encoder, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
+            ATTENTION_BUDGET, Encoder, Heal, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
             embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
         };
+        use super::{serving_hub, serving_hub_with, test_client};
         use crate::device::{
-            Candidate, CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, load_on_best,
+            Candidate, CpuReason, DeveloperModeWhy, DeviceReport, ModelSlot, failed_at_runtime,
+            load_on_best,
         };
         use crate::embed::models::{LOCAL_MODELS, LocalModel, OnnxFile, lookup_local_model};
         use crate::error::{IndexError, Result};
         use crate::hub::HubFiles;
-        use crate::onnx::gpu::tests::{FakeAddOn, Recorder, is_free};
+        use crate::onnx::gpu::tests::{FakeAddOn, Recorder, Took, is_free};
         use crate::onnx::gpu::{AddOn, Gate};
         use crate::onnx::guard::DeveloperMode;
+        use crate::onnx::parity::Row;
 
         /// Whitespace between words, one id for each of three words.
         const TOKENIZER: &str = r#"{"version": "1.0", "truncation": null, "padding": null,
@@ -1746,18 +1842,37 @@ mod tests {
             build_encoder(files, CONFIG, small_granite(), &Device::Cpu)
         }
 
-        fn found<'a, 'g>(
-            what: &str,
-            addon: &'a FakeAddOn,
-            gate: &'g Gate,
-            files: &'a HubFiles,
-        ) -> Found<'a, 'g> {
-            let source = Source {
+        /// Two calls and what the stand-in gives for them: the id of the
+        /// first word and a one, made one long.
+        static REFERENCE: LazyLock<[Vec<Row>; 2]> = LazyLock::new(|| {
+            let row = |text: &str, id: f32| Row {
+                text: text.to_string(),
+                vector: [id, 1.0].map(|x| x / id.hypot(1.0)).to_vec(),
+            };
+            [
+                vec![row("one two three", 2.0), row("two", 3.0)],
+                vec![row("three one", 4.0)],
+            ]
+        });
+
+        fn source(files: &HubFiles) -> Source<'_> {
+            Source {
                 files,
                 config_text: CONFIG,
                 model: small_granite(),
-            };
-            candidate(what, || Ok(addon as &dyn AddOn), gate, source)
+                reference: &|| &*REFERENCE,
+            }
+        }
+
+        type Found<'a> = Option<std::result::Result<Candidate<'a, Encoder>, CpuReason>>;
+
+        fn found<'a>(
+            what: &'a str,
+            addon: &'a FakeAddOn,
+            gate: &'a Gate,
+            files: &'a HubFiles,
+        ) -> Found<'a> {
+            candidate(what, || Ok(addon as &dyn AddOn), gate, source(files))
         }
 
         /// The whole load as the process does it, with candle on the CPU as
@@ -1768,19 +1883,13 @@ mod tests {
             gate: &Gate,
             files: &HubFiles,
         ) -> (Encoder, DeviceReport) {
-            let source = Source {
-                files,
-                config_text: CONFIG,
-                model: small_granite(),
-            };
             let addon = || Ok(addon as &dyn AddOn);
-            load(what, addon, gate, source, None, || on_candle(files)).unwrap()
+            load(what, addon, gate, source(files), None, || on_candle(files)).unwrap()
         }
 
         /// The reason there is no way to the card.
-        fn refused(found: Found<'_, '_>) -> CpuReason {
-            assert!(found.gate.is_none(), "the gate is free again");
-            found.candidate.unwrap().err().unwrap()
+        fn refused(found: Found<'_>) -> CpuReason {
+            found.unwrap().err().unwrap()
         }
 
         #[test]
@@ -1805,7 +1914,7 @@ mod tests {
             let found = found("onnx test ids", &addon, &gate, &files);
             let (encoder, report) = load_on_best(
                 "onnx test ids",
-                vec![found.candidate.unwrap()],
+                vec![found.unwrap()],
                 || panic!("the card works"),
                 |_: &Encoder, _| Ok(()),
             )
@@ -1818,6 +1927,8 @@ mod tests {
                 .join("model.onnx");
             assert_eq!(*addon.sessions.borrow(), [(7, onnx)]);
 
+            // Without the runs of the check.
+            assert_eq!(addon.model.runs.lock().unwrap().drain(..).count(), 2);
             let texts = ["one two three", "two", "three one"].map(String::from);
             let vectors = embed_texts(&encoder, &texts).unwrap();
             // One pass, shortest row first and padded on the right: what
@@ -1899,22 +2010,24 @@ mod tests {
         fn a_closed_gate_is_the_reason_before_the_file_is_read() {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("y"));
-            let bad_ends = FakeAddOn {
-                ended_badly: true,
-                ..FakeAddOn::default()
-            };
+            let bad_ends = FakeAddOn::default();
+            bad_ends.a_run_ends_badly();
+            bad_ends.a_run_ends_badly();
             let no_device = FakeAddOn {
                 devices: Vec::new(),
                 ..FakeAddOn::default()
             };
-            let no_proof = FakeAddOn {
-                can_prove: false,
-                ..FakeAddOn::default()
-            };
-            for addon in [bad_ends, no_device, no_proof] {
+            for addon in [bad_ends, no_device] {
                 let gate = Gate::new();
                 for time in ["first", "remembered"] {
-                    let reason = refused(found("onnx test closed", &addon, &gate, &files));
+                    // Nor are the reference texts, which most machines never
+                    // need.
+                    let source = Source {
+                        reference: &|| panic!("no session, no check"),
+                        ..source(&files)
+                    };
+                    let ready = || Ok(&addon as &dyn AddOn);
+                    let reason = refused(candidate("onnx test closed", ready, &gate, source));
                     assert!(
                         !matches!(reason, CpuReason::Fallback(_)),
                         "{time}: {reason}"
@@ -1947,7 +2060,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("x"));
             write_weights(&files);
-            for question in ["bad ends", "developer mode", "devices", "proof"] {
+            for question in ["state folder", "developer mode", "devices", "opens"] {
                 let addon = FakeAddOn {
                     panics_at: Some(question),
                     ..FakeAddOn::default()
@@ -1964,14 +2077,9 @@ mod tests {
                 assert!(is_free(&gate));
             }
             // The same for the add-on itself.
-            let source = Source {
-                files: &files,
-                config_text: CONFIG,
-                model: small_granite(),
-            };
             let nobody = || panic!("no add-on");
             let gate = Gate::new();
-            let found = candidate("onnx test panic", nobody, &gate, source);
+            let found = candidate("onnx test panic", nobody, &gate, source(&files));
             assert_eq!(
                 refused(found),
                 CpuReason::Fallback(
@@ -1981,10 +2089,10 @@ mod tests {
         }
 
         /// The card comes before candle's own GPU, and the gate is held while
-        /// the model runs for the first time.
+        /// the model is checked.
         #[test]
-        fn the_card_is_tried_first_and_the_gate_is_held_during_the_warm_up() {
-            static GATE: Gate = Gate::new();
+        fn the_card_is_tried_first_and_the_gate_is_held_during_the_check() {
+            static GATE: LazyLock<Gate> = LazyLock::new(Gate::new);
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("x"));
             let addon = FakeAddOn {
@@ -1996,11 +2104,6 @@ mod tests {
             };
             let candles = Cell::new(0);
             let load = |addon: &FakeAddOn| {
-                let source = Source {
-                    files: &files,
-                    config_text: CONFIG,
-                    model: small_granite(),
-                };
                 let candle = Candidate {
                     report: DeviceReport::metal(),
                     build: Box::new(|| {
@@ -2014,7 +2117,7 @@ mod tests {
                     "onnx test order",
                     addon,
                     &GATE,
-                    source,
+                    source(&files),
                     Some(Ok(candle)),
                     nobody,
                 )
@@ -2024,8 +2127,8 @@ mod tests {
             assert_eq!(report, DeviceReport::webgpu("Big Card"));
             assert_eq!(encoder.pass_budget, CARD_ATTENTION_BUDGET);
             assert_eq!(candles.get(), 0);
-            assert_eq!(addon.model.runs.lock().unwrap().len(), 1, "the warm-up");
-            assert_eq!(*addon.model.gate_was_free.lock().unwrap(), [false]);
+            assert_eq!(addon.model.runs.lock().unwrap().len(), 2, "the check");
+            assert_eq!(*addon.model.gate_was_free.lock().unwrap(), [false; 2]);
             assert!(is_free(&GATE));
 
             // Without the card it is candle's turn.
@@ -2089,13 +2192,202 @@ mod tests {
                  row 0 of the output has no direction)"
             );
 
-            // The same at the warm-up: the card never gets the model.
+            // The same in the check: the card never gets the model.
             let (_, report) = loaded("onnx test no warm-up", &addon, &gate, &files);
             assert_eq!(
                 report.to_string(),
                 "cpu (fallback: webgpu failed: embedding error: inference: \
                  row 0 of the output has no direction)"
             );
+        }
+
+        /// The vectors of the card are compared with the reference, and the
+        /// next load does not ask the card again.
+        #[test]
+        fn a_card_with_wrong_vectors_loses_the_model_for_good() {
+            const WHAT: &str = "onnx test wrong vectors";
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            // Only the second call is off, and only a little over the limit.
+            let mut reference = [
+                REFERENCE[0].iter().map(copy).collect::<Vec<_>>(),
+                REFERENCE[1].iter().map(copy).collect(),
+            ];
+            fn copy(row: &Row) -> Row {
+                Row {
+                    text: row.text.clone(),
+                    vector: row.vector.clone(),
+                }
+            }
+            reference[1][0].vector[1] += 2e-4;
+            let load = |what| {
+                let source = Source {
+                    reference: &|| &reference,
+                    ..source(&files)
+                };
+                let ready = || Ok(&addon as &dyn AddOn);
+                let last = || on_candle(&files);
+                load(what, ready, &gate, source, None, last).unwrap().1
+            };
+            assert_eq!(
+                load(WHAT).to_string(),
+                "cpu (fallback: webgpu vectors differ by 2.0e-4)"
+            );
+            assert_eq!(addon.sessions.borrow().len(), 1);
+            assert_eq!(
+                load(WHAT).to_string(),
+                "cpu (webgpu vectors differ by 2.0e-4)"
+            );
+            assert_eq!(addon.sessions.borrow().len(), 1, "no second session");
+            // Within the limit it is good.
+            reference[1][0].vector[1] -= 1.5e-4;
+            let (addon, gate) = (FakeAddOn::default(), Gate::new());
+            let source = Source {
+                reference: &|| &reference,
+                ..source(&files)
+            };
+            let ready = || Ok(&addon as &dyn AddOn);
+            let nobody = || panic!("the card is good");
+            let (_, report) =
+                super::super::onnx::load("onnx test near", ready, &gate, source, None, nobody)
+                    .unwrap();
+            assert_eq!(report, DeviceReport::webgpu("Big Card"));
+        }
+
+        #[test]
+        fn an_unproven_card_ends_on_the_next_candidate_and_closes_the_gate() {
+            const WHAT: &str = "onnx test unproven";
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            write_weights(&files);
+            for (took, words) in [
+                (Took::Nobody, "no card took 128 MB during the load"),
+                (Took::AnotherCard, "the model ran on Small Card"),
+            ] {
+                let (addon, gate) = (FakeAddOn::default(), Gate::new());
+                addon.took.set(took);
+                for _ in 0..2 {
+                    let (encoder, report) = loaded(WHAT, &addon, &gate, &files);
+                    assert_eq!(encoder.pass_budget, ATTENTION_BUDGET);
+                    assert!(report.to_string().contains(words), "{report}");
+                }
+                assert_eq!(addon.sessions.borrow().len(), 1);
+                // The gate keeps it off the card, not a failure of the model.
+                assert_eq!(failed_at_runtime(WHAT), None);
+            }
+        }
+
+        /// A model whose card fails later, beside weights that nobody has read
+        /// and that are damaged. `with_heal` says whether it came from the
+        /// pinned download.
+        async fn a_card_fails_beside_damaged_weights(
+            with_heal: bool,
+            good: bool,
+        ) -> (tempfile::TempDir, ModelSlot<Encoder>, Arc<AtomicU64>) {
+            let model = small_granite();
+            let source = tempfile::tempdir().unwrap();
+            let files_there = files(source.path(), None);
+            write_weights(&files_there);
+            std::fs::write(files_there.config().unwrap(), CONFIG).unwrap();
+            let there = files_there.snapshot_dir().unwrap();
+            let (endpoint, gets) = serving_hub_with(model.revision, move |name| {
+                let _source = &source;
+                if name == "model.safetensors" && !good {
+                    return b"x".to_vec();
+                }
+                // One that the encoder does not read is not there.
+                std::fs::read(there.join(name)).unwrap_or_else(|_| b"{}".to_vec())
+            });
+
+            let cache = tempfile::tempdir().unwrap();
+            let here = files(cache.path(), None);
+            std::fs::write(here.config().unwrap(), CONFIG).unwrap();
+            write_weights(&here);
+            let encoder = on_candle(&here).unwrap();
+            std::fs::remove_file(here.weights().unwrap()).unwrap();
+            std::fs::write(here.weights().unwrap(), "damaged").unwrap();
+            let heal = Heal::new(&test_client(cache.path(), &endpoint), cache.path());
+            let slot = super::super::slot(
+                encoder,
+                DeviceReport::webgpu("Big Card"),
+                here,
+                CONFIG.to_string(),
+                model,
+                with_heal.then_some(heal),
+            );
+            slot.inject_runtime_failure(1);
+            (cache, slot, gets)
+        }
+
+        /// Two calls after another, each with the error that it ends with.
+        async fn two_calls(slot: ModelSlot<Encoder>) -> [Option<String>; 2] {
+            tokio::task::spawn_blocking(move || {
+                [(); 2].map(|()| {
+                    let texts = ["one two".to_string()];
+                    let vectors = slot.run(|encoder| embed_texts(encoder, &texts));
+                    vectors.err().map(|error| error.to_string())
+                })
+            })
+            .await
+            .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_failed_card_beside_damaged_weights_downloads_them_again() {
+            let (_cache, slot, gets) = a_card_fails_beside_damaged_weights(true, true).await;
+            assert_eq!(two_calls(slot).await, [None, None]);
+            let files = small_granite().files.len() as u64;
+            assert_eq!(gets.load(Ordering::SeqCst), files);
+        }
+
+        #[tokio::test]
+        async fn weights_that_stay_damaged_are_downloaded_again_only_once() {
+            let (_cache, slot, gets) = a_card_fails_beside_damaged_weights(true, false).await;
+            for error in two_calls(slot).await {
+                let error = error.unwrap();
+                assert!(error.contains("loading weights"), "{error}");
+            }
+            let files = small_granite().files.len() as u64;
+            assert_eq!(gets.load(Ordering::SeqCst), files);
+        }
+
+        /// The build fails for another reason, here a config that does not
+        /// fit, so there is nothing to download again.
+        #[tokio::test]
+        async fn weights_as_the_hub_sent_them_are_not_downloaded_again() {
+            let model = small_granite();
+            let cache = tempfile::tempdir().unwrap();
+            let here = files(cache.path(), None);
+            write_weights(&here);
+            let blobs = cache.path().join(model.cache_dir_name()).join("blobs");
+            std::fs::create_dir_all(&blobs).unwrap();
+            let weights = here.weights().unwrap().clone();
+            let name = crate::embed::models::sha256_file(&weights).unwrap();
+            std::fs::copy(&weights, blobs.join(name)).unwrap();
+            let (endpoint, gets) = serving_hub(model.revision);
+            let heal = Heal::new(&test_client(cache.path(), &endpoint), cache.path());
+            let config = CONFIG.replace("\"hidden_size\": 8", "\"hidden_size\": 16");
+            let error = tokio::task::spawn_blocking(move || {
+                super::super::rebuild(&here, &config, model, Some(&heal)).err()
+            })
+            .await
+            .unwrap();
+            assert!(error.is_some());
+            assert_eq!(gets.load(Ordering::SeqCst), 0);
+            assert!(weights.is_file());
+        }
+
+        /// An older snapshot may be the only copy on the machine.
+        #[tokio::test]
+        async fn a_failed_card_beside_an_older_snapshot_removes_nothing() {
+            let (cache, slot, gets) = a_card_fails_beside_damaged_weights(false, true).await;
+            for error in two_calls(slot).await {
+                assert!(error.unwrap().contains("loading weights"));
+            }
+            assert_eq!(gets.load(Ordering::SeqCst), 0);
+            assert!(files(cache.path(), None).weights().unwrap().is_file());
         }
 
         fn developer_mode_closes_the_gate(mode: DeveloperMode, why: DeveloperModeWhy) {
@@ -2129,9 +2421,10 @@ mod tests {
                 files: &files,
                 config_text: CONFIG,
                 model: bge,
+                ..source(&files)
             };
             let found = candidate("onnx test none", nobody, &gate, source);
-            assert!(found.candidate.is_none() && found.gate.is_none());
+            assert!(found.is_none() && is_free(&gate));
         }
 
         #[test]
@@ -2154,8 +2447,8 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("x"));
             let (addon, gate) = (FakeAddOn::default(), Gate::new());
-            let found = found(WHAT, &addon, &gate, &files);
-            assert!(found.candidate.is_none() && found.gate.is_none());
+            assert!(found(WHAT, &addon, &gate, &files).is_none());
+            assert!(is_free(&gate));
             assert!(addon.asked.borrow().is_empty());
         }
 

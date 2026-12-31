@@ -103,3 +103,119 @@ fn unsafe_code_of_the_add_on_is_in_two_files() {
         ]
     );
 }
+
+/// The note about bad ends holds for one process, so no command may use the
+/// graphics card: somebody can stop it with Ctrl-C.
+#[test]
+fn only_the_daemon_may_use_the_graphics_card() {
+    const DAEMON: &str = "crates/service/src/daemon.rs";
+    let word = ["allow_card", "()"].concat();
+    let mut callers = Vec::new();
+    for (path, code) in sources() {
+        let code = code.replace(&["pub fn ", &word].concat(), "");
+        for _ in 0..count(&code, &word) {
+            callers.push(path.clone());
+        }
+    }
+    assert_eq!(callers, [DAEMON]);
+    // Before the first model.
+    assert_order(
+        DAEMON,
+        "pub async fn run_serve(",
+        &["onnx::allow_card", "= CardLeaver", "build_provider("],
+    );
+    // Before anything that ends a tick early.
+    assert_order(
+        DAEMON,
+        "pub async fn run_embed_tick(",
+        &["onnx::check_card_health()", "continue;"],
+    );
+}
+
+/// Where each of `parts` stands first after `from` is in this order.
+fn assert_order(path: &str, from: &str, parts: &[&str]) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(path)).unwrap();
+    let rest = text.split_once(from).expect(from).1;
+    let first = |part: &&str| {
+        rest.find(part)
+            .unwrap_or_else(|| panic!("{path}: no {part}"))
+    };
+    let places: Vec<usize> = parts.iter().map(first).collect();
+    assert!(places.is_sorted(), "{path}: {parts:?} stand at {places:?}");
+}
+
+/// Windows ends a process a few seconds after a sign-out, so the note about
+/// the card is closed before anything that can take longer.
+#[test]
+fn every_stop_leaves_the_graphics_card_first() {
+    const LEAVE: &str = "onnx::leave_card()";
+    let daemon = "crates/service/src/daemon.rs";
+    let stop = "    shared.trigger_shutdown(reason);\n";
+    assert_order(daemon, stop, &[LEAVE, ".await"]);
+    assert_order(daemon, "impl Drop for CardLeaver", &[LEAVE, "}\n}\n"]);
+    let standby = "crates/service/src/standby.rs";
+    assert_order(standby, "fn exit_fenced(", &[LEAVE, "exit_with("]);
+    assert_order(standby, "async fn leave(", &[LEAVE, ".await"]);
+}
+
+/// The old add-on goes when a model runs on the card, and never when
+/// somebody only looks at the add-on, as `gpu status` does.
+#[test]
+fn older_add_ons_go_after_a_model_is_on_the_card() {
+    let word = ["remove_older_add_ons", "()"].concat();
+    let mut callers = Vec::new();
+    for (path, code) in sources() {
+        let code = code.replace(&["pub(crate) fn ", &word].concat(), "");
+        for _ in 0..count(&code, &word) {
+            callers.push(path.clone());
+        }
+    }
+    let load = "crates/index/src/embed/local.rs";
+    assert_eq!(callers, [load]);
+    assert_order(
+        load,
+        "async fn build_on_blocking(",
+        &["= loaded?;", "== DeviceKind::WebGpu", &word],
+    );
+}
+
+/// After an update the add-on on the disk can be the one for the version
+/// before. The checks before a load then refuse it, and this is the device
+/// line that comes of it.
+#[test]
+fn an_add_on_of_another_version_is_refused_with_the_line_for_status() {
+    use crystalline_core::addon;
+    use crystalline_index::device::DeviceReport;
+    use crystalline_index::onnx::guard::{NotHeld, Reads, folder_to_load};
+
+    let state = tempfile::tempdir().unwrap();
+    let older = addon::addon_root(state.path()).join("ort1.0.0-webgpu0.1.0");
+    std::fs::create_dir_all(&older).unwrap();
+    std::fs::write(older.join("onnxruntime.dll"), "older").unwrap();
+    let state_dir = state.path().to_path_buf();
+    let reads = Reads {
+        folder: addon::addon_dir(&state_dir),
+        hold: Box::new(|_| {
+            Err(NotHeld {
+                file: "onnxruntime.dll",
+                in_use: false,
+            })
+        }),
+        pause: Box::new(|| {}),
+        addon: Box::new(move || addon::inspect(&state_dir)),
+        vc_file: Box::new(|_| unreachable!("the add-on is refused first")),
+        env: Box::new(|_| unreachable!("the add-on is refused first")),
+        fits_code_page: Box::new(|_| unreachable!("the add-on is refused first")),
+        short_path: Box::new(|_| unreachable!("the add-on is refused first")),
+        only_system_dlls: Box::new(|| unreachable!("the add-on is refused first")),
+    };
+    let report = DeviceReport {
+        reason: Some(folder_to_load(&reads).unwrap_err()),
+        ..DeviceReport::cpu()
+    };
+    assert_eq!(
+        report.to_string(),
+        "cpu (fallback: gpu add-on is for another version, run crystalline gpu install)"
+    );
+}

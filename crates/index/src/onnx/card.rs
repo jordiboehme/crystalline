@@ -7,11 +7,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// The plug-in's name in the device list.
 pub const WEBGPU_PROVIDER: &str = "WebGpuExecutionProvider";
 
+/// The video memory a card must have for the embedding model, in megabytes.
+pub const EMBEDDING_CARD_MEMORY_MB: u64 = 2048;
+
 /// One device of the list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedDevice {
     /// What runs models on it, for example [`WEBGPU_PROVIDER`].
     pub provider: String,
@@ -21,6 +26,9 @@ pub struct ListedDevice {
     pub vendor: String,
     /// What ONNX Runtime says about it, by its own keys.
     pub facts: BTreeMap<String, String>,
+    /// The file of the plug-in that lists it; `None` for what the library
+    /// itself can run models on.
+    pub library_path: Option<String>,
 }
 
 /// The card that may run a model.
@@ -99,6 +107,13 @@ impl Card {
 }
 
 impl ListedDevice {
+    /// Whether it is a graphics card of the plug-in. Some builds of the
+    /// library have a provider of the same name built in, which ends the
+    /// process where the plug-in returns an error.
+    pub fn is_card(&self) -> bool {
+        self.is_gpu && self.provider == WEBGPU_PROVIDER && self.library_path.is_some()
+    }
+
     /// The number that identifies a card, when the list has one.
     pub fn luid(&self) -> Option<u64> {
         self.fact("LUID")?.parse().ok()
@@ -143,10 +158,7 @@ pub fn choose_card(devices: &[ListedDevice], need_mb: u64) -> CardChoice {
 }
 
 fn pick(devices: &[ListedDevice], need_mb: u64) -> Result<Card, NoCard> {
-    let cards: Vec<&ListedDevice> = devices
-        .iter()
-        .filter(|d| d.is_gpu && d.provider == WEBGPU_PROVIDER)
-        .collect();
+    let cards: Vec<&ListedDevice> = devices.iter().filter(|d| d.is_card()).collect();
     let first = cards.first().ok_or(NoCard::NoDevice)?;
     let card = cards
         .iter()
@@ -186,6 +198,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
+            library_path: Some("plugin.dll".to_string()),
         }
     }
 
@@ -359,8 +372,11 @@ mod tests {
         cpu.is_gpu = false;
         let mut other = card("A", "1", "0", "8192 MB", "7");
         other.provider = "CPUExecutionProvider".to_string();
+        // The library's own provider with the plug-in's name.
+        let mut built_in = card("A", "1", "0", "8192 MB", "7");
+        built_in.library_path = None;
         assert_eq!(
-            choose_card(&[cpu, other], 2048),
+            choose_card(&[cpu, other, built_in], 2048),
             CardChoice::None(NoCard::NoDevice)
         );
     }

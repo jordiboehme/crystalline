@@ -143,6 +143,33 @@ fn is_plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
+/// Whether a folder has the name of an add-on version, as [`ADDON_VERSION`]
+/// has: the versions of ONNX Runtime and of its plug-in. Any other folder is
+/// not ours, so it counts as no add-on and is never removed. That holds for a
+/// copy a person made too (`...-backup`). Windows folders ignore case.
+fn is_version_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.strip_prefix("ort")
+        .and_then(|rest| rest.split_once("-webgpu"))
+        .is_some_and(|(runtime, plugin)| is_version(runtime) && is_version(plugin))
+}
+
+/// Digits and dots, and for a version before the final one a suffix like
+/// `-rc.1`.
+fn is_version(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (numbers, suffix) = match text.split_once('-') {
+        Some((numbers, suffix)) => (numbers, Some(suffix)),
+        None => (text, None),
+    };
+    numbers.split('.').all(digits)
+        && suffix.is_none_or(|suffix| {
+            suffix.split_once('.').is_some_and(|(kind, number)| {
+                matches!(kind, "alpha" | "beta" | "dev" | "rc") && digits(number)
+            })
+        })
+}
+
 /// The one file of the zip that is not in the table. Only its version is
 /// read; its digests are never trusted.
 const MANIFEST: &str = "manifest.json";
@@ -434,17 +461,73 @@ pub fn install_from_zip_with(
     install(table, zip_bytes, state_dir, &Host::real())
 }
 
-/// Checks what can be said about a zip without unpacking its files: that it
-/// is one, holds exactly the add-on's names and is for this build. A caller
-/// that must stop something before an install asks this first.
+/// Checks a zip as an install does, and writes nothing: that it is one, holds
+/// exactly the add-on's names, is for this build, and that every file has its
+/// pinned size and content. A caller that must stop something before an
+/// install asks this first.
 pub fn check_zip(zip_bytes: &[u8]) -> Result<(), AddonError> {
-    open_zip(pinned_files(), zip_bytes).map(drop)
+    check_entries(pinned_files(), zip_bytes)
 }
 
 /// [`check_zip`] against another table.
 #[cfg(any(test, feature = "testing"))]
 pub fn check_zip_with(table: &[PinnedFile], zip_bytes: &[u8]) -> Result<(), AddonError> {
-    open_zip(table, zip_bytes).map(drop)
+    check_entries(table, zip_bytes)
+}
+
+fn check_entries(table: &[PinnedFile], zip_bytes: &[u8]) -> Result<(), AddonError> {
+    let mut zip = open_zip(table, zip_bytes)?;
+    for pinned in table {
+        read_pinned(&mut zip, pinned, |_| Ok(()))?;
+    }
+    Ok(())
+}
+
+/// Whether the add-on of this version is complete and the zip holds the same
+/// files. Then the zip is noted as the one the add-on came from, so that
+/// [`installed_from`] knows it: the same files can come in a zip with other
+/// bytes. A note that cannot be written is no error, and [`installed_from`]
+/// then still names the zip before.
+pub fn note_same_files(zip_bytes: &[u8], state_dir: &Path) -> bool {
+    note_same(pinned_files(), zip_bytes, state_dir)
+}
+
+/// [`note_same_files`] against another table.
+#[cfg(any(test, feature = "testing"))]
+pub fn note_same_files_with(table: &[PinnedFile], zip_bytes: &[u8], state_dir: &Path) -> bool {
+    note_same(table, zip_bytes, state_dir)
+}
+
+fn note_same(table: &[PinnedFile], zip_bytes: &[u8], state_dir: &Path) -> bool {
+    let root = addon_root(state_dir);
+    let is_folder = |path: &Path| matches!(Kind::of(path), Ok(Kind::Folder));
+    if check_entries(table, zip_bytes).is_err() || !is_folder(&root) {
+        return false;
+    }
+    let lock = write_fence::check_io(write_fence::fence(), &root)
+        .ok()
+        .and_then(|()| take_lock(&root, Duration::ZERO).ok());
+    // Under the lock, so the files are the ones the note is about.
+    if !matches!(examine_in(table, state_dir).state, AddonState::Ready { .. }) {
+        return false;
+    }
+    let digest = Sha256Digest::of(zip_bytes);
+    if lock.is_some() && installed_from(state_dir).as_ref() != Some(&digest) {
+        // Written beside and renamed, so the note is the old or the new one.
+        let staging = Staging(root.join(random_name(STAGING_PREFIX)));
+        let dir = addon_dir(state_dir);
+        let _ = write_installed_from(&staging.0, &digest)
+            .and_then(|()| std::fs::rename(&staging.0, dir.join(INSTALLED_FROM)));
+        sync_folder(&dir);
+    }
+    true
+}
+
+/// Writes the new file that says which zip an add-on came from.
+fn write_installed_from(path: &Path, digest: &Sha256Digest) -> io::Result<()> {
+    let mut file = write_new(path)?;
+    file.write_all(format!("{}\n", digest.hex()).as_bytes())?;
+    file.sync_all()
 }
 
 /// No add-on zip for this build is larger: every file as it is, the largest
@@ -456,7 +539,8 @@ pub fn max_zip_bytes() -> u64 {
     content + MAX_MANIFEST_BYTES + 4096 * (files.len() as u64 + 2)
 }
 
-/// Removes every version of the add-on; `false` when there was nothing.
+/// Removes every version of the add-on and what a run that died left behind;
+/// `false` when no version was there. Anything else in the folder stays.
 ///
 /// Windows does not delete a file that a program has loaded, nor move a
 /// folder that one has open. Then this is an [`io::ErrorKind::ResourceBusy`]
@@ -469,10 +553,15 @@ pub fn remove(state_dir: &Path) -> io::Result<bool> {
 }
 
 /// Removes the folders of other add-on versions and what a run that died
-/// left behind. Best effort: a folder in use stays for the next time, and
+/// left behind. A folder with any other name stays, and so does the one of
+/// this version. Best effort: a folder in use stays for the next time, and
 /// nothing happens while another process installs or removes the add-on.
 /// Returns the names of the other versions that are still there, sorted, or
 /// the error when the add-on's folder cannot be listed.
+///
+/// It never waits for the lock, but it deletes files, so it does not belong on
+/// an async thread. A daemon calls it once, after it loaded the add-on of this
+/// version: until then an older Crystalline may still need the old folder.
 pub fn remove_other_versions(state_dir: &Path) -> io::Result<Vec<String>> {
     remove_others(state_dir, &Host::real()).map_err(AddonError::into_io)
 }
@@ -544,12 +633,7 @@ fn install(
     }
     let from = staging.0.join(INSTALLED_FROM);
     let digest = Sha256Digest::of(zip_bytes);
-    write_new(&from)
-        .and_then(|mut file| {
-            file.write_all(format!("{}\n", digest.hex()).as_bytes())?;
-            file.sync_all()
-        })
-        .map_err(io_at(&from))?;
+    write_installed_from(&from, &digest).map_err(io_at(&from))?;
     // Once more from the disk: a virus scanner may have taken a file away.
     let written = check_folder(table, &staging.0).map_err(io_at(&staging.0))?;
     if let Some((file, problem)) = first_problem(&written) {
@@ -586,12 +670,17 @@ fn remove_all(state_dir: &Path, host: &Host<'_>) -> Result<bool, AddonError> {
             return Ok(true);
         }
     }
-    if let Some(path) = (host.in_use)(&root) {
+    let ours = || {
+        let mut ours = entries(&root).map_err(at_root)?;
+        ours.retain(|(name, _)| is_version_name(name) || is_leftover(name));
+        Ok(ours)
+    };
+    let found = ours()?;
+    if let Some(path) = found.iter().find_map(|(_, path)| (host.in_use)(path)) {
         return Err(AddonError::InUse { path, reason: None });
     }
     // The version folders lose their names first, so a removal that fails
     // halfway leaves files nobody looks for and no damaged add-on.
-    let found = entries(&root).map_err(at_root)?;
     let mut moved: Vec<(&Path, PathBuf)> = Vec::new();
     for (name, path) in &found {
         if is_leftover(name) || !matches!(Kind::of(path), Ok(Kind::Folder)) {
@@ -609,13 +698,13 @@ fn remove_all(state_dir: &Path, host: &Host<'_>) -> Result<bool, AddonError> {
         }
         moved.push((path, old));
     }
-    for (_, path) in entries(&root).map_err(at_root)? {
+    for (_, path) in ours()? {
         delete(&path).map_err(|err| AddonError::at(&path, err))?;
     }
-    // Empty now. A terminal that stands in it can keep it, which harms
-    // nothing.
+    // Only when it is empty now. A terminal that stands in it can keep it,
+    // which harms nothing.
     let _ = std::fs::remove_dir(&root);
-    Ok(!found.is_empty())
+    Ok(found.iter().any(|(name, _)| !is_leftover(name)))
 }
 
 fn remove_others(state_dir: &Path, host: &Host<'_>) -> Result<Vec<String>, AddonError> {
@@ -629,7 +718,7 @@ fn remove_others(state_dir: &Path, host: &Host<'_>) -> Result<Vec<String>, Addon
     let others = || {
         let mut others = entries(&root).map_err(|err| AddonError::at(&root, err))?;
         others.retain(|(name, path)| {
-            !name.starts_with('.')
+            is_version_name(name)
                 && !name.eq_ignore_ascii_case(ADDON_VERSION)
                 && !matches!(Kind::of(path), Ok(Kind::File))
         });
@@ -692,7 +781,7 @@ fn other_versions(root: &Path) -> AddonState {
     };
     let found: Vec<String> = entries
         .into_iter()
-        .filter(|(name, path)| !name.starts_with('.') && matches!(Kind::of(path), Ok(Kind::Folder)))
+        .filter(|(name, path)| is_version_name(name) && matches!(Kind::of(path), Ok(Kind::Folder)))
         .map(|(name, _)| name)
         .collect();
     if found.is_empty() {
@@ -926,27 +1015,33 @@ fn unpack(zip: &mut Zip<'_>, pinned: &PinnedFile, staging: &Path) -> Result<(), 
         source,
     };
     let mut file = write_new(&path).map_err(io_error)?;
-    let copied = read_entry(zip, pinned.name, pinned.bytes, |piece| {
-        file.write_all(piece)
-    })
-    .map_err(|err| match err {
+    read_pinned(zip, pinned, |piece| file.write_all(piece)).map_err(|err| match err {
         AddonError::Io { source, .. } => io_error(source),
         other => other,
     })?;
-    if let Some(problem) = copied.problem(pinned) {
-        return Err(AddonError::BadFile {
+    file.sync_all().map_err(io_error)
+}
+
+/// Reads one file of the table, no more than its pinned size, and checks it.
+fn read_pinned(
+    zip: &mut Zip<'_>,
+    pinned: &PinnedFile,
+    write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<(), AddonError> {
+    match read_entry(zip, pinned.name, pinned.bytes, write)?.problem(pinned) {
+        None => Ok(()),
+        Some(problem) => Err(AddonError::BadFile {
             file: pinned.name.to_string(),
             problem,
-        });
+        }),
     }
-    file.sync_all().map_err(io_error)
 }
 
 fn write_new(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
-/// The folder an install writes to, removed when the install ends early.
+/// The folder or file an install writes to, removed when it ends early.
 /// After a good one it has the final name and this finds nothing.
 struct Staging(PathBuf);
 
@@ -1242,7 +1337,7 @@ mod tests {
         std::fs::write(&dll, "damaged").unwrap();
         // The other process is in the middle of its install.
         std::fs::create_dir(root.join(".staging-theirs")).unwrap();
-        std::fs::create_dir(root.join("older")).unwrap();
+        std::fs::create_dir(root.join("ort1.0.0-webgpu0.1.0")).unwrap();
         let before = names(&root);
         let lock = take_lock(&root, Duration::ZERO).unwrap();
 
@@ -1250,7 +1345,10 @@ mod tests {
         assert!(matches!(err, AddonError::Busy), "{err}");
         let err = remove_all(state.path(), &hasty()).unwrap_err().into_io();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(remove_other_versions(state.path()).unwrap(), ["older"]);
+        assert_eq!(
+            remove_other_versions(state.path()).unwrap(),
+            ["ort1.0.0-webgpu0.1.0"]
+        );
         assert_eq!(names(&root), before);
         assert_eq!(std::fs::read(&dll).unwrap(), b"damaged");
 
@@ -1265,7 +1363,7 @@ mod tests {
         let root = addon_root(state.path());
         let dll = addon_dir(state.path()).join("onnxruntime.dll");
         std::fs::write(&dll, "damaged").unwrap();
-        std::fs::create_dir(root.join("older")).unwrap();
+        std::fs::create_dir(root.join("ort1.0.0-webgpu0.1.0")).unwrap();
         let before = names(&root);
         let loaded = Host {
             in_use: &|_| Some(dll.clone()),
@@ -1280,7 +1378,10 @@ mod tests {
         let err = remove_all(state.path(), &loaded).unwrap_err().into_io();
         assert_eq!(err.kind(), io::ErrorKind::ResourceBusy);
         assert!(err.to_string().contains("onnxruntime.dll"), "{err}");
-        assert_eq!(remove_others(state.path(), &loaded).unwrap(), ["older"]);
+        assert_eq!(
+            remove_others(state.path(), &loaded).unwrap(),
+            ["ort1.0.0-webgpu0.1.0"]
+        );
 
         assert_eq!(names(&root), before);
         assert_eq!(std::fs::read(&dll).unwrap(), b"damaged");
@@ -1341,7 +1442,7 @@ mod tests {
                 .into_io();
 
             // The first of two folders moves, the second does not.
-            for name in ["one", "two"] {
+            for name in ["ort1.0.0-webgpu0.1.0", "ort1.1.0-webgpu0.1.0"] {
                 std::fs::create_dir(root.join(name)).unwrap();
             }
             let moved = std::cell::Cell::new(false);
@@ -1392,7 +1493,7 @@ mod tests {
             let state = installed();
             let root = addon_root(state.path());
             std::fs::write(addon_dir(state.path()).join("onnxruntime.dll"), "damaged").unwrap();
-            std::fs::create_dir(root.join("a-first-one")).unwrap();
+            std::fs::create_dir(root.join("ort1.0.0-webgpu0.1.0")).unwrap();
             let before = names(&root);
             let stuck = |from: &Path, to: &Path| {
                 if from.ends_with(ADDON_VERSION) {
@@ -1459,6 +1560,37 @@ mod tests {
         );
         let written = std::fs::metadata(staging.path().join("onnxruntime.dll")).unwrap();
         assert_eq!(written.len(), pinned.bytes + 1);
+    }
+
+    #[test]
+    fn a_version_folder_is_known_by_its_name() {
+        for ours in [
+            ADDON_VERSION,
+            "ort1.0.0-webgpu0.1.0",
+            "ORT1.33.0-WebGPU0.7.0-rc.1",
+            "ort1.33.0-dev.20270101-webgpu0.7.0",
+        ] {
+            assert!(is_version_name(ours), "{ours}");
+        }
+        for other in [
+            "",
+            "ort",
+            "older",
+            "ort1.0.0",
+            "ort1.0.0-webgpu",
+            "ort-webgpu0.1.0",
+            "orthography-webgpu-notes",
+            ".old-ort1.0.0-webgpu0.1.0",
+            "my ort1.0.0-webgpu0.1.0",
+            "ort1.0.0-webgpu0.1.0 copy",
+            "ort1.32.0-webgpu0.6.0-backup",
+            "ort1.32.0-webgpu0.6.0.old",
+            "ort1.32.0-webgpu0.6.0-copy.2",
+            "ort1.32.0-webgpu0.6.0-rc",
+            "ort1..0-webgpu0.6.0",
+        ] {
+            assert!(!is_version_name(other), "{other}");
+        }
     }
 
     #[test]
@@ -1587,7 +1719,7 @@ mod tests {
                 problem: FileProblem::Foreign,
             }
         );
-        junction(&addon_root(state.path()).join("older"));
+        junction(&addon_root(state.path()).join("ort1.0.0-webgpu0.1.0"));
         remove_other_versions(state.path()).unwrap();
         assert_eq!(names(&addon_root(state.path())), [ADDON_VERSION]);
         assert!(remove(state.path()).unwrap());

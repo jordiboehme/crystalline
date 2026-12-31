@@ -19,7 +19,7 @@ use ort::environment::Environment;
 use ort::logging::LogLevel;
 use ort::memory::DeviceType;
 
-use super::card::{ListedDevice, WEBGPU_PROVIDER};
+use super::card::ListedDevice;
 use super::guard::{DeveloperMode, NotHeld, PLUGIN_DLL, RUNTIME_DLL, Reads, folder_to_load};
 #[cfg(windows)]
 use super::win;
@@ -129,6 +129,18 @@ use super::guard::{VC_RUNTIME_MINIMUM, VcFile};
 use win::read_developer_mode;
 #[cfg(windows)]
 pub(crate) use win::with_no_error_dialogs;
+#[cfg(all(windows, feature = "local-embeddings"))]
+pub(crate) use win::{adapter_use, card_opens};
+
+#[cfg(all(not(windows), feature = "local-embeddings"))]
+pub(crate) fn adapter_use() -> Result<Vec<super::proof::AdapterUse>, String> {
+    Err("only Windows counts the use of video memory".to_string())
+}
+
+#[cfg(all(not(windows), feature = "local-embeddings"))]
+pub(crate) fn card_opens(_luid: u64) -> Result<(), String> {
+    Err("only Windows has Direct3D 12".to_string())
+}
 
 #[cfg(not(windows))]
 fn read_developer_mode() -> DeveloperMode {
@@ -233,13 +245,16 @@ fn load_error(error: &LoadDynamicError) -> String {
 
 fn listed(device: &Device<'_>) -> ListedDevice {
     let hardware = device.hardware_device();
-    // The other list only says where the plug-in's file is.
-    let (facts, _) = meta::metadata(device);
+    let (facts, plug_in) = meta::metadata(device);
     ListedDevice {
         provider: device.ep().unwrap_or_default().to_string(),
         is_gpu: hardware.ty() == DeviceType::GPU,
         vendor: hardware.vendor().unwrap_or_default().to_string(),
         facts: facts.into_iter().collect(),
+        library_path: plug_in
+            .into_iter()
+            .find(|(key, path)| key == "library_path" && !path.is_empty())
+            .map(|(_, path)| path),
     }
 }
 
@@ -303,7 +318,7 @@ impl Runtime {
     /// [`luid`](super::card::Card::luid).
     pub fn webgpu_device(&self, luid: u64) -> Result<Device<'_>, String> {
         self.find("the graphics card", |d| {
-            d.provider == WEBGPU_PROVIDER && d.is_gpu && d.luid() == Some(luid)
+            d.is_card() && d.luid() == Some(luid)
         })
     }
 

@@ -3,14 +3,34 @@
 //! nothing about Windows. On another system the answers say so.
 
 use crate::device::CpuReason;
+pub use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
 use crate::onnx::card::ListedDevice;
 use crate::onnx::guard::{self, DeveloperMode, VcFile};
+use crate::onnx::proof::CARD_CAN_BE_PROVEN;
 
 /// Whether there is an add-on for this system.
 pub const ADDON_EXISTS_HERE: bool = cfg!(all(windows, target_arch = "x86_64"));
 
-/// The video memory the embedding model needs on a card, in megabytes.
-pub const EMBEDDING_CARD_MEMORY_MB: u64 = 2048;
+/// Whether this build runs a model through ONNX Runtime on the CPU.
+const ONNX_RUNTIME_ON_CPU: bool = false;
+
+/// What this build does with a complete add-on. Every text about the use of
+/// the add-on comes from here, so none promises more than the loader does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildUse {
+    /// It can run a model on a graphics card.
+    pub card: bool,
+    /// It can run a model through ONNX Runtime on the CPU.
+    pub onnx_cpu: bool,
+}
+
+/// What this build does with a complete add-on.
+pub const fn build_use() -> BuildUse {
+    BuildUse {
+        card: CARD_CAN_BE_PROVEN,
+        onnx_cpu: ONNX_RUNTIME_ON_CPU,
+    }
+}
 
 /// The Visual C++ files that the add-on needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,13 +107,6 @@ pub fn list_devices() -> Result<Vec<ListedDevice>, CpuReason> {
 mod tests {
     use super::*;
     use crate::onnx::guard::{VC_RUNTIME_INSTALLER, VcVersion};
-
-    /// The loader keeps its number to itself, so this reads its source.
-    #[test]
-    fn the_memory_is_the_one_the_loader_asks_for() {
-        let line = format!("const CARD_MEMORY_MB: u64 = {EMBEDDING_CARD_MEMORY_MB};");
-        assert!(include_str!("embed/local.rs").contains(&line), "{line}");
-    }
 
     #[test]
     fn the_problem_of_the_visual_c_files_names_the_file_and_the_installer() {
