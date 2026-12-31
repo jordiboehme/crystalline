@@ -759,9 +759,7 @@ jobs:
           bash scripts/ci/gpu-runner.sh developer-mode-off
           bash scripts/ci/gpu-runner.sh add-on gpu-addon-zip/crystalline-gpu-v0.0.0-windows-amd64.zip
           bash scripts/ci/gpu-runner.sh collector
-          printf '%s\n' \
-            "CRYSTALLINE_TEST_GPU_ZIP=$GITHUB_WORKSPACE\\gpu-addon-zip\\crystalline-gpu-v0.0.0-windows-amd64.zip" \
-            "CRYSTALLINE_MODELS_DIR=$GITHUB_WORKSPACE\\gpu-addon-models" >> "$GITHUB_ENV"
+          echo "CRYSTALLINE_TEST_GPU_ZIP=$GITHUB_WORKSPACE\\gpu-addon-zip\\crystalline-gpu-v0.0.0-windows-amd64.zip" >> "$GITHUB_ENV"
 
       # By the commits and the digests that models.rs pins. What is missing,
       # the tests download: the contradiction model always, because its 1.7 GB
@@ -773,6 +771,9 @@ jobs:
         run: |
           pins=$(grep -E '^ +(revision|sha256): "' crates/index/src/embed/models.rs)
           echo "key=gpu-addon-models-$(sha256sum <<<"$pins" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          # Not in the other legs: a folder of one's own changes what a model
+          # says when its file is wrong.
+          echo "CRYSTALLINE_MODELS_DIR=$GITHUB_WORKSPACE\\gpu-addon-models" >> "$GITHUB_ENV"
 
       - name: Restore the models
         id: models
