@@ -182,13 +182,11 @@ impl ModelFile {
             }
             ModelFile::TooLargeForTheCards { model, have_mb } => {
                 let cards = match have_mb {
-                    0 => "this machine has no graphics card".to_string(),
-                    mb => format!(
-                        "the largest graphics card of this machine has {mb} MB of video memory"
-                    ),
+                    0 => "this machine has no graphics card with memory of its own".to_string(),
+                    mb => format!("no card of this machine has more than {mb} MB of video memory"),
                 };
                 Some(format!(
-                    "The model {} needs a graphics card with 8 GB or more, and {cards}. It stays \
+                    "The model {} needs a dedicated graphics card with 8 GB or more, and {cards}. It stays \
                      on the CPU, and its file for the add-on is not downloaded.",
                     model.id()
                 ))
@@ -539,7 +537,7 @@ fn introduction(
             .is_some_and(ModelFile::must_be_fetched)
     {
         lines.push(
-            "The file of the contradiction model is used only by a graphics card with 8 GB or \
+            "The file of the contradiction model is used only by a dedicated graphics card with 8 GB or \
              more."
                 .to_string(),
         );

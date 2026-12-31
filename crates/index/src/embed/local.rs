@@ -446,11 +446,12 @@ async fn build_on_blocking(
         }
         #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
         if report.kind == DeviceKind::WebGpu {
-            let back = onnx::back(
-                EMBEDDING_MODEL,
-                crate::device::CONTRADICTION_MODEL,
+            let source = (files.clone(), config_text.clone());
+            let slot = slot(encoder, report, files, config_text, model, heal);
+            return Ok(onnx::with_a_way_back(
+                slot,
                 &crate::onnx::gpu::CARD_GATE,
-                (files.clone(), config_text.clone()),
+                source,
                 move |files, config_text| {
                     onnx::again(
                         EMBEDDING_MODEL,
@@ -467,8 +468,7 @@ async fn build_on_blocking(
                         },
                     )
                 },
-            );
-            return Ok(slot(encoder, report, files, config_text, model, heal).returning(back));
+            ));
         }
         Ok(slot(encoder, report, files, config_text, model, heal))
     })
@@ -778,7 +778,10 @@ fn normalize_l2(v: &Tensor) -> candle_core::Result<Tensor> {
 #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
 mod onnx {
     use super::*;
-    use crate::device::{Return, failed_at_runtime};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::device::Return;
     use crate::embed::onnx_file::onnx_file;
     use crate::onnx::candidate::Wanted;
     use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
@@ -833,21 +836,26 @@ mod onnx {
         })
     }
 
-    /// The one new load on the card for the embedding model `what`: `load`
-    /// runs when the model `other` lost the card too, or before it, and no
-    /// session is left on it.
-    pub(super) fn back(
-        what: &'static str,
-        other: &'static str,
+    /// The slot of a model on the card, with one new load: `load` runs when
+    /// the model gave the card up and the card was empty at least once since
+    /// then. So every session on the lost device is gone, and one that came
+    /// later has a new device.
+    pub(super) fn with_a_way_back(
+        slot: ModelSlot<Encoder>,
         gate: &'static Gate,
         (files, config_text): (HubFiles, String),
         load: impl FnOnce(&HubFiles, &str) -> Option<(Encoder, DeviceReport)> + Send + 'static,
-    ) -> Return<Encoder> {
-        let lost = |what| failed_at_runtime(what).is_some();
-        Return {
-            may: Box::new(move || lost(what) && lost(other) && gate.is_empty()),
-            load: Box::new(move || load(&files, &config_text)),
-        }
+    ) -> ModelSlot<Encoder> {
+        let emptied = Arc::new(AtomicU64::new(u64::MAX));
+        let since = emptied.clone();
+        slot.losing(move || emptied.store(gate.lost(), Ordering::SeqCst))
+            .returning(Return {
+                may: Box::new(move || {
+                    gate.emptied()
+                        .is_some_and(|now| now > since.load(Ordering::SeqCst))
+                }),
+                load: Box::new(move || load(&files, &config_text)),
+            })
     }
 
     /// The encoder on the card once more, proven like the first time, or
@@ -1726,7 +1734,7 @@ pub(crate) mod tests {
         use candle_nn::VarBuilder;
 
         use super::super::onnx::{
-            CARD_ATTENTION_BUDGET, Source, again, back, candidate, cls_vectors, load,
+            CARD_ATTENTION_BUDGET, Source, again, candidate, cls_vectors, load, with_a_way_back,
         };
         use super::super::{
             ATTENTION_BUDGET, Encoder, Heal, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
@@ -2048,63 +2056,90 @@ pub(crate) mod tests {
         /// The device of the plug-in is one for all sessions, and it opens a
         /// new one only when none of them is left.
         #[test]
-        fn the_embedding_model_returns_once_after_both_models_lost_the_card() {
-            for (what, other, other_first) in [
-                ("onnx test lost 1", "onnx test took it 1", true),
-                ("onnx test lost 2", "onnx test took it 2", false),
+        fn the_embedding_model_returns_once_after_the_lost_card_was_empty() {
+            #[derive(PartialEq)]
+            enum Order {
+                OtherFirst,
+                OtherLast,
+                /// Nobody asks it any more, and it goes without an error.
+                OtherIdle,
+                /// It went before, so the embedding model is the last one.
+                Alone,
+            }
+            for (what, other, order) in [
+                ("onnx test lost 1", "onnx test took it 1", Order::OtherFirst),
+                ("onnx test lost 2", "onnx test took it 2", Order::OtherLast),
+                ("onnx test lost 3", "onnx test took it 3", Order::OtherIdle),
+                ("onnx test lost 4", "onnx test took it 4", Order::Alone),
             ] {
                 let gate: &'static Gate = Box::leak(Box::new(Gate::new()));
                 let tmp = tempfile::tempdir().unwrap();
                 let files = files(tmp.path(), Some("x"));
                 write_weights(&files);
                 let addon = FakeAddOn::default();
+                addon.a_run_ends_badly();
+                let state = addon.state.path().to_path_buf();
+                let bad_ends = move || {
+                    let note = crystalline_core::addon::read_marker(&state).unwrap();
+                    note.bad_ends
+                };
                 let lost = addon.model.broken.clone();
                 let (encoder, report) = loaded(what, &addon, gate, &files);
                 let session = crate::onnx::gpu::tests::load(other, gate, &addon, 0.0).unwrap();
                 let third = crate::onnx::gpu::tests::load("onnx test third", gate, &addon, 0.0);
-                let check = ModelSlot::new(
+                let mut third = Some(third.unwrap());
+                let check = std::cell::RefCell::new(Some(ModelSlot::new(
                     other,
                     Some(session),
                     report.clone(),
                     IndexError::Nli,
                     || Ok(None),
-                );
+                )));
                 let scores = || {
-                    check.run(|session| match session {
-                        None => Ok(()),
-                        Some(session) => match session.run(&[3], &[1], None, 1, 1) {
-                            Ok((_, numbers)) if numbers[0].is_finite() => Ok(()),
-                            _ => Err(IndexError::Nli("device lost".to_string())),
-                        },
-                    })
+                    check
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .run(|session| match session {
+                            None => Ok(()),
+                            Some(session) => match session.run(&[3], &[1], None, 1, 1) {
+                                Ok((_, numbers)) if numbers[0].is_finite() => Ok(()),
+                                _ => Err(IndexError::Nli("device lost".to_string())),
+                            },
+                        })
                 };
 
                 let loads = Arc::new(AtomicU64::new(0));
                 let (go, wait) = std::sync::mpsc::channel();
                 let (count, new_device) = (loads.clone(), lost.clone());
                 let source_files = (files.clone(), CONFIG.to_string());
-                let back = back(what, other, gate, source_files, move |files, _| {
+                let load = move |files: &HubFiles, _: &str| {
                     count.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(addon.holding.load(Ordering::SeqCst), 0);
                     new_device.store(false, Ordering::SeqCst);
                     wait.recv().unwrap();
                     again(what, || Ok(&addon as &dyn AddOn), gate, source(files))
-                });
+                };
                 let slot = ModelSlot::new(
                     what,
                     encoder,
                     report.clone(),
                     IndexError::Embedding,
                     move || on_candle(&files),
-                )
-                .returning(back);
+                );
+                let slot = with_a_way_back(slot, gate, source_files, load);
                 let texts = ["one two".to_string()];
                 let embeds = || slot.run(|encoder| embed_texts(encoder, &texts)).unwrap();
                 let on_card = embeds();
                 scores().unwrap();
 
+                if order == Order::Alone {
+                    drop((check.take(), third.take()));
+                }
                 lost.store(true, Ordering::SeqCst);
-                let on_cpu = if other_first {
+                let on_cpu = if order == Order::Alone {
+                    embeds()
+                } else if order == Order::OtherFirst {
                     scores().unwrap();
                     assert_eq!(embeds(), embeds());
                     embeds()
@@ -2113,13 +2148,19 @@ pub(crate) mod tests {
                     // The other session still holds the lost device.
                     assert_eq!(embeds(), on_cpu);
                     assert_eq!(loads.load(Ordering::SeqCst), 0);
-                    scores().unwrap();
+                    match order {
+                        Order::OtherIdle => drop(check.take()),
+                        _ => scores().unwrap(),
+                    }
                     on_cpu
                 };
                 assert_ne!(on_cpu, on_card);
                 // Neither does it return beside a session that is still there.
                 assert_eq!(loads.load(Ordering::SeqCst), 0);
+                assert_eq!(bad_ends(), 1);
                 drop(third);
+                // The new device may end the process.
+                assert_eq!(bad_ends(), 1);
                 // Searches do not wait for the new load.
                 for _ in 0..3 {
                     assert_eq!(embeds(), on_cpu);
@@ -2135,14 +2176,16 @@ pub(crate) mod tests {
                 let checks = gate.checks();
                 let proof = checks.iter().find(|check| check.what == what).unwrap();
                 assert!(proof.proven);
-                assert!(check.report().runtime_failure().is_some());
+                if let Some(check) = check.take() {
+                    assert!(check.report().runtime_failure().is_some());
+                }
 
                 // Not a second time.
                 lost.store(true, Ordering::SeqCst);
                 for _ in 0..3 {
                     assert_eq!(embeds(), on_cpu);
                 }
-                assert!(gate.is_empty());
+                assert_eq!(gate.emptied(), Some(2));
                 assert!(slot.report().runtime_failure().is_some());
                 assert_eq!(loads.load(Ordering::SeqCst), 1);
             }

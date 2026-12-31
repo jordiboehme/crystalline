@@ -172,12 +172,19 @@ fn both_models_pass_the_same_gate() {
             "async fn build_on_blocking(",
             &["= onnx::load(", "gpu::CARD_GATE,", "= loaded?;"],
         );
+        // A lost card takes its proof back at the gate.
+        let told = match load.contains("nli") {
+            true => "losing(|| { crate::onnx::gpu::CARD_GATE.lost(); })",
+            false => "onnx::with_a_way_back( slot, &crate::onnx::gpu::CARD_GATE,",
+        };
         let (_, code) = sources()
             .into_iter()
             .find(|(path, _)| path == load)
             .unwrap();
         let code = code.split("mod tests {").next().unwrap();
         assert_eq!(count(code, "Gate::new"), 0, "{load}");
+        let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(count(&code, told), 1, "{load}");
     }
 }
 
