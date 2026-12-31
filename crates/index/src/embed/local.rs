@@ -13,7 +13,8 @@
 //! embedded bare under either. Inference runs on the device [`crate::device`]
 //! picks (Metal on an Apple Silicon Mac when usable, the CPU otherwise), and
 //! a GPU that fails after the load moves the model to the CPU for the rest of
-//! the process ([`ModelSlot`]), with the failed call retried there. Both
+//! the process ([`ModelSlot`]), with the failed call retried there. A graphics
+//! card that the contradiction model lost too gets one more try. Both
 //! inference and the weight load run on a blocking thread so neither stalls
 //! the async runtime; the download itself is async and is awaited before that
 //! thread starts. A load
@@ -443,6 +444,32 @@ async fn build_on_blocking(
         if report.kind == DeviceKind::WebGpu {
             crate::onnx::remove_older_add_ons();
         }
+        #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere"))]
+        if report.kind == DeviceKind::WebGpu {
+            let back = onnx::back(
+                EMBEDDING_MODEL,
+                crate::device::CONTRADICTION_MODEL,
+                &crate::onnx::gpu::CARD_GATE,
+                (files.clone(), config_text.clone()),
+                move |files, config_text| {
+                    onnx::again(
+                        EMBEDDING_MODEL,
+                        || {
+                            crate::onnx::runtime::runtime()
+                                .map(|r| r as &dyn crate::onnx::gpu::AddOn)
+                        },
+                        &crate::onnx::gpu::CARD_GATE,
+                        onnx::Source {
+                            files,
+                            config_text,
+                            model,
+                            reference: &|| crate::onnx::parity::embedding_reference(),
+                        },
+                    )
+                },
+            );
+            return Ok(slot(encoder, report, files, config_text, model, heal).returning(back));
+        }
         Ok(slot(encoder, report, files, config_text, model, heal))
     })
     .await
@@ -597,6 +624,10 @@ fn cap_chars(text: &str, max_chars: usize) -> &str {
 }
 
 fn embed_texts(encoder: &Encoder, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    // The contradiction check on the same card lets this call go first.
+    #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
+    let _first =
+        matches!(encoder.loaded, Loaded::Onnx(_)).then(|| crate::onnx::turns::CARD_TURNS.first());
     // The last line of defense before `encode_batch`, a no-op on a batch the
     // caller already capped. The batch is copied for `encode_batch` either way,
     // so the cap costs nothing on top.
@@ -747,6 +778,7 @@ fn normalize_l2(v: &Tensor) -> candle_core::Result<Tensor> {
 #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
 mod onnx {
     use super::*;
+    use crate::device::{Return, failed_at_runtime};
     use crate::embed::onnx_file::onnx_file;
     use crate::onnx::candidate::Wanted;
     use crate::onnx::card::EMBEDDING_CARD_MEMORY_MB;
@@ -801,6 +833,40 @@ mod onnx {
         })
     }
 
+    /// The one new load on the card for the embedding model `what`: `load`
+    /// runs when the model `other` lost the card too, or before it, and no
+    /// session is left on it.
+    pub(super) fn back(
+        what: &'static str,
+        other: &'static str,
+        gate: &'static Gate,
+        (files, config_text): (HubFiles, String),
+        load: impl FnOnce(&HubFiles, &str) -> Option<(Encoder, DeviceReport)> + Send + 'static,
+    ) -> Return<Encoder> {
+        let lost = |what| failed_at_runtime(what).is_some();
+        Return {
+            may: Box::new(move || lost(what) && lost(other) && gate.is_empty()),
+            load: Box::new(move || load(&files, &config_text)),
+        }
+    }
+
+    /// The encoder on the card once more, proven like the first time, or
+    /// nothing, with the reason in the log.
+    pub(super) fn again<'a>(
+        what: &'a str,
+        addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
+        gate: &'a Gate,
+        source: Source<'a>,
+    ) -> Option<(Encoder, DeviceReport)> {
+        let loaded = match candidate(what, addon, gate, source)? {
+            Ok(Candidate { report, build }) => build().map(|encoder| (encoder, report)),
+            Err(reason) => Err(IndexError::Device(reason)),
+        };
+        loaded
+            .inspect_err(|why| tracing::warn!("{what}: no new load on the graphics card: {why}"))
+            .ok()
+    }
+
     /// The encoder with this session, after it embedded the reference texts.
     fn check(session: Box<dyn TokenModel>, source: Source<'_>) -> Result<Checked<Encoder>> {
         let encoder = Encoder {
@@ -818,7 +884,7 @@ mod onnx {
         Ok(Checked {
             model: encoder,
             difference,
-            wrong: wrong_vectors(difference),
+            wrong: wrong_vectors("webgpu", difference),
         })
     }
 
@@ -1659,7 +1725,9 @@ pub(crate) mod tests {
         use candle_core::{DType, Device, Tensor};
         use candle_nn::VarBuilder;
 
-        use super::super::onnx::{CARD_ATTENTION_BUDGET, Source, candidate, cls_vectors, load};
+        use super::super::onnx::{
+            CARD_ATTENTION_BUDGET, Source, again, back, candidate, cls_vectors, load,
+        };
         use super::super::{
             ATTENTION_BUDGET, Encoder, Heal, MAX_INPUT_TOKENS, ModernBert, build_encoder, cls_pool,
             embed_texts, hub_repo, normalize_l2, parse_config, plan_passes,
@@ -1975,6 +2043,140 @@ pub(crate) mod tests {
                     "looking for the graphics card panicked: no add-on".to_string()
                 )
             );
+        }
+
+        /// The device of the plug-in is one for all sessions, and it opens a
+        /// new one only when none of them is left.
+        #[test]
+        fn the_embedding_model_returns_once_after_both_models_lost_the_card() {
+            for (what, other, other_first) in [
+                ("onnx test lost 1", "onnx test took it 1", true),
+                ("onnx test lost 2", "onnx test took it 2", false),
+            ] {
+                let gate: &'static Gate = Box::leak(Box::new(Gate::new()));
+                let tmp = tempfile::tempdir().unwrap();
+                let files = files(tmp.path(), Some("x"));
+                write_weights(&files);
+                let addon = FakeAddOn::default();
+                let lost = addon.model.broken.clone();
+                let (encoder, report) = loaded(what, &addon, gate, &files);
+                let session = crate::onnx::gpu::tests::load(other, gate, &addon, 0.0).unwrap();
+                let third = crate::onnx::gpu::tests::load("onnx test third", gate, &addon, 0.0);
+                let check = ModelSlot::new(
+                    other,
+                    Some(session),
+                    report.clone(),
+                    IndexError::Nli,
+                    || Ok(None),
+                );
+                let scores = || {
+                    check.run(|session| match session {
+                        None => Ok(()),
+                        Some(session) => match session.run(&[3], &[1], None, 1, 1) {
+                            Ok((_, numbers)) if numbers[0].is_finite() => Ok(()),
+                            _ => Err(IndexError::Nli("device lost".to_string())),
+                        },
+                    })
+                };
+
+                let loads = Arc::new(AtomicU64::new(0));
+                let (go, wait) = std::sync::mpsc::channel();
+                let (count, new_device) = (loads.clone(), lost.clone());
+                let source_files = (files.clone(), CONFIG.to_string());
+                let back = back(what, other, gate, source_files, move |files, _| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(addon.holding.load(Ordering::SeqCst), 0);
+                    new_device.store(false, Ordering::SeqCst);
+                    wait.recv().unwrap();
+                    again(what, || Ok(&addon as &dyn AddOn), gate, source(files))
+                });
+                let slot = ModelSlot::new(
+                    what,
+                    encoder,
+                    report.clone(),
+                    IndexError::Embedding,
+                    move || on_candle(&files),
+                )
+                .returning(back);
+                let texts = ["one two".to_string()];
+                let embeds = || slot.run(|encoder| embed_texts(encoder, &texts)).unwrap();
+                let on_card = embeds();
+                scores().unwrap();
+
+                lost.store(true, Ordering::SeqCst);
+                let on_cpu = if other_first {
+                    scores().unwrap();
+                    assert_eq!(embeds(), embeds());
+                    embeds()
+                } else {
+                    let on_cpu = embeds();
+                    // The other session still holds the lost device.
+                    assert_eq!(embeds(), on_cpu);
+                    assert_eq!(loads.load(Ordering::SeqCst), 0);
+                    scores().unwrap();
+                    on_cpu
+                };
+                assert_ne!(on_cpu, on_card);
+                // Neither does it return beside a session that is still there.
+                assert_eq!(loads.load(Ordering::SeqCst), 0);
+                drop(third);
+                // Searches do not wait for the new load.
+                for _ in 0..3 {
+                    assert_eq!(embeds(), on_cpu);
+                    assert!(slot.report().runtime_failure().is_some());
+                }
+                go.send(()).unwrap();
+                let started = std::time::Instant::now();
+                while slot.report() != report {
+                    assert!(started.elapsed().as_secs() < 30, "no return");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(embeds(), on_card);
+                let checks = gate.checks();
+                let proof = checks.iter().find(|check| check.what == what).unwrap();
+                assert!(proof.proven);
+                assert!(check.report().runtime_failure().is_some());
+
+                // Not a second time.
+                lost.store(true, Ordering::SeqCst);
+                for _ in 0..3 {
+                    assert_eq!(embeds(), on_cpu);
+                }
+                assert!(gate.is_empty());
+                assert!(slot.report().runtime_failure().is_some());
+                assert_eq!(loads.load(Ordering::SeqCst), 1);
+            }
+        }
+
+        #[test]
+        fn zeros_from_a_dead_card_are_no_vectors_and_calls_on_a_card_go_first() {
+            struct Looks(Arc<AtomicU64>);
+            impl crate::onnx::gpu::TokenModel for Looks {
+                fn run(
+                    &self,
+                    _: &[i64],
+                    _: &[i64],
+                    _: Option<&[i64]>,
+                    rows: usize,
+                    len: usize,
+                ) -> std::result::Result<crate::onnx::gpu::Output, String> {
+                    let first = crate::onnx::turns::CARD_TURNS.waiting();
+                    self.0.store(first as u64, Ordering::SeqCst);
+                    Ok((vec![rows, len, 2], vec![0.0; rows * len * 2]))
+                }
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), None);
+            let first = Arc::new(AtomicU64::new(0));
+            let encoder = Encoder {
+                loaded: super::super::Loaded::Onnx(Box::new(Looks(first.clone()))),
+                tokenizer: super::super::load_tokenizer(&files, CONFIG).unwrap(),
+                device: Device::Cpu,
+                pass_budget: CARD_ATTENTION_BUDGET,
+            };
+            let why = embed_texts(&encoder, &["one".to_string()]).unwrap_err();
+            assert!(why.to_string().contains("has no direction"), "{why}");
+            assert!(first.load(Ordering::SeqCst) >= 1);
         }
 
         /// The card comes before candle's own GPU, and the gate is held while

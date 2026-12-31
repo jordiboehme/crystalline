@@ -8,8 +8,8 @@
 //! built and tested on every platform. `win` reads the facts, and `runtime`
 //! is the one place that loads the DLLs. `gpu` is the one gate in front of a
 //! graphics card, `candidate` the way of a model through it, and `session` the
-//! one place that makes a session. A card
-//! keeps a model only after `parity` found the right numbers and [`proof`]
+//! one place that makes a session. `turns` lets a search go before the
+//! contradiction check. A card keeps a model only after `parity` found the right numbers and [`proof`]
 //! the right card.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +41,11 @@ pub mod runtime;
     any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
 ))]
 pub(crate) mod session;
+#[cfg(all(
+    feature = "local-embeddings",
+    any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test)
+))]
+pub(crate) mod turns;
 #[cfg(windows)]
 pub mod win;
 

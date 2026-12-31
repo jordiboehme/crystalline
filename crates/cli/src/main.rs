@@ -1704,9 +1704,9 @@ enum GpuCommand {
     /// unreadable).
     ///
     /// model_file: model, state (ok, missing, wrong_content, older_model,
-    /// none_for_this_model, not_needed), path. This is the embedding model.
-    /// contradiction_model_file: the same for the contradiction model, or null
-    /// while evolve.contradictions is off.
+    /// none_for_this_model, no_card_for_this_model, not_needed), path. This is
+    /// the embedding model. contradiction_model_file: the same for the
+    /// contradiction model, or null while evolve.contradictions is off.
     ///
     /// vc_runtime: usable, version, needed, files (name, state, version;
     /// state is ok, missing, too_old or unreadable), problem, installer.

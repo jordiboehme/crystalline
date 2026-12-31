@@ -67,10 +67,9 @@ impl OnnxModel {
             .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(text)?
             .with_inter_threads(1)
+            .map_err(text)?
+            .with_intra_threads(start.threads)
             .map_err(text)?;
-        if let Some(threads) = start.threads {
-            builder = builder.with_intra_threads(threads).map_err(text)?;
-        }
         // The plug-in loads the shader compiler with the first session.
         let session = with_no_error_dialogs(|| builder.commit_from_file(file)).map_err(text)?;
         let inputs = session
@@ -90,8 +89,7 @@ impl OnnxModel {
 struct Start<D> {
     device: D,
     options: Vec<(String, String)>,
-    /// `None` leaves the number to ONNX Runtime.
-    threads: Option<usize>,
+    threads: usize,
 }
 
 impl<D> Start<D> {
@@ -99,7 +97,10 @@ impl<D> Start<D> {
         Start {
             device,
             options: card_options(),
-            threads: None,
+            // Some steps of a model stay on the CPU. ONNX Runtime alone would
+            // take every physical core, also where the user or a container
+            // gave Crystalline fewer.
+            threads: candle_core::utils::get_num_threads(),
         }
     }
 
@@ -108,7 +109,7 @@ impl<D> Start<D> {
         Start {
             device,
             options: Vec::new(),
-            threads: Some(threads),
+            threads,
         }
     }
 }
@@ -201,7 +202,9 @@ mod tests {
     #[test]
     fn a_session_on_a_card_starts_with_the_options_under_the_name_that_ort_looks_for() {
         let start = Start::on_card("the card");
-        assert_eq!((start.device, start.threads), ("the card", None));
+        // As many as candle takes on the CPU.
+        let threads = candle_core::utils::get_num_threads();
+        assert_eq!((start.device, start.threads), ("the card", threads));
         assert_eq!(
             start.options,
             [

@@ -505,6 +505,16 @@ fn luid(about: &DXGI_ADAPTER_DESC1) -> u64 {
     ((luid.HighPart as u64) << 32) | u64::from(luid.LowPart)
 }
 
+/// The most memory of its own that a card has, in megabytes, and 0 when
+/// Windows lists none but the software one.
+pub fn largest_card_memory_mb() -> Result<u64, String> {
+    let own = adapters()?
+        .into_iter()
+        .filter(|(_, about)| about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+        .map(|(_, about)| about.DedicatedVideoMemory as u64 >> 20);
+    Ok(own.max().unwrap_or(0))
+}
+
 /// How much memory of every card this process uses now. An error when Windows
 /// does not say it for each one.
 pub fn adapter_use() -> Result<Vec<AdapterUse>, String> {
@@ -624,7 +634,8 @@ mod tests {
     #[test]
     fn every_card_is_listed_once_with_its_use() {
         let found = adapter_use().unwrap();
-        println!("{found:?}");
+        println!("{found:?}, {:?} MB", largest_card_memory_mb());
+        assert!(largest_card_memory_mb().is_ok());
         assert!(!found.is_empty());
         for (at, card) in found.iter().enumerate() {
             assert!(!card.name.is_empty(), "{card:?}");

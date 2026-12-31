@@ -47,8 +47,10 @@ pub(crate) struct Pair {
 }
 
 /// The pairs a card must score: a contradiction, an unrelated pair and the
-/// same fact twice, three on both sides of the line of a finding and near it,
-/// and two long ones, because a card runs long rows with other shaders.
+/// same fact twice, the three whose scores are the nearest to the line of a
+/// finding (0.9617, 0.9683 and 0.8393 beside 0.95), and two long ones,
+/// because a card runs long rows with other shaders. [`longest_pair`] is one
+/// more.
 const CARD_PAIRS: [&str; 8] = [
     "en-version",
     "en-unrelated",
@@ -65,9 +67,25 @@ pub(crate) fn contradiction_reference() -> &'static [Pair] {
     static REFERENCE: LazyLock<Vec<Pair>> = LazyLock::new(|| {
         let mut pairs = every_pair();
         pairs.retain(|pair| CARD_PAIRS.contains(&pair.label.as_str()));
+        pairs.push(longest_pair());
         pairs
     });
     &REFERENCE
+}
+
+/// Two lines that are both cut at the longest length a line may have, so the
+/// pair is as long as one can be. The logits are those of the pinned file
+/// through ONNX Runtime 1.32.0 on the CPU, which gives the logits of every
+/// pair in the reference file within 1e-4.
+pub(crate) fn longest_pair() -> Pair {
+    let line =
+        |version: &str| format!("The build uses Node {version} on every machine. ").repeat(40);
+    Pair {
+        label: "longest".to_string(),
+        premise: line("18"),
+        hypothesis: line("20"),
+        logits: vec![-0.274_717_27, 0.055_082_72, 0.084_647_74],
+    }
 }
 
 /// Every pair of the reference file.
@@ -119,33 +137,41 @@ pub(crate) fn larger(a: f32, b: f32) -> f32 {
     if a.is_nan() || a > b { a } else { b }
 }
 
-/// What to say about vectors that differ this much, or `None` when they are
-/// good.
-pub(crate) fn wrong_vectors(difference: f32) -> Option<String> {
+/// What to say about vectors of `engine` that differ this much, or `None`
+/// when they are good.
+pub(crate) fn wrong_vectors(engine: &str, difference: f32) -> Option<String> {
     let good = difference <= CARD_VECTOR_LIMIT;
-    (!good).then(|| format!("webgpu vectors differ by {difference:.1e}"))
+    (!good).then(|| format!("{engine} vectors differ by {difference:.1e}"))
 }
 
-/// What to say about logits that differ this much from their reference, or
-/// `None` when they are good. They are not when a pair is on the other side
-/// of `line` than its reference either: `score` makes its score of its logits.
+/// What to say about logits of `engine` that are too far from their
+/// reference, or `None` when they are good. They are not when a pair is on
+/// the other side of `line` than its reference either: `score` makes its score
+/// of its logits. No pair of [`contradiction_reference`] is so near to the
+/// line that this happens within [`CARD_LOGIT_LIMIT`], so there it guards
+/// against a wider limit or another reference. Without a reference nothing is
+/// good.
 pub(crate) fn wrong_logits(
+    engine: &str,
     logits: &[Vec<f32>],
     reference: &[Pair],
     score: impl Fn(&[f32]) -> f32,
     line: f32,
 ) -> Option<String> {
+    if reference.is_empty() {
+        return Some(format!("{engine} logits have no reference"));
+    }
     let difference = largest_logit_difference(logits, reference);
     let good = difference <= CARD_LOGIT_LIMIT;
     if !good {
-        return Some(format!("webgpu logits differ by {difference:.1e}"));
+        return Some(format!("{engine} logits differ by {difference:.1e}"));
     }
     let changed = logits
         .iter()
         .zip(reference)
         .any(|(row, pair)| (score(row) >= line) != (score(&pair.logits) >= line));
     changed.then(|| {
-        format!("webgpu logits differ by {difference:.1e}, and a pair changed sides at {line}")
+        format!("{engine} logits differ by {difference:.1e}, and a pair changed sides at {line}")
     })
 }
 
@@ -166,8 +192,8 @@ mod tests {
         let near = [vec![0.5, -0.50005], vec![0.25, 0.75]];
         let difference = largest_difference(&near, &reference);
         assert!((4e-5..6e-5).contains(&difference), "{difference}");
-        assert_eq!(wrong_vectors(difference), None);
-        assert_eq!(wrong_vectors(0.0), None);
+        assert_eq!(wrong_vectors("webgpu", difference), None);
+        assert_eq!(wrong_vectors("webgpu", 0.0), None);
     }
 
     #[test]
@@ -176,10 +202,10 @@ mod tests {
         let far = [vec![0.5, -0.5], vec![0.2626, 0.75]];
         let difference = largest_difference(&far, &reference);
         assert_eq!(
-            wrong_vectors(difference).as_deref(),
+            wrong_vectors("webgpu", difference).as_deref(),
             Some("webgpu vectors differ by 1.3e-2")
         );
-        assert!(wrong_vectors(CARD_VECTOR_LIMIT * 1.01).is_some());
+        assert!(wrong_vectors("webgpu", CARD_VECTOR_LIMIT * 1.01).is_some());
     }
 
     #[test]
@@ -190,7 +216,7 @@ mod tests {
             vectors[place / 2][place % 2] = f32::NAN;
             let difference = largest_difference(&vectors, &reference);
             assert_eq!(
-                wrong_vectors(difference).as_deref(),
+                wrong_vectors("webgpu", difference).as_deref(),
                 Some("webgpu vectors differ by NaN"),
                 "{place}"
             );
@@ -198,7 +224,7 @@ mod tests {
         let short = [vec![0.5, -0.5], vec![0.25]];
         assert_eq!(largest_difference(&short, &reference), f32::INFINITY);
         assert_eq!(largest_difference(&short[..1], &reference), f32::INFINITY);
-        assert!(wrong_vectors(f32::INFINITY).is_some());
+        assert!(wrong_vectors("webgpu", f32::INFINITY).is_some());
     }
 
     #[test]
@@ -233,7 +259,7 @@ mod tests {
         let reference = pairs(&[[1.0, 2.0, 0.5], [3.0, -1.0, 0.99]]);
         let check = |by: f32| {
             let logits = [vec![1.0, 2.0, 0.5], vec![3.0 + by, -1.0, 0.99]];
-            wrong_logits(&logits, &reference, last, 0.95)
+            wrong_logits("webgpu", &logits, &reference, last, 0.95)
         };
         assert_eq!(check(0.0), None);
         assert_eq!(check(-0.0009), None);
@@ -246,7 +272,12 @@ mod tests {
             Some("webgpu logits differ by NaN")
         );
         let short = [vec![1.0, 2.0, 0.5]];
-        assert!(wrong_logits(&short, &reference, last, 0.95).is_some());
+        assert!(wrong_logits("webgpu", &short, &reference, last, 0.95).is_some());
+        // Nothing to compare with is no proof.
+        assert_eq!(
+            wrong_logits("onnx runtime", &[], &[], last, 0.95).as_deref(),
+            Some("onnx runtime logits have no reference")
+        );
     }
 
     #[test]
@@ -254,7 +285,7 @@ mod tests {
         let reference = pairs(&[[0.0, 0.0, 0.9502], [0.0, 0.0, 0.9498]]);
         let check = |scores: [f32; 2]| {
             let logits = scores.map(|score| vec![0.0, 0.0, score]);
-            wrong_logits(&logits, &reference, last, 0.95)
+            wrong_logits("webgpu", &logits, &reference, last, 0.95)
         };
         assert_eq!(check([0.9508, 0.949]), None);
         for scores in [[0.9499, 0.9498], [0.9502, 0.9501]] {
@@ -265,9 +296,9 @@ mod tests {
     }
 
     #[test]
-    fn the_contradiction_reference_has_eight_pairs_short_and_long() {
+    fn the_contradiction_reference_has_nine_pairs_short_and_long() {
         let pairs = contradiction_reference();
-        assert_eq!(pairs.len(), 8);
+        assert_eq!(pairs.len(), 9);
         assert_eq!(every_pair().len(), 21);
         assert!(pairs.iter().all(|pair| pair.logits.len() == 3));
         let characters = |pair: &Pair| pair.premise.len() + pair.hypothesis.len();

@@ -23,9 +23,10 @@ pub(crate) struct Wanted<'a, F> {
 /// it. Nothing for a model that gave up the card earlier in this process: the
 /// loader would skip the card, so it does not even ask.
 ///
-/// Loads the add-on, asks `gate`, reads the model's file, and asks the gate
-/// again for what can have changed: the file is large, so it is read only
-/// when the gate is open, and that takes a while. Downloads nothing:
+/// Loads the add-on, asks `gate`, reads the model's file, and passes the gate
+/// for good, where it asks again for what can have changed. The file is
+/// large, so it is read only when the gate is open, and with no hold on the
+/// gate, so that another model can load in that time. Downloads nothing:
 /// `crystalline gpu install` brings the file. `check` gets the session and
 /// compares what it gives with the reference.
 ///
@@ -64,12 +65,13 @@ fn find<'a, T>(
         file,
     } = wanted;
     let addon = addon()?;
-    let open = match gate.open(addon, need_mb) {
-        CardGate::Open(open) => open,
-        CardGate::Closed(reason) => return Err(reason),
+    let pass = || match gate.open(addon, need_mb) {
+        CardGate::Open(open) => Ok(open),
+        CardGate::Closed(reason) => Err(reason),
     };
+    drop(pass()?);
     let file = file()?;
-    let open = open.ask_again(addon)?;
+    let open = pass()?.ask_again(addon)?;
     Ok(Candidate {
         report: DeviceReport::webgpu(open.card.name.clone()),
         build: Box::new(move || {

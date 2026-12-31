@@ -53,6 +53,9 @@ pub use marker::{
 
 /// The version of the add-on this build works with, the one `pins.txt`
 /// names. It changes when a pinned package does, not with every release.
+///
+/// Never go below ONNX Runtime 1.31: two sessions run on the card at once,
+/// one for each model, and older versions do not support that.
 pub const ADDON_VERSION: &str = "ort1.32.0-webgpu0.6.0";
 
 const PINS: &str = include_str!("addon/pins.txt");

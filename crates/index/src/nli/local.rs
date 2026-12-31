@@ -90,9 +90,9 @@ struct Loaded {
 enum Head {
     /// With candle, on the device its tensors are on.
     Candle(Box<DebertaV2SeqClassificationModel>, Device),
-    /// Through ONNX Runtime, on a graphics card.
+    /// Through ONNX Runtime.
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
-    Onnx(Box<dyn crate::onnx::gpu::TokenModel>),
+    Onnx(Box<dyn crate::onnx::gpu::TokenModel>, onnx::Way),
 }
 
 fn hub_repo(model: &'static NliModel) -> HubRepo<'static> {
@@ -252,8 +252,10 @@ impl Loaded {
             Head::Candle(model, device) => candle_logits(model, device, &encodings)
                 .map_err(|e| IndexError::Nli(format!("inference: {e}"))),
             #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
-            Head::Onnx(model) => onnx::logits(model.as_ref(), &encodings, self.contradiction)
-                .map_err(|e| IndexError::Nli(format!("inference: {e}"))),
+            Head::Onnx(model, way) => {
+                onnx::logits(model.as_ref(), *way, &encodings, self.contradiction)
+                    .map_err(|e| IndexError::Nli(format!("inference: {e}")))
+            }
         }
     }
 }
@@ -538,13 +540,17 @@ fn build(files: &HubFiles, config_text: &str, device: &Device) -> Result<Loaded>
 /// The checkpoint through ONNX Runtime from the GPU add-on.
 #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
 mod onnx {
+    use std::cell::OnceCell;
+
     use super::*;
+    use crate::embed::OnnxFile;
     use crate::embed::local::plan_passes;
     use crate::embed::onnx_file::onnx_file;
     use crate::onnx::candidate::Wanted;
     use crate::onnx::card::CONTRADICTION_CARD_MEMORY_MB;
     use crate::onnx::gpu::{AddOn, Checked, Gate, TokenModel};
     use crate::onnx::parity::{Pair, largest_logit_difference, wrong_logits};
+    use crate::onnx::turns::{CARD_TURNS, PATIENCE};
 
     /// Whether the model asks for the graphics card when nobody says
     /// otherwise. A real card scored 173 to 177 pairs a second, 3.9 times what
@@ -574,15 +580,35 @@ mod onnx {
     /// How much one pass on a card may hold, in rows times the square of the
     /// padded length: two of the longest pairs, or a whole batch of 16 pairs
     /// up to 181 tokens. Windows resets a driver whose card is busy with one
-    /// job for two seconds, and the whole process can end with it, so a whole
-    /// pass has to stay far under that.
+    /// job for two seconds, and the whole process can end with it.
     ///
-    /// The measured card scored 175 pairs a second in batches padded to about
-    /// 30 tokens, which is 5,000 tokens a second, and a larger pass uses a
-    /// card better than that. The largest pass has 2,900 tokens, so it takes
-    /// 0.6 s there at most, which leaves room for a card a third as fast.
-    /// Lines are short, so most batches stay whole.
+    /// The largest pass has 16 x 181 = 2,896 padded tokens. The measured
+    /// rounds held a batch of 16 x 268 = 4,288, 1.5 times as many, and a whole
+    /// round of 20 batches took about 1.8 s, so such a pass takes less than
+    /// that. One job for the card is far shorter than a pass: the plug-in
+    /// submits its work after at most 16 dispatches
+    /// (`max_num_pending_dispatches_`). Lines are short, so most batches stay
+    /// whole.
     pub(super) const CARD_PASS_BUDGET: usize = 2 * MAX_PAIR_TOKENS * MAX_PAIR_TOKENS;
+
+    /// What depends on where ONNX Runtime runs the checkpoint.
+    #[derive(Clone, Copy)]
+    pub(super) struct Way {
+        /// What it is called in a reason.
+        pub(super) engine: &'static str,
+        /// How much one pass may hold, see [`CARD_PASS_BUDGET`].
+        pub(super) pass_budget: usize,
+        /// Whether a pass lets the embedding calls go first, because they run
+        /// on the same card.
+        pub(super) shares_card: bool,
+    }
+
+    /// On a graphics card.
+    pub(super) const ON_CARD: Way = Way {
+        engine: "webgpu",
+        pass_budget: CARD_PASS_BUDGET,
+        shares_card: true,
+    };
 
     /// What a build of the checkpoint reads.
     #[derive(Clone, Copy)]
@@ -606,7 +632,13 @@ mod onnx {
         candle: Option<std::result::Result<Candidate<'a, Loaded>, CpuReason>>,
         last: impl Fn() -> Result<Loaded>,
     ) -> Result<(Loaded, DeviceReport)> {
-        let card = card(what, addon, gate, source);
+        // Read once, however many ways need it: it has 1.1 GB.
+        let found = OnceCell::new();
+        let file = |onnx: &OnnxFile| {
+            let read = || onnx_file(source.files, onnx);
+            found.get_or_init(read).clone()
+        };
+        let card = card(what, addon, gate, source, file);
         first_that_works(what, card.into_iter().chain(candle), last)
     }
 
@@ -618,22 +650,27 @@ mod onnx {
         addon: impl FnOnce() -> std::result::Result<&'a dyn AddOn, CpuReason>,
         gate: &'a Gate,
         source: Source<'a>,
+        file: impl FnOnce(&OnnxFile) -> std::result::Result<PathBuf, CpuReason>,
     ) -> Option<std::result::Result<Candidate<'a, Loaded>, CpuReason>> {
         let onnx = source.model.onnx.as_ref().filter(|_| source.on_card)?;
         let wanted = Wanted {
             what,
             need_mb: CONTRADICTION_CARD_MEMORY_MB,
-            file: || onnx_file(source.files, onnx),
+            file: || file(onnx),
         };
         crate::onnx::candidate::candidate(wanted, addon, gate, move |session| {
-            check(session, source)
+            check(session, source, ON_CARD)
         })
     }
 
     /// The checkpoint with this session, after it scored the reference pairs.
-    fn check(session: Box<dyn TokenModel>, source: Source<'_>) -> Result<Checked<Loaded>> {
+    fn check(
+        session: Box<dyn TokenModel>,
+        source: Source<'_>,
+        way: Way,
+    ) -> Result<Checked<Loaded>> {
         let loaded = Loaded {
-            head: Head::Onnx(session),
+            head: Head::Onnx(session, way),
             tokenizer: load_tokenizer(source.files, source.config_text)?,
             contradiction: contradiction_row(source.config_text)?,
         };
@@ -646,15 +683,22 @@ mod onnx {
         let score = |row: &[f32]| softmax_at(row, loaded.contradiction);
         Ok(Checked {
             difference: largest_logit_difference(&logits, reference),
-            wrong: wrong_logits(&logits, reference, score, source.model.threshold),
+            wrong: wrong_logits(
+                way.engine,
+                &logits,
+                reference,
+                score,
+                source.model.threshold,
+            ),
             model: loaded,
         })
     }
 
-    /// The logits of a batch, in passes that each stay under
-    /// [`CARD_PASS_BUDGET`]. A batch that fits goes as candle gets it.
+    /// The logits of a batch, in passes that each stay under the budget of
+    /// `way`. A batch that fits goes as candle gets it.
     pub(super) fn logits(
         model: &dyn TokenModel,
+        way: Way,
         encodings: &[Encoding],
         contradiction: usize,
     ) -> std::result::Result<Vec<Vec<f32>>, String> {
@@ -663,7 +707,10 @@ mod onnx {
             .map(|e| e.get_attention_mask().iter().filter(|&&m| m != 0).count())
             .collect();
         let mut logits = vec![Vec::new(); encodings.len()];
-        for mut rows in plan_passes(&lengths, CARD_PASS_BUDGET) {
+        for mut rows in plan_passes(&lengths, way.pass_budget) {
+            if way.shares_card {
+                CARD_TURNS.wait(PATIENCE);
+            }
             rows.sort_unstable();
             let len = rows.iter().map(|&row| lengths[row]).max().unwrap_or(0);
             let [ids, types, mask] = lists(encodings, rows.iter().copied(), len)
@@ -688,6 +735,11 @@ mod onnx {
             // and no such score is stored.
             if !numbers.iter().all(|number| number.is_finite()) {
                 return Err("the output holds what is no number".to_string());
+            }
+            // The plug-in only writes down that the card ran out of memory,
+            // and gives out whatever is in the buffer.
+            if numbers.iter().all(|number| *number == numbers[0]) {
+                return Err("the output holds one number everywhere".to_string());
             }
             for (row, numbers) in rows.into_iter().zip(numbers.chunks_exact(labels)) {
                 logits[row] = numbers.to_vec();
@@ -1148,6 +1200,7 @@ mod tests {
         use std::path::Path;
         use std::sync::atomic::Ordering;
         use std::sync::{Arc, LazyLock};
+        use std::time::Instant;
 
         use candle_core::{DType, Device};
         use candle_nn::VarBuilder;
@@ -1168,6 +1221,7 @@ mod tests {
         use crate::onnx::gpu::tests::{FakeAddOn, Recorder, dedicated};
         use crate::onnx::gpu::{AddOn, Gate, TokenModel};
         use crate::onnx::parity::Pair;
+        use crate::onnx::turns::{CARD_TURNS, PATIENCE};
 
         /// `[CLS] a [SEP] b [SEP]` with the second line's token types at 1,
         /// so a list that is mixed up shows.
@@ -1203,10 +1257,15 @@ mod tests {
             ..NLI_MODELS[0]
         };
 
+        /// Where the files are in a cache at `root`.
+        fn files_at(root: &Path) -> HubFiles {
+            HubFiles::from_snapshot(root, &hub_repo(&SMALL), SMALL.revision)
+        }
+
         /// The model's files in a cache at `root`, with `onnx` as the content
         /// of the file for ONNX Runtime and random weights.
         fn files(root: &Path, onnx: Option<&str>) -> HubFiles {
-            let files = HubFiles::from_snapshot(root, &hub_repo(&SMALL), SMALL.revision);
+            let files = files_at(root);
             let dir = files.snapshot_dir().unwrap();
             std::fs::create_dir_all(dir.join("onnx")).unwrap();
             for (name, content) in [
@@ -1481,9 +1540,9 @@ mod tests {
             assert!(nli.score(&pairs).unwrap()[0] > 0.7);
             addon.model.broken.store(true, Ordering::Relaxed);
             // Scored again with candle.
-            let candle = on_candle(&files(tmp.path(), Some("x"))).unwrap();
+            let candle = on_candle(&files_at(tmp.path())).unwrap();
             let expected = candle.logits(&pairs).unwrap();
-            assert_eq!(nli.logits(&pairs).unwrap().len(), expected.len());
+            assert_eq!(nli.logits(&pairs).unwrap(), expected);
             assert_eq!(
                 nli.device().unwrap().to_string(),
                 "cpu (webgpu failed at runtime: contradiction model error: inference: \
@@ -1491,6 +1550,55 @@ mod tests {
             );
             assert_eq!(embeds.report(), DeviceReport::webgpu("Big Card"));
             assert!(addon.note().unwrap().open, "one model is still there");
+        }
+
+        /// The plug-in gives no error when the card has no memory left.
+        #[test]
+        fn a_card_that_gives_one_number_everywhere_loses_the_model() {
+            let pairs = [pair("one two", "three"), pair("two", "one")];
+            for (what, number) in [("nli test zeros", 0.0), ("nli test stuck", 1.5)] {
+                let tmp = tempfile::tempdir().unwrap();
+                let (addon, gate) = (addon(), Gate::new());
+                let nli = scorer(what, &addon, &gate, tmp.path());
+                *addon.model.stuck_at.lock().unwrap() = Some(number);
+                let candle = on_candle(&files_at(tmp.path())).unwrap();
+                assert_eq!(nli.logits(&pairs).unwrap(), candle.logits(&pairs).unwrap());
+                assert_eq!(
+                    nli.device().unwrap().to_string(),
+                    "cpu (webgpu failed at runtime: contradiction model error: inference: \
+                     the output holds one number everywhere)"
+                );
+            }
+        }
+
+        /// An embedding call that never ends holds each pass up for a moment
+        /// only, and one that ends lets it go at once.
+        #[test]
+        fn an_embedding_call_goes_first_and_the_check_still_ends() {
+            let tmp = tempfile::tempdir().unwrap();
+            let files = files(tmp.path(), Some("x"));
+            let (addon, gate) = (addon(), Gate::new());
+            let (loaded, _) = loaded("nli test turns", &addon, &gate, source(&files));
+            let long = "one ".repeat(MAX_LINE_TOKENS);
+            let pairs = vec![pair(&long, &long); 4];
+            addon.model.runs.lock().unwrap().clear();
+            let call = CARD_TURNS.first();
+            let started = Instant::now();
+            assert_eq!(loaded.logits(&pairs).unwrap().len(), 4);
+            let passes = addon.model.runs.lock().unwrap().len();
+            assert_eq!(passes, 2);
+            assert!(started.elapsed() >= PATIENCE * 2);
+
+            let runs = addon.model.runs.clone();
+            runs.lock().unwrap().clear();
+            std::thread::scope(|scope| {
+                let check = scope.spawn(move || loaded.logits(&pairs).unwrap());
+                std::thread::sleep(PATIENCE / 5);
+                let before = runs.lock().unwrap().len();
+                drop(call);
+                check.join().unwrap();
+                assert_eq!(before, 0, "the call went first");
+            });
         }
 
         #[test]
@@ -1624,9 +1732,10 @@ mod tests {
         #[test]
         #[ignore = "needs the GPU add-on and the model's 1,116 MB file"]
         fn nli_parity_holds_through_onnx_runtime_on_the_cpu() {
+            use super::super::onnx::Way;
             use super::super::{Head, check_files, contradiction_row, load_tokenizer};
             use crate::embed::onnx_file::onnx_file;
-            use crate::onnx::parity::{every_pair, largest_logit_difference};
+            use crate::onnx::parity::{every_pair, largest_logit_difference, longest_pair};
             use crate::onnx::runtime::tests::with_the_add_on;
             use crate::onnx::session::OnnxModel;
 
@@ -1642,12 +1751,25 @@ mod tests {
                 let files = HubFiles::from_snapshot(&cache, &hub_repo(model), model.revision);
                 let config_text = check_files(&files, model).unwrap();
                 let file = onnx_file(&files, &model.onnx.unwrap()).unwrap();
+                let way = Way {
+                    engine: "onnx runtime",
+                    pass_budget: CARD_PASS_BUDGET,
+                    shares_card: false,
+                };
+                let session = OnnxModel::on_cpu(runtime, &file, 4).unwrap();
                 let loaded = Loaded {
-                    head: Head::Onnx(Box::new(OnnxModel::on_cpu(runtime, &file, 4).unwrap())),
+                    head: Head::Onnx(Box::new(session), way),
                     tokenizer: load_tokenizer(&files, &config_text).unwrap(),
                     contradiction: contradiction_row(&config_text).unwrap(),
                 };
-                let every = every_pair();
+                let longest = longest_pair();
+                let lines = [pair(&longest.premise, &longest.hypothesis)];
+                // Two lines and the three marks around them.
+                let tokens = loaded.pair_ids(&lines).unwrap()[0].len();
+                println!("{tokens} tokens: {:?}", loaded.logits(&lines).unwrap());
+                assert_eq!(tokens, 2 * MAX_LINE_TOKENS + 3);
+                let mut every = every_pair();
+                every.push(longest);
                 for call in every.chunks(1).chain([&every[..]]) {
                     let pairs: Vec<_> = call
                         .iter()

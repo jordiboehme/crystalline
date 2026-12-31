@@ -170,6 +170,7 @@ struct Fake {
     developer_mode: DeveloperMode,
     off: Option<String>,
     devices: Devices,
+    largest_card_mb: Option<u64>,
     said: RefCell<Vec<String>>,
     /// The steps that change something, in their order.
     done: RefCell<Vec<&'static str>>,
@@ -190,6 +191,7 @@ fn machine() -> Fake {
         developer_mode: DeveloperMode::Off,
         off: None,
         devices: Devices::Listed(laptop()),
+        largest_card_mb: Some(7956),
         said: RefCell::default(),
         done: RefCell::default(),
     }
@@ -333,6 +335,9 @@ impl Machine for Fake {
             contradiction: self.contradiction.borrow().clone(),
         })
     }
+    fn largest_card_mb(&self) -> Option<u64> {
+        self.largest_card_mb
+    }
     async fn daemon(&self) -> Daemon {
         match self.daemon.get() {
             Runs::No => Daemon::None,
@@ -350,7 +355,7 @@ impl Machine for Fake {
         Ok(Facts {
             folder: addon::addon_dir(self.state.path()),
             addon: self.examine(),
-            models: self.model_files()?,
+            models: needed_files(self)?,
             vc: self.vc.clone(),
             developer_mode: self.developer_mode,
             telemetry_off: true,
@@ -482,6 +487,69 @@ async fn install_brings_the_contradiction_file_only_while_the_check_is_on() {
         *fake.done.borrow(),
         ["fetch the contradiction model file", "stop"]
     );
+}
+
+/// The file has 1.1 GB, so nobody downloads it for nothing.
+#[tokio::test]
+async fn the_contradiction_file_comes_only_for_a_card_that_can_use_it() {
+    const ONLY_A_CARD: &str = "The file of the contradiction model is used only by a graphics card \
+                               with 8 GB or more.";
+    const FETCH: &str = "fetch the contradiction model file";
+    let card_only = BuildUse {
+        card: true,
+        onnx_cpu: false,
+    };
+    for (can, largest_card_mb, comes, says) in [
+        (card_only, Some(7956), true, ONLY_A_CARD),
+        // Nobody knows the cards, so the user decides.
+        (card_only, None, true, ONLY_A_CARD),
+        (
+            card_only,
+            Some(5955),
+            false,
+            "needs a graphics card with 8 GB or more, and the largest graphics card of this \
+             machine has 5955 MB of video memory. It stays on the CPU, and its file for the \
+             add-on is not downloaded.",
+        ),
+        (
+            card_only,
+            Some(0),
+            false,
+            "and this machine has no graphics card.",
+        ),
+        // There the CPU uses the file too.
+        (FULL, Some(0), true, "Installed the GPU add-on"),
+    ] {
+        let fake = Fake {
+            can,
+            largest_card_mb,
+            contradiction: RefCell::new(Some(deberta(OnnxFileState::Missing))),
+            ..machine()
+        };
+        install(&fake, None, true).await.unwrap();
+        let said = fake.said();
+        let case = format!("{can:?} {largest_card_mb:?}: {said}");
+        assert_eq!(fake.done.borrow().contains(&FETCH), comes, "{case}");
+        assert!(said.contains(says), "{case}");
+        assert_eq!(said.contains("about 1116 MB"), comes, "{case}");
+        assert_eq!(said.contains(ONLY_A_CARD), says == ONLY_A_CARD, "{case}");
+        // Nothing sends the user back to the command that leaves it out.
+        fake.said.borrow_mut().clear();
+        install(&fake, None, true).await.unwrap();
+        let said = fake.said();
+        assert!(said.contains("Nothing to download."), "{said}");
+        assert!(!said.contains("missing, run"), "{said}");
+    }
+
+    // A file that is there already stays in use.
+    let fake = Fake {
+        can: card_only,
+        largest_card_mb: Some(0),
+        contradiction: RefCell::new(Some(deberta(OnnxFileState::Good))),
+        ..installed()
+    };
+    let models = needed_files(&fake).unwrap();
+    assert!(models.contradiction.unwrap().note().is_none());
 }
 
 #[tokio::test]

@@ -8,6 +8,11 @@
 //! without a break: as long as at least one session lives. And as long as a
 //! model may be the first one, no other passes the gate.
 //!
+//! All sessions share the one device that the plug-in has open. When the
+//! driver resets, every session loses it, whichever model caused that, and
+//! each model leaves the card with its next call. The plug-in opens a new
+//! device only when no session is left, see [`Gate::is_empty`].
+//!
 //! A run that ended while a model was on the card is remembered on disk
 //! ([`CardUse`]), and after two of them the gate stays closed. One process
 //! alone can keep that note, so only the daemon passes the gate.
@@ -174,6 +179,14 @@ impl Gate {
         }
     }
 
+    /// Whether no session is on the card, also none that is just ending, so
+    /// the next one opens the card anew and is proven again. Never waits: it
+    /// says no while somebody else looks.
+    pub(crate) fn is_empty(&self) -> bool {
+        let state = self.sessions.state.try_lock();
+        state.is_ok_and(|state| state.count == 0 && !state.left)
+    }
+
     /// The process ends in good order. See [`leave_card`](super::leave_card).
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
     pub(crate) fn leave(&self) {
@@ -278,7 +291,8 @@ impl OpenGate<'_> {
     ///
     /// A card that is not proven closes the gate for the process: the plug-in
     /// would pick the same one again. Every other failure, a panic included,
-    /// keeps this one model off the card until the process ends.
+    /// keeps this one model off the card until the process ends; only
+    /// [`Return`](crate::device::Return) lifts that, once.
     pub(crate) fn load<T>(
         self,
         addon: &dyn AddOn,
@@ -675,6 +689,8 @@ pub(crate) mod tests {
         pub(crate) classifies: bool,
         /// The output is no number any more.
         pub(crate) broken: Arc<AtomicBool>,
+        /// The output is this number everywhere, as from a dead card.
+        pub(crate) stuck_at: Arc<Mutex<Option<f32>>>,
         /// A gate to look at in every run, and whether it was free.
         pub(crate) gate: Option<&'static LazyLock<Gate>>,
         pub(crate) gate_was_free: Arc<Mutex<Vec<bool>>>,
@@ -695,6 +711,14 @@ pub(crate) mod tests {
             self.types.lock().unwrap().push(types);
             let free = self.gate.map(|gate| is_free(gate));
             self.gate_was_free.lock().unwrap().extend(free);
+            if let Some(number) = *self.stuck_at.lock().unwrap() {
+                let shape = match self.classifies {
+                    true => vec![rows, 3],
+                    false => vec![rows, len, 2],
+                };
+                let count = shape.iter().product();
+                return Ok((shape, vec![number; count]));
+            }
             if self.classifies {
                 let broken = self.broken.load(Ordering::Relaxed);
                 let score = |row: &[i64]| if broken { f32::NAN } else { row[0] as f32 };
@@ -1034,6 +1058,56 @@ pub(crate) mod tests {
         let closed = gate.open(&FakeAddOn::default(), u64::MAX);
         assert!(matches!(closed, CardGate::Closed(_)));
         assert!(is_free(&gate));
+    }
+
+    /// The file has 1.1 GB, and the other model loads in that time.
+    #[test]
+    fn the_gate_is_free_while_the_file_is_read() {
+        use super::super::candidate::{Wanted, candidate};
+        let (addon, gate) = (FakeAddOn::default(), Gate::new());
+        let seen = Cell::new(None);
+        let wanted = Wanted {
+            what: "gate test reads",
+            need_mb: 0,
+            file: || {
+                seen.set(Some((is_free(&gate), asked(&addon))));
+                Ok(PathBuf::from("model.onnx"))
+            },
+        };
+        let ready = || Ok(&addon as &dyn AddOn);
+        let check = |model| {
+            Ok(Checked {
+                model,
+                difference: 0.0,
+                wrong: None,
+            })
+        };
+        let found = candidate(wanted, ready, &gate, check).unwrap();
+        assert!(!is_free(&gate), "held for the load");
+        assert!(found.is_ok());
+        let (free, before) = seen.take().unwrap();
+        assert!(free);
+        assert_eq!(before, ["state folder", "developer mode", "devices"]);
+        // What can change is asked after it.
+        let after = asked(&addon);
+        assert!(after.contains(&"developer mode"), "{after:?}");
+        assert_eq!(after.last(), Some(&"opens"));
+    }
+
+    #[test]
+    fn a_gate_is_empty_only_without_any_session() {
+        let (addon, gate) = (FakeAddOn::default(), Gate::new());
+        assert!(gate.is_empty());
+        let model = load("gate test empty", &gate, &addon, 0.0).unwrap();
+        assert!(!gate.is_empty());
+        drop(model);
+        assert!(gate.is_empty());
+        // It asks before a search, which must not wait for a slow disk.
+        let looks = lock(&gate.sessions.state);
+        assert!(!gate.is_empty());
+        drop(looks);
+        gate.leave();
+        assert!(!gate.is_empty());
     }
 
     #[test]

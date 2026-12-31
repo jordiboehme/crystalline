@@ -101,6 +101,22 @@ impl ModelFiles {
         self.each().any(ModelFile::must_be_fetched)
     }
 
+    /// Leaves out a file that is not there yet and that no card of this
+    /// machine could use. `largest_mb` is the most video memory of a card;
+    /// without it nothing is left out.
+    fn for_these_cards(mut self, can: BuildUse, largest_mb: Option<u64>) -> ModelFiles {
+        if let Some(file) = &mut self.contradiction
+            && let ModelFile::File { model, .. } = *file
+            && file.must_be_fetched()
+            && let Some(have_mb) = largest_mb
+            && have_mb < CONTRADICTION_CARD_MEMORY_MB
+            && !can.onnx_cpu
+        {
+            *file = ModelFile::TooLargeForTheCards { model, have_mb };
+        }
+        self
+    }
+
     /// Whether the add-on has a file for one of them.
     fn one_can_use_the_addon(&self) -> bool {
         self.each().any(|file| file.note().is_none())
@@ -114,6 +130,12 @@ enum ModelFile {
     Remote,
     /// This model has no file for the add-on.
     None { model: String },
+    /// It has one, and no card of this machine can use it.
+    TooLargeForTheCards {
+        model: AddOnModel<'static>,
+        /// The most video memory a card here has, in megabytes.
+        have_mb: u64,
+    },
     /// This one has.
     File {
         model: AddOnModel<'static>,
@@ -155,6 +177,19 @@ impl ModelFile {
                 Some(format!(
                     "The index uses an older version of the model {}, and the add-on has no \
                      file for that one. It stays on the CPU.",
+                    model.id()
+                ))
+            }
+            ModelFile::TooLargeForTheCards { model, have_mb } => {
+                let cards = match have_mb {
+                    0 => "this machine has no graphics card".to_string(),
+                    mb => format!(
+                        "the largest graphics card of this machine has {mb} MB of video memory"
+                    ),
+                };
+                Some(format!(
+                    "The model {} needs a graphics card with 8 GB or more, and {cards}. It stays \
+                     on the CPU, and its file for the add-on is not downloaded.",
                     model.id()
                 ))
             }
@@ -249,13 +284,23 @@ trait Machine {
     fn forget_bad_ends(&self) -> std::io::Result<bool>;
     async fn stop_daemon(&self) -> Stop;
     fn examine(&self) -> Examination;
+    /// The files as they are, see [`needed_files`].
     fn model_files(&self) -> anyhow::Result<ModelFiles>;
+    /// The most video memory a graphics card has, in megabytes, as far as it
+    /// is known without the add-on.
+    fn largest_card_mb(&self) -> Option<u64>;
     /// Asks the running daemon for its status, for a few seconds at most.
     async fn daemon(&self) -> Daemon;
     async fn facts(&self) -> anyhow::Result<Facts>;
     /// Lists the graphics cards in a process of its own. Only `gpu status`
     /// may, because that process loads the add-on.
     async fn list_devices(&self) -> Devices;
+}
+
+/// The files this setup needs on this machine.
+fn needed_files(machine: &impl Machine) -> anyhow::Result<ModelFiles> {
+    let files = machine.model_files()?;
+    Ok(files.for_these_cards(machine.build_use(), machine.largest_card_mb()))
 }
 
 fn only_here(machine: &impl Machine) -> anyhow::Result<()> {
@@ -294,7 +339,7 @@ async fn install(machine: &impl Machine, from: Option<&Path>, yes: bool) -> anyh
     let can = machine.build_use();
     let state = machine.examine().state;
     let addon_ready = matches!(state, AddonState::Ready { .. });
-    let models = machine.model_files()?;
+    let models = needed_files(machine)?;
     if addon_ready && let Some(path) = from {
         // Noted, so the next update knows this zip. One that cannot be read
         // is no loss here.
@@ -486,6 +531,19 @@ fn introduction(
             2 * model_mb
         ));
     }
+    if can.card
+        && !can.onnx_cpu
+        && models
+            .contradiction
+            .as_ref()
+            .is_some_and(ModelFile::must_be_fetched)
+    {
+        lines.push(
+            "The file of the contradiction model is used only by a graphics card with 8 GB or \
+             more."
+                .to_string(),
+        );
+    }
     lines.extend(models.each().filter_map(ModelFile::note));
     lines.push("A running Crystalline is stopped for a moment.".to_string());
     lines.join("\n")
@@ -667,6 +725,11 @@ fn choice(
     match file {
         ModelFile::Remote => return Err("the embeddings come from a service".to_string()),
         ModelFile::None { .. } => return Err("this model has no file for the add-on".to_string()),
+        ModelFile::TooLargeForTheCards { have_mb, .. } => {
+            return Err(format!(
+                "the largest card has {have_mb} MB of video memory, {need_mb} MB are needed"
+            ));
+        }
         ModelFile::File { check, .. } => match check.state {
             OnnxFileState::Good => {}
             OnnxFileState::Missing => {
@@ -1030,6 +1093,9 @@ fn model_file_json(file: &ModelFile) -> Value {
     let (model, state, path) = match file {
         ModelFile::Remote => (None, "not_needed", None),
         ModelFile::None { model } => (Some(model.as_str()), "none_for_this_model", None),
+        ModelFile::TooLargeForTheCards { model, .. } => {
+            (Some(model.id()), "no_card_for_this_model", None)
+        }
         ModelFile::File { model, check, .. } => (
             Some(model.id()),
             match check.state {
@@ -1313,6 +1379,10 @@ impl Machine for Here {
         })
     }
 
+    fn largest_card_mb(&self) -> Option<u64> {
+        addon_facts::largest_card_memory_mb()
+    }
+
     async fn daemon(&self) -> Daemon {
         let ask = json!({ "v": 1, "cmd": "status" });
         daemon_answer(
@@ -1326,7 +1396,7 @@ impl Machine for Here {
         Ok(Facts {
             folder: addon::addon_dir(&self.state_dir),
             addon: self.examine(),
-            models: self.model_files()?,
+            models: needed_files(self)?,
             vc: addon_facts::vc_runtime(),
             developer_mode: addon_facts::developer_mode(),
             telemetry_off: addon_facts::telemetry_is_off(),

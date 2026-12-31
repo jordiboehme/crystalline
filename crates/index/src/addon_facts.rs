@@ -84,6 +84,20 @@ pub fn developer_mode() -> DeveloperMode {
     }
 }
 
+/// The most memory of its own that a graphics card of this machine has, in
+/// megabytes, and 0 without a card. Windows says it, so the add-on is not
+/// loaded. `None` when nobody knows.
+pub fn largest_card_memory_mb() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        crate::onnx::win::largest_card_memory_mb().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Whether the telemetry of ONNX Runtime is off in this process.
 pub fn telemetry_is_off() -> bool {
     guard::telemetry_is_off(|name| std::env::var(name).ok())
