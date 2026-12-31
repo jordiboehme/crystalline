@@ -103,3 +103,38 @@ fn unsafe_code_of_the_add_on_is_in_two_files() {
         ]
     );
 }
+
+/// The note about bad ends holds for one process, so no command may use the
+/// graphics card: somebody can stop it with Ctrl-C.
+#[test]
+fn only_the_daemon_may_use_the_graphics_card() {
+    const DAEMON: &str = "crates/service/src/daemon.rs";
+    let calls = |word: &str| {
+        let word = [word, "()"].concat();
+        let mut found = Vec::new();
+        for (path, code) in sources() {
+            let code = code.replace(&["pub fn ", &word].concat(), "");
+            for _ in 0..count(&code, &word) {
+                found.push(path.clone());
+            }
+        }
+        found
+    };
+    assert_eq!(calls("allow_card"), [DAEMON]);
+    assert_eq!(calls("leave_card"), [DAEMON]);
+    let daemon = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(DAEMON),
+    )
+    .unwrap();
+    let after = |from: &str, word: &str| {
+        let rest = &daemon[daemon.find(from).expect(from)..];
+        rest.find(word).expect(word)
+    };
+    // Before the first model, and before a successor may start.
+    let serve = "pub async fn run_serve(";
+    assert!(after(serve, "onnx::allow_card") < after(serve, "build_provider("));
+    let finish = "fn finish_with(";
+    assert!(after(finish, "onnx::leave_card") < after(finish, "slot.take()"));
+}

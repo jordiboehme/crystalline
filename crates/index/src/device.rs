@@ -110,6 +110,9 @@ pub enum CpuReason {
     /// This machine has no card that may run the model: why, one line. Normal
     /// on many machines, so it is no warning.
     NoCard(String),
+    /// This process is not the daemon, and only that one uses the card.
+    /// Normal for a command, so it is no warning.
+    OnlyDaemon,
     /// Windows Developer Mode is on, and a card would end the process.
     DeveloperMode(DeveloperModeWhy),
     /// Nothing proved that the right card ran the model: the whole phrase,
@@ -134,6 +137,9 @@ impl fmt::Display for CpuReason {
             CpuReason::Off(OffBy::Setting) => write!(f, "off by {ACCELERATION_SETTING}"),
             CpuReason::NoAddon => Ok(()),
             CpuReason::NoCard(why) => write!(f, "no dedicated card: {why}"),
+            CpuReason::OnlyDaemon => {
+                f.write_str("only the running Crystalline uses the graphics card")
+            }
             CpuReason::DeveloperMode(DeveloperModeWhy::On) => f.write_str(
                 "Windows Developer Mode is on, the graphics card cannot be used with it",
             ),
@@ -527,7 +533,10 @@ mod loader {
 
     /// Nothing went wrong and nobody chose it: the machine is just like that.
     fn is_normal(reason: &CpuReason) -> bool {
-        matches!(reason, CpuReason::NoAddon | CpuReason::NoCard(_))
+        matches!(
+            reason,
+            CpuReason::NoAddon | CpuReason::NoCard(_) | CpuReason::OnlyDaemon
+        )
     }
 
     /// Whether the log warns about it. A runtime failure was warned about
@@ -541,6 +550,7 @@ mod loader {
             CpuReason::Off(_)
             | CpuReason::NoAddon
             | CpuReason::NoCard(_)
+            | CpuReason::OnlyDaemon
             | CpuReason::Runtime(_) => false,
         }
     }
@@ -869,6 +879,10 @@ mod tests {
             (
                 CpuReason::NoCard("Some GPU is integrated".to_string()),
                 Some("no dedicated card: Some GPU is integrated"),
+            ),
+            (
+                CpuReason::OnlyDaemon,
+                Some("only the running Crystalline uses the graphics card"),
             ),
             (
                 CpuReason::DeveloperMode(DeveloperModeWhy::On),

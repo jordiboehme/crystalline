@@ -1908,10 +1908,9 @@ mod tests {
         fn a_closed_gate_is_the_reason_before_the_file_is_read() {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("y"));
-            let bad_ends = FakeAddOn {
-                ended_badly: true,
-                ..FakeAddOn::default()
-            };
+            let bad_ends = FakeAddOn::default();
+            bad_ends.a_run_ends_badly();
+            bad_ends.a_run_ends_badly();
             let no_device = FakeAddOn {
                 devices: Vec::new(),
                 ..FakeAddOn::default()
@@ -1952,7 +1951,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let files = files(tmp.path(), Some("x"));
             write_weights(&files);
-            for question in ["bad ends", "developer mode", "devices", "opens"] {
+            for question in ["state folder", "developer mode", "devices", "opens"] {
                 let addon = FakeAddOn {
                     panics_at: Some(question),
                     ..FakeAddOn::default()

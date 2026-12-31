@@ -2,9 +2,11 @@
 //! cannot make one without a device: a session that names none lets the
 //! library pick.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
+use crystalline_core::config;
 use ort::device::Device;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionInputValue};
@@ -164,9 +166,12 @@ impl AddOn for Runtime {
         self.developer_mode()
     }
 
-    /// Nothing counts bad ends yet.
-    fn ended_badly(&self) -> bool {
-        false
+    fn is_the_daemon(&self) -> bool {
+        super::CARD_ALLOWED.load(Ordering::Relaxed)
+    }
+
+    fn state_dir(&self) -> Option<PathBuf> {
+        config::state_dir().ok()
     }
 
     fn card_opens(&self, card: &Card) -> Result<(), String> {

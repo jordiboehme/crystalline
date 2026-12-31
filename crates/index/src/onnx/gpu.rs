@@ -7,11 +7,17 @@
 //! whole process, but the proof that the plug-in took that card holds only
 //! without a break: as long as at least one session lives. And as long as a
 //! model may be the first one, no other passes the gate.
+//!
+//! A run that ended while a model was on the card is remembered on disk
+//! ([`CardUse`]), and after two of them the gate stays closed. One process
+//! alone can keep that note, so only the daemon passes the gate.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
+
+use crystalline_core::addon::{ADDON_VERSION, CardUse, GpuAllowed};
 
 use super::card::{Card, CardChoice, ListedDevice, choose_card};
 use super::guard::DeveloperMode;
@@ -47,8 +53,10 @@ pub(crate) trait AddOn {
     fn devices(&self) -> &[ListedDevice];
     /// Whether Windows Developer Mode is on, read at every call.
     fn developer_mode(&self) -> DeveloperMode;
-    /// Whether earlier runs ended so badly that no card may be used.
-    fn ended_badly(&self) -> bool;
+    /// Whether this process is the daemon, the only one that uses a card.
+    fn is_the_daemon(&self) -> bool;
+    /// The folder for the note about runs that ended badly.
+    fn state_dir(&self) -> Option<PathBuf>;
     /// Whether Direct3D 12 would open this card. Nothing is opened.
     fn card_opens(&self, card: &Card) -> Result<(), String>;
     /// How much memory of each card this process uses now.
@@ -98,8 +106,8 @@ impl Gate {
         // Not taken out: a question can panic, and the answer stays then.
         let decision = match decided.clone() {
             Some(Err(reason)) => Err(reason),
-            Some(Ok(card)) => decide(addon, Some(card)),
-            None => decide(addon, None),
+            Some(Ok(card)) => decide(addon, &self.sessions, Some(card)),
+            None => decide(addon, &self.sessions, None),
         };
         *decided = Some(decision.clone());
         let card = match decision {
@@ -116,6 +124,12 @@ impl Gate {
         }
     }
 
+    /// The process ends in good order. See [`leave_card`](super::leave_card).
+    #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
+    pub(crate) fn leave(&self) {
+        self.sessions.leave();
+    }
+
     /// What the last load of each model on the card measured.
     #[cfg(any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere", test))]
     pub(crate) fn checks(&self) -> Vec<CardCheck> {
@@ -123,8 +137,22 @@ impl Gate {
     }
 }
 
-fn decide(addon: &dyn AddOn, earlier: Option<Card>) -> Result<Card, CpuReason> {
-    if addon.ended_badly() {
+fn decide(
+    addon: &dyn AddOn,
+    sessions: &Sessions,
+    earlier: Option<Card>,
+) -> Result<Card, CpuReason> {
+    // The memory is no part of the decision that stays.
+    let choose = || match choose_card(addon.devices(), 0) {
+        CardChoice::Card(card) => Ok(card),
+        CardChoice::None(why) => Err(CpuReason::NoCard(why.to_string())),
+    };
+    if !addon.is_the_daemon() {
+        // Without a card nobody uses it, the daemon neither. The note stays
+        // as it is.
+        return choose().and(Err(CpuReason::OnlyDaemon));
+    }
+    if sessions.ended_badly(addon)? {
         return Err(CpuReason::BadEnds);
     }
     match addon.developer_mode() {
@@ -134,14 +162,7 @@ fn decide(addon: &dyn AddOn, earlier: Option<Card>) -> Result<Card, CpuReason> {
             return Err(CpuReason::DeveloperMode(DeveloperModeWhy::Unknown));
         }
     }
-    match earlier {
-        Some(card) => Ok(card),
-        // The memory is no part of the decision that stays.
-        None => match choose_card(addon.devices(), 0) {
-            CardChoice::Card(card) => Ok(card),
-            CardChoice::None(why) => Err(CpuReason::NoCard(why.to_string())),
-        },
-    }
+    earlier.map_or_else(choose, Ok)
 }
 
 /// A model that ran on the card and what came out of the comparison with the
@@ -168,7 +189,7 @@ impl OpenGate<'_> {
     /// more easily than it returns an error, so a card that is known to fail
     /// never gets there. Load the model directly after this.
     pub(crate) fn ask_again(mut self, addon: &dyn AddOn) -> Result<Self, CpuReason> {
-        let decision = decide(addon, Some(self.card.clone())).and_then(|card| {
+        let decision = decide(addon, self.sessions, Some(self.card.clone())).and_then(|card| {
             addon.card_opens(&card).map(|()| card).map_err(|why| {
                 CpuReason::Fallback(format!(
                     "Windows cannot open the graphics card with Direct3D 12: {why}"
@@ -226,9 +247,11 @@ impl OpenGate<'_> {
             self.doubt(addon, what, why)?;
         }
 
+        // On disk before the session: that one can end the process.
+        let counted = self.sessions.enter().map_err(|why| self.close(why))?;
         let session = self
             .sessions
-            .start(|| addon.on_card(&self.card, file))
+            .start(counted, || addon.on_card(&self.card, file))
             .map_err(|why| CpuReason::Fallback(format!("webgpu failed: {}", one_line(&why))))?;
         drop(earlier);
         let checked = check(Box::new(session)).map_err(|error| match error {
@@ -271,9 +294,13 @@ impl OpenGate<'_> {
             }
             Some(Proof::Unknown(why)) => self.doubt(addon, what, &why)?,
         }
+        let kept_proven = kept.proven;
         lock(&self.sessions.state).kept = kept;
         if let Some(wrong) = checked.wrong {
             return Err(CpuReason::Fallback(wrong));
+        }
+        if kept_proven {
+            self.sessions.proven();
         }
         let rise = measured.rises.iter().find(|r| r.luid == self.card.luid);
         tracing::info!(
@@ -325,6 +352,10 @@ struct State {
     /// What the first of them showed. It holds until the last one ends.
     kept: Kept,
     checks: Vec<CardCheck>,
+    /// The note on disk, and what the earlier runs say. Read once.
+    note: Option<(CardUse, GpuAllowed)>,
+    /// The process ends, and the note is closed for good.
+    left: bool,
 }
 
 /// What is known about the card that the plug-in has open.
@@ -334,7 +365,57 @@ struct Kept {
     proven: bool,
 }
 
+/// Without the note a crash would not be counted, so there is no card.
+fn no_note() -> CpuReason {
+    CpuReason::Fallback("could not write the GPU marker file".to_string())
+}
+
 impl Sessions {
+    /// Whether earlier runs ended so badly that no card may be used.
+    fn ended_badly(&self, addon: &dyn AddOn) -> Result<bool, CpuReason> {
+        let mut state = lock(&self.state);
+        if state.note.is_none() {
+            let folder = addon.state_dir().ok_or_else(no_note)?;
+            let version = env!("CARGO_PKG_VERSION");
+            state.note = Some(CardUse::start(&folder, ADDON_VERSION, version));
+        }
+        Ok(matches!(state.note, Some((_, GpuAllowed::No))))
+    }
+
+    /// Counts a session that is about to start, on disk too.
+    fn enter(self: &Arc<Self>) -> Result<Counted, CpuReason> {
+        let mut state = lock(&self.state);
+        if state.left {
+            return Err(CpuReason::Fallback("Crystalline is stopping".to_string()));
+        }
+        let (note, _) = state.note.as_mut().ok_or_else(no_note)?;
+        note.on_session_open().map_err(|error| {
+            tracing::warn!("could not write the GPU marker file: {error}");
+            no_note()
+        })?;
+        state.count += 1;
+        Ok(Counted(self.clone()))
+    }
+
+    /// The card gave the right numbers. The note forgets the earlier bad ends
+    /// when it closes. A daemon that runs for months closes it at its end
+    /// only, so this is also where a clock for `CardUse::on_healthy` starts,
+    /// the call after 24 hours on a proven card.
+    fn proven(&self) {
+        if let Some((note, _)) = &mut lock(&self.state).note {
+            note.on_card_proven();
+        }
+    }
+
+    fn leave(&self) {
+        let mut state = lock(&self.state);
+        if !std::mem::replace(&mut state.left, true) {
+            for _ in 0..state.count {
+                state.close_note();
+            }
+        }
+    }
+
     /// A session that can be used, when there is one. Waits for those that
     /// are just ending: until they are gone, the plug-in may still have the
     /// card open, and their memory would spoil the next proof.
@@ -355,14 +436,12 @@ impl Sessions {
         Ok(None)
     }
 
-    /// Makes a session and counts it from before it exists until after it is
-    /// gone.
+    /// Makes a session, which is counted until after it is gone.
     fn start(
-        self: &Arc<Self>,
+        &self,
+        counted: Counted,
         make: impl FnOnce() -> Result<Box<dyn TokenModel>, String>,
     ) -> Result<Arc<OnCard>, String> {
-        lock(&self.state).count += 1;
-        let counted = Counted(self.clone());
         let session = Arc::new(OnCard {
             session: make()?,
             _counted: counted,
@@ -377,6 +456,16 @@ impl Sessions {
         let checks = &mut lock(&self.state).checks;
         checks.retain(|other| other.what != check.what);
         checks.push(check);
+    }
+}
+
+impl State {
+    fn close_note(&mut self) {
+        if let Some((note, _)) = &mut self.note
+            && let Err(error) = note.on_clean_close()
+        {
+            tracing::warn!("could not close the GPU marker file: {error}");
+        }
     }
 }
 
@@ -408,6 +497,9 @@ impl Drop for Counted {
     fn drop(&mut self) {
         let mut state = lock(&self.0.state);
         state.count -= 1;
+        if !state.left {
+            state.close_note();
+        }
         if state.count == 0 {
             state.kept = Kept::default();
             self.0.ended.notify_all();
@@ -425,6 +517,8 @@ pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, LazyLock, TryLockError};
+
+    use crystalline_core::addon::{Marker, marker_path, read_marker};
 
     use super::super::card::WEBGPU_PROVIDER;
     use super::*;
@@ -524,7 +618,9 @@ pub(crate) mod tests {
         pub(crate) developer_mode: Cell<DeveloperMode>,
         /// What the mode is after it was read once.
         pub(crate) next_developer_mode: Cell<Option<DeveloperMode>>,
-        pub(crate) ended_badly: bool,
+        pub(crate) is_the_daemon: bool,
+        /// The folder with the note about earlier runs.
+        pub(crate) state: tempfile::TempDir,
         /// Why Direct3D 12 does not open the card.
         pub(crate) does_not_open: Option<&'static str>,
         pub(crate) took: Cell<Took>,
@@ -546,7 +642,8 @@ pub(crate) mod tests {
                 devices: vec![dedicated("Big Card", 7, 8192)],
                 developer_mode: Cell::new(DeveloperMode::Off),
                 next_developer_mode: Cell::default(),
-                ended_badly: false,
+                is_the_daemon: true,
+                state: tempfile::tempdir().unwrap(),
                 does_not_open: None,
                 took: Cell::new(Took::TheCard),
                 holding: Arc::default(),
@@ -560,6 +657,18 @@ pub(crate) mod tests {
     }
 
     impl FakeAddOn {
+        /// What the note on disk says.
+        pub(crate) fn note(&self) -> Option<Marker> {
+            read_marker(self.state.path())
+        }
+
+        /// A run before this one that died with a model on the card.
+        pub(crate) fn a_run_ends_badly(&self) {
+            let version = env!("CARGO_PKG_VERSION");
+            let (mut run, _) = CardUse::start(self.state.path(), ADDON_VERSION, version);
+            run.on_session_open().unwrap();
+        }
+
         fn ask(&self, question: &'static str) {
             self.asked.borrow_mut().push(question);
             if self.panics_at == Some(question) {
@@ -581,9 +690,12 @@ pub(crate) mod tests {
             }
             now
         }
-        fn ended_badly(&self) -> bool {
-            self.ask("bad ends");
-            self.ended_badly
+        fn is_the_daemon(&self) -> bool {
+            self.is_the_daemon
+        }
+        fn state_dir(&self) -> Option<PathBuf> {
+            self.ask("state folder");
+            Some(self.state.path().to_path_buf())
         }
         fn card_opens(&self, card: &Card) -> Result<(), String> {
             self.ask("opens");
@@ -615,6 +727,7 @@ pub(crate) mod tests {
         }
         fn on_card(&self, card: &Card, file: &Path) -> Result<Box<dyn TokenModel>, String> {
             self.ask("session");
+            assert!(self.note().unwrap().open, "the note is on disk before");
             self.sessions
                 .borrow_mut()
                 .push((card.luid, file.to_path_buf()));
@@ -657,18 +770,38 @@ pub(crate) mod tests {
         assert_eq!(answer(&Gate::new(), &addon, 2048), Ok(7));
         assert_eq!(
             *addon.asked.borrow(),
-            ["bad ends", "developer mode", "devices"]
+            ["state folder", "developer mode", "devices"]
         );
     }
 
     #[test]
     fn two_bad_ends_close_the_gate_first() {
-        let addon = FakeAddOn {
-            ended_badly: true,
-            ..FakeAddOn::default()
-        };
+        let addon = FakeAddOn::default();
+        addon.a_run_ends_badly();
+        assert_eq!(answer(&Gate::new(), &addon, 0), Ok(7));
+        addon.a_run_ends_badly();
+        addon.asked.take();
         assert_eq!(answer(&Gate::new(), &addon, 0), Err(CpuReason::BadEnds));
-        assert_eq!(*addon.asked.borrow(), ["bad ends"]);
+        assert_eq!(*addon.asked.borrow(), ["state folder"]);
+    }
+
+    /// A command can be stopped with Ctrl-C, and it can run beside the daemon,
+    /// whose note is open.
+    #[test]
+    fn a_process_that_is_not_the_daemon_gets_no_card_and_leaves_the_note_alone() {
+        let mut addon = FakeAddOn::default();
+        addon.a_run_ends_badly();
+        let before = addon.note();
+        addon.is_the_daemon = false;
+        assert_eq!(answer(&Gate::new(), &addon, 0), Err(CpuReason::OnlyDaemon));
+        assert_eq!(*addon.asked.borrow(), ["devices"]);
+        assert_eq!(addon.note(), before);
+        // Where no card would do, that is the reason.
+        addon.devices.clear();
+        assert!(matches!(
+            answer(&Gate::new(), &addon, 0),
+            Err(CpuReason::NoCard(_))
+        ));
     }
 
     #[test]
@@ -779,11 +912,10 @@ pub(crate) mod tests {
         addon.asked.take()
     }
 
-    const BEFORE_A_SESSION: [&str; 6] = [
-        "bad ends",
+    const BEFORE_A_SESSION: [&str; 5] = [
+        "state folder",
         "developer mode",
         "devices",
-        "bad ends",
         "developer mode",
         "opens",
     ];
@@ -794,8 +926,8 @@ pub(crate) mod tests {
         let model = load("gpu test order", &gate, &addon, 0.5);
         assert!(model.is_ok());
         let asked = asked(&addon);
-        assert_eq!(asked[..6], BEFORE_A_SESSION);
-        assert_eq!(asked[6..], ["memory", "session", "check", "memory"]);
+        assert_eq!(asked[..5], BEFORE_A_SESSION);
+        assert_eq!(asked[5..], ["memory", "session", "check", "memory"]);
         let checks = gate.checks();
         let [check] = &checks[..] else {
             panic!("{checks:?}")
@@ -945,7 +1077,10 @@ pub(crate) mod tests {
         let (go, wait) = std::sync::mpsc::channel();
         let gone = Arc::new(AtomicBool::new(false));
         let slow = SlowModel(Mutex::new(wait), gone.clone());
-        let model = sessions.start(|| Ok(Box::new(slow))).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        lock(&sessions.state).note = Some(CardUse::start(state.path(), "a", "c"));
+        let counted = sessions.enter().unwrap();
+        let model = sessions.start(counted, || Ok(Box::new(slow))).unwrap();
         let ending = std::thread::spawn(move || drop(model));
         while lock(&sessions.state).usable[0].strong_count() > 0 {
             std::thread::yield_now();
@@ -966,7 +1101,7 @@ pub(crate) mod tests {
     #[test]
     fn a_model_that_fails_the_check_stays_off_the_card_until_a_restart() {
         const WRONG: &str = "gpu test wrong";
-        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        let (gate, mut addon) = (Gate::new(), FakeAddOn::default());
         assert_eq!(
             load(WRONG, &gate, &addon, 2.5).err().unwrap(),
             CpuReason::Fallback("webgpu is off by 2.5".to_string())
@@ -978,18 +1113,16 @@ pub(crate) mod tests {
         assert_eq!(gate.checks()[0].largest_difference, 2.5);
 
         const PANICS: &str = "gpu test panics";
-        let addon_that_panics = FakeAddOn {
-            panics_at: Some("check"),
-            ..FakeAddOn::default()
-        };
+        addon.panics_at = Some("check");
         let why = "webgpu panicked: no answer to check";
         assert_eq!(
-            load(PANICS, &gate, &addon_that_panics, 0.0).err().unwrap(),
+            load(PANICS, &gate, &addon, 0.0).err().unwrap(),
             CpuReason::Fallback(why.to_string())
         );
         assert_eq!(failed_at_runtime(PANICS).as_deref(), Some(why));
         assert_eq!(lock(&gate.sessions.state).count, 0);
         // The card is still good for another model.
+        addon.panics_at = None;
         assert!(load("gpu test good", &gate, &addon, 0.0).is_ok());
     }
 
@@ -1007,6 +1140,72 @@ pub(crate) mod tests {
         assert!(is_free(&gate));
         addon.panics_at = None;
         assert_eq!(answer(&gate, &addon, 0), Ok(7));
+        assert!(addon.sessions.borrow().is_empty());
+    }
+
+    /// That the note is there before the session starts is checked in every
+    /// `on_card` of the stand-in.
+    #[test]
+    fn the_note_is_open_as_long_as_a_model_is_on_the_card() {
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        addon.a_run_ends_badly();
+        let note = || addon.note().map(|note| (note.bad_ends, note.open));
+        let first = load("gpu test note one", &gate, &addon, 0.0).unwrap();
+        assert_eq!(note(), Some((1, true)));
+        let second = load("gpu test note two", &gate, &addon, 0.0).unwrap();
+        drop(first);
+        assert_eq!(note(), Some((1, true)));
+        drop(second);
+        // The card was proven, so the earlier bad end is forgotten.
+        assert_eq!(note(), Some((0, false)));
+    }
+
+    #[test]
+    fn a_run_without_a_proven_card_keeps_the_bad_ends() {
+        for (took, difference) in [(Took::Nobody, 0.0), (Took::TheCard, 2.0)] {
+            let (gate, addon) = (Gate::new(), FakeAddOn::default());
+            addon.a_run_ends_badly();
+            addon.took.set(took);
+            assert!(load("gpu test keeps", &gate, &addon, difference).is_err());
+            let note = addon.note().unwrap();
+            assert_eq!((note.bad_ends, note.open), (1, false));
+        }
+    }
+
+    /// The daemon ends with its models still loaded.
+    #[test]
+    fn a_clean_stop_closes_the_note_with_models_on_the_card() {
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        let first = load("gpu test stop one", &gate, &addon, 0.0).unwrap();
+        let second = load("gpu test stop two", &gate, &addon, 0.0).unwrap();
+        assert!(addon.note().unwrap().open);
+        gate.leave();
+        assert!(!addon.note().unwrap().open);
+        // Nothing opens it again on the way out.
+        let late = load("gpu test stop three", &gate, &addon, 0.0);
+        assert_eq!(
+            late.err().unwrap().to_string(),
+            "fallback: Crystalline is stopping"
+        );
+        drop((first, second));
+        gate.leave();
+        assert!(!addon.note().unwrap().open);
+        assert_eq!(addon.sessions.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_note_that_cannot_be_written_closes_the_gate() {
+        let (gate, addon) = (Gate::new(), FakeAddOn::default());
+        let note = marker_path(addon.state.path());
+        std::fs::create_dir(&note).unwrap();
+        std::fs::write(note.join("in-the-way"), "").unwrap();
+        for what in ["gpu test no note one", "gpu test no note two"] {
+            assert_eq!(
+                load(what, &gate, &addon, 0.0).err().unwrap(),
+                CpuReason::Fallback("could not write the GPU marker file".to_string())
+            );
+            std::fs::remove_dir_all(&note).unwrap_or_default();
+        }
         assert!(addon.sessions.borrow().is_empty());
     }
 }

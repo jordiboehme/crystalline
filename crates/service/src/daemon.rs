@@ -472,6 +472,8 @@ pub async fn run_serve(
         None => crate::logging::init_subscriber(std::io::stderr, None, filter),
     }
     crate::logging::log_thread_plan();
+    // Before the first model load. No other process may use the graphics card.
+    crystalline_index::onnx::allow_card();
     // How this binary was installed, detected once now and kept (S18):
     // after a package upgrade the running exe may no longer exist. The last
     // update check is loaded with it, so `status` has its facts before the
@@ -1848,6 +1850,9 @@ impl Departure {
 
     /// [`Departure::finish`] with the exit status `code`.
     pub(crate) fn finish_with(self, farewell: Option<&str>, code: i32) -> ! {
+        // Before the ownership goes: a successor reads what this writes.
+        self.step("leaving the graphics card");
+        crystalline_index::onnx::leave_card();
         self.step("removing the record, the socket and the lock file");
         let mut slot = self
             .ownership

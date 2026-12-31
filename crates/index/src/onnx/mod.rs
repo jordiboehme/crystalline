@@ -11,6 +11,8 @@
 //! keeps a model only after `parity` found the right numbers and [`proof`]
 //! the right card.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 pub mod card;
 #[cfg(all(
     feature = "local-embeddings",
@@ -44,6 +46,31 @@ pub mod win;
 ))]
 pub fn card_checks() -> Vec<proof::CardCheck> {
     gpu::CARD_GATE.checks()
+}
+
+/// Whether [`allow_card`] was called.
+static CARD_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+/// Lets this process use the graphics card. Only the daemon calls it, before
+/// it loads a model, and it calls [`leave_card`] when it stops.
+///
+/// The card's driver can end the process, so a note on disk says that a model
+/// is on the card, and one that is still open at the next start counts as a
+/// bad end. That works for one process only, which must not be a command that
+/// somebody stops with Ctrl-C.
+pub fn allow_card() {
+    CARD_ALLOWED.store(true, Ordering::Relaxed);
+}
+
+/// Says that this process ends in good order, whatever is still on the card.
+/// No model gets on the card after it. Does nothing in a process that has
+/// none there.
+pub fn leave_card() {
+    #[cfg(all(
+        feature = "local-embeddings",
+        any(all(windows, target_arch = "x86_64"), feature = "onnx-anywhere")
+    ))]
+    gpu::CARD_GATE.leave();
 }
 
 /// Whether a `RUST_LOG` text asks for the log of ONNX Runtime by its name,
