@@ -69,11 +69,11 @@ const CI_VARIABLES: [&str; 13] = [
 
 /// How long a child lives after its work, so that an uploader has the time to
 /// send. Whatever it sends at the end comes after it.
-const LINGER: Duration = Duration::from_secs(15);
+pub const LINGER: Duration = Duration::from_secs(15);
 
 /// What one child left behind.
 #[derive(Debug, Default)]
-struct Seen {
+pub struct Seen {
     /// Connections to the collector's port.
     connections: Vec<String>,
     /// Files and folders of the device number.
@@ -90,7 +90,7 @@ impl Seen {
     }
 
     #[track_caller]
-    fn assert_nothing(&self) {
+    pub fn assert_nothing(&self) {
         assert!(!self.of_the_uploader(), "{self:#?}");
         assert!(self.events.is_empty(), "{self:#?}");
     }
@@ -278,7 +278,7 @@ fn owner(address: SocketAddr) -> u32 {
 }
 
 /// Runs a child with every detector on.
-fn watch(home: &Home, run: impl FnOnce() -> Ended) -> Seen {
+pub fn watch(home: &Home, run: impl FnOnce() -> Ended) -> Seen {
     let collector = Collector::listen();
     // Of the user who runs the job, whatever folders the child is told.
     let real_local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
