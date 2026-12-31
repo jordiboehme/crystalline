@@ -50,6 +50,7 @@
 
 mod contradictions;
 pub mod dedupe;
+pub(crate) mod pool;
 pub mod twins;
 
 use std::cell::OnceCell;
@@ -3271,7 +3272,7 @@ fn detect_redundancy(input: &SweepInput, report: &mut SweepReport) {
     let live: Vec<&EngramFacts> = input.engrams.iter().filter(|f| !f.is_retired()).collect();
 
     let bodies: Vec<&str> = live.iter().map(|f| f.body.as_str()).collect();
-    let dupes = dedupe::cluster_near_duplicates(&bodies, &input.options);
+    let dupes = pool::on_sweep_pool(|| dedupe::cluster_near_duplicates(&bodies, &input.options));
     if dupes.skipped_buckets > 0 {
         report.truncations.push(format!(
             "V201 skipped {} over {} members",
@@ -3363,7 +3364,7 @@ fn detect_twins(
             }
         })
         .collect();
-    let found = twins::find_twins(&vectors, &input.options);
+    let found = pool::on_sweep_pool(|| twins::find_twins(&vectors, &input.options));
     if found.capped {
         report.truncations.push(format!(
             "V301 skipped: {} lead vectors over the {} cap",

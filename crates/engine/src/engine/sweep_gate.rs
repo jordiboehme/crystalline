@@ -5,7 +5,11 @@
 //! worker nothing else that worker serves is polled meanwhile, so tiny
 //! statements of other requests look slow. [`SweepGate::run`] hands such a
 //! piece to the blocking pool, and [`SweepGate::enter`] lets one sweep of the
-//! whole engine compute at a time, so several sweeps never take every core.
+//! whole engine compute at a time, so several sweeps never add up. The
+//! comparisons inside one sweep do use several threads. These belong to a pool
+//! of the index crate with half the threads of the embedding model's pool,
+//! which the candidate walk of the contradiction check shares without holding
+//! the permit.
 
 use std::sync::Arc;
 
