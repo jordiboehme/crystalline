@@ -31,7 +31,7 @@ import { buildCurio } from ".";
 import { pixelRuns, textRows, WIDE_M, WIDE_N } from "../heroes/pixels";
 import { CAN_WORDMARK, MARKS } from "../marks";
 import { GLASS_EDGE } from "./finds";
-import { CAN, canPoses, canShell, FLASK, makerLines } from "./vault";
+import { BRAND, CAN, canPoses, canShell, FLASK, makerLines } from "./vault";
 
 const AT = frameAt([0, 0, 0], 0);
 /** A part's points in the curio's own `[a, d, h]`. */
@@ -373,14 +373,14 @@ describe("the foam can", () => {
 
   it("sets the wordmark across the front, inside its field, shut and open", () => {
     // Mutation caught: a letter's part left out, the word off the middle of the front, run
-    // into the flag or the stripes, sunk into the can or left behind by the
-    // rising one.
+    // into the flag or the stripes, sunk into the can left behind by the
+    // rising one, or so wide that its last letter is seen from the side.
     for (const [parts, lift] of [
       [closed, 0],
       [open, 0.07],
     ] as const) {
       const ink = inked(parts, CAN.letters, "panel");
-      // Every lit pixel of the picture is there once, 1.48 by 3.6 mm each.
+      // Every lit pixel of the picture is there once.
       const area = ink.reduce((sum, p) => {
         const wide = Math.hypot(
           ...([0, 1] as const).map((n) => span([p], n)[1] - span([p], n)[0]),
@@ -388,11 +388,13 @@ describe("the foam can", () => {
         return sum + wide * (span([p], 2)[1] - span([p], 2)[0]);
       }, 0);
       const lit = pixelRuns(CAN_WORDMARK).reduce((n, r) => n + r.len, 0);
-      expect(area / (lit * 0.00148 * 0.0036)).toBeCloseTo(1, 6);
+      expect(area / (lit * BRAND.px * BRAND.tall)).toBeCloseTo(1, 6);
       const [a0, a1] = span(ink, 0);
       expect(a0 + a1).toBeCloseTo(0, 2);
-      expect(a1 - a0).toBeGreaterThan(0.05);
-      expect(span(ink, 1)[0]).toBeGreaterThan(0.012);
+      expect(a1 - a0).toBeGreaterThan(0.04);
+      // No letter is turned further than 52 degrees from the front.
+      for (const [a, d] of ink.flatMap(local))
+        expect(Math.abs(a)).toBeLessThan(d * Math.tan((52 * Math.PI) / 180));
       const [h0, h1] = span(ink, 2);
       expect(h0).toBeGreaterThan(CAN.field[0] + lift + 0.003);
       expect(h1).toBeLessThan(CAN.field[1] + lift - 0.003);

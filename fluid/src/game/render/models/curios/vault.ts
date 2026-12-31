@@ -364,8 +364,13 @@ const WALL_HIGH = 0.149;
 /** The red flag's bottom and top: it hangs from the rim, its top just behind the rim's widest part. */
 const FLAG = [0.131, 0.147] as const;
 
-/** The width and height of a pixel of the wordmark: its letters are tall and narrow, as the original's are. */
-const BRAND = { px: 0.00148, tall: 0.0036 } as const;
+/**
+ * The width and height of a pixel of the wordmark: its letters are tall and
+ * narrow, as the original's are. The word goes about 100 degrees round: wider,
+ * its last letter is seen from the side and reads as a slash, and narrower,
+ * strokes get lost from a metre away.
+ */
+export const BRAND = { px: 0.0013, tall: 0.0036 } as const;
 
 /** Where on the wall texture a quad of the print starts: clear of the texture's lines, which run at 0. */
 const CLEAR = 0.2;
