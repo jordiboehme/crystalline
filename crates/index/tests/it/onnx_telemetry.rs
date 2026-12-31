@@ -366,6 +366,8 @@ fn child(case: &str) {
         assert!(why.contains("MatMul"), "{why}");
         std::thread::sleep(LINGER);
     } else {
+        // The plug-in loads with the first question for the devices.
+        runtime.devices().unwrap();
         std::thread::sleep(LINGER);
     }
 }

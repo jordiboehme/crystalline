@@ -411,7 +411,7 @@ fn a_damaged_plugin_is_a_clean_error_with_dialogs_allowed() {
             };
             // The library itself is fine, so the CPU can still be used.
             let runtime = load_with(&reads).unwrap();
-            let Err(CpuReason::Fallback(why)) = runtime.devices() else {
+            let Err(CpuReason::PlugIn(why)) = runtime.devices() else {
                 panic!("{:?}", runtime.devices());
             };
             assert!(runtime.cpu_device().is_ok());
