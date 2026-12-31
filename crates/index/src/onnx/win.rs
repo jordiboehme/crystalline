@@ -390,6 +390,22 @@ pub fn is_loaded(name: &str) -> bool {
     !matches!(loaded_from(name), Loaded::No)
 }
 
+/// The file of a DLL that is loaded in this process.
+#[cfg(any(test, feature = "testing"))]
+pub fn loaded_path(name: &str) -> Option<PathBuf> {
+    match loaded_from(name) {
+        Loaded::From(path) => Some(path),
+        Loaded::No | Loaded::Somewhere => None,
+    }
+}
+
+/// Sets a variable of this process, for the DLLs that are loaded later.
+#[cfg(any(test, feature = "testing"))]
+pub fn set_variable(name: &str, value: &str) {
+    // SAFETY: on Windows the environment may be changed at any time.
+    unsafe { std::env::set_var(name, value) };
+}
+
 /// Loads a DLL by its plain name, the way the shader compiler asks for
 /// `dxil.dll`, and says whether Windows found one. The DLL is let go again,
 /// so its file can be deleted.

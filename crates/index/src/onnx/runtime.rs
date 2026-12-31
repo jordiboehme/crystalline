@@ -181,6 +181,8 @@ fn hold(folder: &Path) -> Result<Vec<File>, NotHeld> {
 
 fn load(reads: &Reads) -> Result<Runtime, CpuReason> {
     let (dir, held) = folder_to_load(reads)?;
+    #[cfg(all(feature = "testing", feature = "local-embeddings"))]
+    super::testing::before_the_load();
     // `ort` panics where the library breaks its own rules. That is one more
     // reason for the CPU, not for the end of the caller.
     let runtime = with_no_error_dialogs(|| catch_unwind(AssertUnwindSafe(|| open(&dir, held))))
@@ -244,6 +246,17 @@ fn load_error(error: &LoadDynamicError) -> String {
 }
 
 fn listed(device: &Device<'_>) -> ListedDevice {
+    #[cfg(all(feature = "testing", feature = "local-embeddings"))]
+    {
+        super::testing::listed(read_device(device))
+    }
+    #[cfg(not(all(feature = "testing", feature = "local-embeddings")))]
+    {
+        read_device(device)
+    }
+}
+
+fn read_device(device: &Device<'_>) -> ListedDevice {
     let hardware = device.hardware_device();
     let (facts, plug_in) = meta::metadata(device);
     ListedDevice {
@@ -306,6 +319,10 @@ impl Runtime {
     /// that session inside `with_no_error_dialogs`: the plug-in loads the
     /// shader compiler there.
     pub fn developer_mode(&self) -> DeveloperMode {
+        #[cfg(all(feature = "testing", feature = "local-embeddings"))]
+        if super::testing::skips_developer_mode() {
+            return DeveloperMode::Off;
+        }
         read_developer_mode()
     }
 
