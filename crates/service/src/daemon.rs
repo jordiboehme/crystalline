@@ -394,34 +394,51 @@ impl Shared {
     }
 }
 
-/// See `run_serve`'s `from_task`. Answers the daemon log to write to.
-fn prepare_task_start() -> Option<std::fs::File> {
+/// The first step of `serve --from-task`, before [`run_serve`] and before the
+/// runtime starts: a daemon Task Scheduler started has System32 as its
+/// working directory, nobody reads its stderr and, as a console program, it
+/// was given a console window. So it drops the window, works in the state
+/// folder like a spawned daemon and logs to daemon.log. From here on
+/// everything that stops the start is in that log.
+pub fn begin_task_start() {
     #[cfg(windows)]
     leave_console();
     if let Ok(dir) = config::state_dir() {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::env::set_current_dir(&dir);
     }
-    crate::instance::daemon_log_file()
+    if let Some(file) = crate::instance::daemon_log_file() {
+        crystalline_core::say::set_stderr_unread();
+        crate::logging::init_subscriber(std::sync::Mutex::new(file), Some(false), log_filter());
+    }
 }
 
-/// Detach this process from the console it was given, and forget the three
-/// standard handles first. They belong to that console. Kept, they stay set
-/// after the console is gone, and a later print goes to a handle that refuses
-/// it (issue #268) or, once its number is given out again, to another file of
-/// this process. With no handle set, std treats a print as done.
+/// `RUST_LOG` filters the daemon's log (the tracing `EnvFilter` syntax),
+/// [`DEFAULT_LOG_FILTER`] when it is unset or does not parse.
+fn log_filter() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER))
+}
+
+/// Detach this process from the console it was given, then forget the three
+/// standard handles, which belong to that console. Kept, they stay set after
+/// the console is gone, and a later print goes to a handle that refuses it
+/// (issue #268) or, once its number is given out again, to another file of
+/// this process. With no handle set, std treats a print as done. Nothing may
+/// print between the two steps.
 #[cfg(windows)]
 fn leave_console() {
     use windows_sys::Win32::System::Console::{
         FreeConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
     };
-    // SAFETY: SetStdHandle only changes this process's table of standard
-    // handles, here to "none"; FreeConsole detaches it from its console.
+    // SAFETY: FreeConsole detaches this process from its console;
+    // SetStdHandle only changes its table of standard handles, here to
+    // "none".
     unsafe {
+        FreeConsole();
         for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             SetStdHandle(which, std::ptr::null_mut());
         }
-        FreeConsole();
     }
 }
 
@@ -451,7 +468,8 @@ const DEFAULT_LOG_FILTER: &str = "info,xet=warn,rmcp=warn";
 /// extension's shape; see `spawn_daemon`. `breakaway_refused` says the
 /// spawner could not start this daemon outside its own job; see
 /// [`crate::runs_in`]. `from_task` says Task Scheduler started it (the
-/// hidden `serve --from-task`); it implies `daemon_flag`.
+/// hidden `serve --from-task`); it implies `daemon_flag`, and the caller has
+/// called [`begin_task_start`] before.
 // The daemon's startup switches are flat on purpose, one clap flag each.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_serve(
@@ -467,26 +485,10 @@ pub async fn run_serve(
     breakaway_refused: bool,
     from_task: bool,
 ) -> anyhow::Result<()> {
-    // A daemon Task Scheduler started: its working directory is System32,
-    // nobody reads its stderr and, as a console program, it was given a
-    // console window. So it drops the window, works in the state folder like
-    // a spawned daemon and logs to daemon.log.
     let daemon_flag = daemon_flag || from_task;
-    let log_file = if from_task {
-        prepare_task_start()
-    } else {
-        None
-    };
-    // RUST_LOG filters the daemon's log (the tracing `EnvFilter` syntax),
-    // `DEFAULT_LOG_FILTER` when it is unset or does not parse.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
-    match log_file {
-        Some(file) => {
-            crate::logging::init_subscriber(std::sync::Mutex::new(file), Some(false), filter)
-        }
-        None => crate::logging::init_subscriber(std::io::stderr, None, filter),
-    }
+    // The first subscriber stays, so a task-started daemon keeps the log file
+    // that `begin_task_start` opened, and has stderr when it could not.
+    crate::logging::init_subscriber(std::io::stderr, None, log_filter());
     crate::logging::log_thread_plan();
     // How this binary was installed, detected once now and kept (S18):
     // after a package upgrade the running exe may no longer exist. The last
@@ -8059,10 +8061,13 @@ mod tests {
     /// `eprintln!` sits ahead of `println!` because it ends in one: a scan for
     /// the shorter name matches inside the longer one, and this order is what
     /// makes a failure name the macro that is actually written there.
-    const OUTPUT_CALLS: [&str; 6] = [
+    const OUTPUT_CALLS: [&str; 9] = [
         "tracing::",
         "log::",
         "say_err!",
+        "say_out!",
+        "say::err(",
+        "say::out(",
         "eprintln!",
         "println!",
         "dbg!",
@@ -8155,6 +8160,48 @@ mod tests {
         assert_no_logged_token("rest/auth.rs", &served_source(auth));
     }
 
+    /// A daemon that left its console holds no standard handle any more. One
+    /// that is kept has a number Windows gives out again, so a print fails
+    /// with "access denied" or lands in another file (issue #268).
+    #[cfg(windows)]
+    #[test]
+    fn leaving_the_console_leaves_no_standard_handle_behind() {
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+        };
+        let all = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        // SAFETY: the calls only read and write this process's table of
+        // standard handles; the test's own ones are put back before anything
+        // is printed.
+        let (before, after) = unsafe {
+            let before = all.map(|which| GetStdHandle(which));
+            leave_console();
+            let after = all.map(|which| GetStdHandle(which));
+            for (which, handle) in all.into_iter().zip(before) {
+                SetStdHandle(which, handle);
+            }
+            (before, after)
+        };
+        assert!(before.iter().any(|h| !h.is_null()), "{before:?}");
+        assert!(after.iter().all(|h| h.is_null()), "{after:?}");
+    }
+
+    /// The guard finds the token in every way to print a line, also when the
+    /// name stands on another line than the call.
+    #[test]
+    fn the_guard_reads_every_output_call() {
+        for call in OUTPUT_CALLS {
+            let open = match call {
+                "tracing::" | "log::" => format!("{call}info!("),
+                call if call.ends_with('(') => call.to_string(),
+                call => format!("{call}("),
+            };
+            let source = format!("fn f() {{\n    {open}\n        \"{{token}}\"\n    );\n}}");
+            let caught = std::panic::catch_unwind(|| assert_no_logged_token("sample.rs", &source));
+            assert!(caught.is_err(), "the guard reads past {call}");
+        }
+    }
+
     /// The part of a source file that runs in a daemon: everything above its
     /// `#[cfg(test)]` module, with comment-only lines blanked out so the guard
     /// reads code rather than prose. A file with no test module is taken whole,
@@ -8213,9 +8260,11 @@ mod tests {
     /// the macro name through the balanced close of its argument list. `None`
     /// when it opens no argument list at all, which is a path
     /// (`tracing::Level::INFO`) rather than a call.
+    /// `say::err(` and `say::out(` are functions and are read like the macros.
     fn output_call(rest: &str) -> Option<&str> {
         let open = rest.find('(')?;
-        if !rest[..open].trim_end().ends_with('!') {
+        let name = rest[..open].trim_end();
+        if !name.ends_with('!') && !matches!(name, "say::err" | "say::out") {
             return None;
         }
         let mut depth = 0usize;

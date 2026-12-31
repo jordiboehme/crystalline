@@ -48,6 +48,13 @@ pub(super) struct RunOptions {
     pub(super) force: bool,
 }
 
+/// Print what a script reads. Unlike a progress line it must not get lost
+/// without a word.
+fn print_answer(text: std::fmt::Arguments<'_>) -> anyhow::Result<()> {
+    crystalline_core::say::data(text)
+        .map_err(|e| anyhow::anyhow!("the answer could not be written to stdout: {e}"))
+}
+
 /// The exit code of a recorded run: 2 when it failed, else 0. The agent's
 /// own code does not decide it, since `claude` exits 0 on an API error too.
 pub(super) fn exit_code(outcome: RunOutcome) -> u8 {
@@ -169,8 +176,10 @@ pub(super) async fn run_one(
                 },
             ),
         );
-        crystalline_core::say_out!("Would run the {lp} loop on {domain}:");
-        crystalline_core::say_out!("  {}", words.join(" "));
+        print_answer(format_args!(
+            "Would run the {lp} loop on {domain}:\n  {}\n",
+            words.join(" ")
+        ))?;
         return Ok(Ran::Exited(0));
     }
     let take = client.verb(
@@ -344,18 +353,16 @@ pub(super) async fn run_one(
     };
     let exit = exit_code(outcome);
     if opts.json {
-        crystalline_core::say_out!(
-            "{}",
-            json!({
-                "domain": domain,
-                "loop": lp,
-                "exit_code": exit,
-                "log": log_path,
-                "share": share,
-                "share_error": share_error,
-                "run": record["run"],
-            })
-        );
+        let answer = json!({
+            "domain": domain,
+            "loop": lp,
+            "exit_code": exit,
+            "log": log_path,
+            "share": share,
+            "share_error": share_error,
+            "run": record["run"],
+        });
+        print_answer(format_args!("{answer}\n"))?;
     } else {
         if let Some(url) = share.as_ref().and_then(|s| s["url"].as_str()) {
             crystalline_core::say_out!("Shared the changes for review: {url}");

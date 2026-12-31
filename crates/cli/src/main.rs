@@ -3050,6 +3050,9 @@ fn run() -> anyhow::Result<()> {
             // daemon a client spawned: no new start mode an old reader would
             // fail to parse.
             let autostarted = autostarted || from_task;
+            if from_task {
+                crystalline_service::begin_task_start();
+            }
             // Point this process's temp location at the daemon's own scratch
             // directory before the runtime starts. It has to happen here, on the
             // only thread this process has so far: setting an environment
@@ -3078,6 +3081,10 @@ fn run() -> anyhow::Result<()> {
             }) {
                 Ok(()) => Ok(()),
                 Err(err) => {
+                    // The sign-in task has no reader for the line on stderr.
+                    if from_task {
+                        tracing::error!("the daemon ended with an error: {err:#}");
+                    }
                     // A lost index lock gets its own exit code so a unit file
                     // can stop restarting on it (RestartPreventExitStatus).
                     // Matched by type, never by message text. `serve` alone:
@@ -3090,6 +3097,10 @@ fn run() -> anyhow::Result<()> {
                     {
                         eprintln!("Error: {err}");
                         std::process::exit(crystalline_service::EXIT_LOCK_HELD);
+                    }
+                    // `main` logs the error again when the logs are JSON.
+                    if from_task && crystalline_service::logging::json_logs() {
+                        return Err(ExitWith(1).into());
                     }
                     Err(err)
                 }

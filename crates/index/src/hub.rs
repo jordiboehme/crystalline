@@ -419,7 +419,8 @@ async fn fetch_files(
             cache_dir.display(),
             repo.download_mb
         );
-        if crystalline_core::log_format::env_wants_json() {
+        if crystalline_core::log_format::env_wants_json() || crystalline_core::say::stderr_unread()
+        {
             tracing::info!("{line}");
         } else {
             crystalline_core::say_err!("{line}");

@@ -587,6 +587,36 @@ fn a_dry_run_takes_no_lease_and_starts_no_agent() {
     assert_eq!(s["domains"][0]["last_run"], Value::Null, "{s}");
 }
 
+/// The answer of `run --json` and of a dry run is what a script reads. When
+/// it cannot be written the command fails, it does not end with exit 0.
+#[test]
+fn an_answer_that_cannot_be_written_is_an_error() {
+    let env = env_with_domains("lostout");
+    env.fake_claude("", SUMMARY, 0);
+    for args in [
+        &["evolve", "run", "--domain", "busy", "--dry-run"][..],
+        &["--json", "evolve", "run", "--domain", "busy", "--force"][..],
+    ] {
+        let out = env
+            .cli(args)
+            .stdout(crate::common::refusing_stream())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(code(&out), Some(2), "{args:?}: {}", explain(&out));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("could not be written"),
+            "{args:?}: {stderr}"
+        );
+    }
+    // The run itself was made and recorded before its answer was lost.
+    let s = status_json(&env, "busy");
+    assert_ne!(s["domains"][0]["last_run"], Value::Null, "{s}");
+}
+
 fn sigterm(child: &std::process::Child) {
     let status = Command::new("kill")
         .arg("-TERM")

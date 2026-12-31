@@ -119,7 +119,7 @@ pub use crystalline_identity::scope::{
 };
 pub use crystalline_remote::ops::DiscardTarget;
 pub use daemon::EXIT_FENCED;
-pub use daemon::run_serve;
+pub use daemon::{begin_task_start, run_serve};
 pub use instance::{EXIT_LOCK_HELD, HttpBinding, LockHeld, ServeIntent, StartMode};
 pub use mcp::McpServer;
 pub use mcp_gate::{
