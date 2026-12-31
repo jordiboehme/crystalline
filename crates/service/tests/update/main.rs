@@ -9,7 +9,9 @@ mod support;
 mod fixture;
 
 mod check;
-// Every test in these two drives the debug-only download and key seams.
+// Every test in these three drives the debug-only download and key seams.
+#[cfg(debug_assertions)]
+mod addon;
 #[cfg(debug_assertions)]
 mod now;
 #[cfg(debug_assertions)]
@@ -22,7 +24,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode};
 use crystalline_core::update::{LatestRelease, Lookup};
-use crystalline_service::update::{UpdateError, download, latest_release};
+use crystalline_service::update::{UpdateError, download, latest_release, release_by_tag};
 
 /// One request the fake saw.
 #[derive(Debug, Clone)]
@@ -134,6 +136,71 @@ fn redirect_to(tag: &str) -> Response<Body> {
         )],
         "",
     )
+}
+
+const TAG_PATH: &str = "/repos/jordiboehme/crystalline/releases/tags/v0.34.0";
+
+#[tokio::test]
+async fn a_release_is_found_by_its_tag() {
+    let _env = ENV.lock().await;
+    let fake = Fake::start(|_, path, _| match path {
+        TAG_PATH => respond(StatusCode::OK, &[], &release_body("v0.34.0", false)),
+        _ => respond(StatusCode::NOT_FOUND, &[], ""),
+    })
+    .await;
+    use_fake(&fake);
+    let release = release_by_tag("v0.34.0").await.expect("a release");
+    assert_eq!(release.tag, "v0.34.0");
+    assert!(release.from_api);
+    assert_eq!(release.digests.len(), 1);
+    assert_only(&fake.seen()[0], &[]);
+
+    let err = release_by_tag("v0.35.0").await.expect_err("not there");
+    assert!(matches!(err, UpdateError::Status(404)), "{err:?}");
+    let before = fake.seen().len();
+    for tag in ["0.34.0", "v0.35.0-rc.1", "v0.34.0/../latest", ""] {
+        let err = release_by_tag(tag).await.expect_err("no release tag");
+        assert!(matches!(err, UpdateError::NotARelease), "{tag}: {err:?}");
+    }
+    assert_eq!(fake.seen().len(), before, "no request was made");
+}
+
+#[tokio::test]
+async fn an_answer_for_another_tag_or_a_draft_is_refused() {
+    let _env = ENV.lock().await;
+    for (body, wrong_tag) in [
+        (release_body("v0.33.0", false), true),
+        (release_body("v0.34.0", true), false),
+    ] {
+        let fake = Fake::start(move |_, _, _| respond(StatusCode::OK, &[], &body)).await;
+        use_fake(&fake);
+        let err = release_by_tag("v0.34.0").await.expect_err("refused");
+        if wrong_tag {
+            assert!(matches!(err, UpdateError::BadAnswer), "{err:?}");
+        } else {
+            assert!(matches!(err, UpdateError::NotARelease), "{err:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_tag_needs_no_api_when_its_rate_limit_is_used_up() {
+    let _env = ENV.lock().await;
+    for (headers, limited) in [(&[("retry-after", "60")][..], true), (&[][..], false)] {
+        let fake = Fake::start(move |_, _, _| respond(StatusCode::FORBIDDEN, headers, "{}")).await;
+        use_fake(&fake);
+        let found = release_by_tag("v0.34.0").await;
+        if limited {
+            let release = found.expect("by its name");
+            assert_eq!(release.tag, "v0.34.0");
+            assert_eq!(release.version.render(), "0.34.0");
+            assert!(!release.from_api);
+            assert!(release.digests.is_empty());
+        } else {
+            assert!(matches!(found, Err(UpdateError::Refused)), "{found:?}");
+        }
+        assert_eq!(fake.seen().len(), 1);
+    }
 }
 
 /// The header names of a request, sorted.

@@ -839,6 +839,26 @@ impl ContradictionScorer for OnMetal {
     }
 }
 
+/// `crystalline gpu status` reads these names from the running daemon
+/// (`daemon_models` in the CLI's `gpu.rs`). A new name here is silent there:
+/// the model is then missing from its list.
+#[tokio::test]
+async fn the_status_keeps_the_names_that_gpu_status_reads() {
+    let loads = Arc::new(AtomicUsize::new(0));
+    let (_tmp, engine) = engine_with(loader_of(Arc::new(OnMetal(stub())), loads)).await;
+    set(&engine, "evolve.contradictions", "full").await;
+    three(&engine).await;
+    engine.score_contradictions().await.unwrap();
+    let status = engine.status_report().await.unwrap();
+    assert!(status["embeddings"]["active_model"].is_string(), "{status}");
+    assert!(
+        status["embeddings"].get("device").is_some(),
+        "null without a local model, and there: {status}"
+    );
+    assert!(status["contradictions"]["model"].is_string(), "{status}");
+    assert_eq!(status["contradictions"]["device"], "metal", "{status}");
+}
+
 /// The status block names the device of the model in memory, the way the
 /// embeddings line does, and nothing while no model is loaded: before the
 /// first pass, after the idle drop, and for a scorer that runs no model.

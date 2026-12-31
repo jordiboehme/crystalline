@@ -19,6 +19,7 @@ mod bedrock;
 mod local;
 #[cfg(feature = "local-embeddings")]
 mod modernbert;
+mod onnx_file;
 
 use std::path::PathBuf;
 
@@ -40,6 +41,11 @@ pub use models::{
     choose_snapshot, hub_dir_name, line_similarity_floor, local_model, lookup_local_model,
     older_snapshot_warning, prune_model_cache, remove_stale_model_lock_dirs,
     retire_older_snapshots, stale_model_lock_dirs,
+};
+
+pub use onnx_file::{
+    OnnxFileCheck, OnnxFileState, check_onnx_file, download_onnx_file, onnx_files_in_cache,
+    remove_onnx_file,
 };
 
 /// How many chunks are embedded per provider call.

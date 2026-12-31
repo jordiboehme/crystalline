@@ -610,10 +610,15 @@ pub(crate) async fn cached_path(
 }
 
 /// True when the weights are already in the cache, with no network call at all.
+/// A list without the weights is one for a single file, which then stands for
+/// itself.
 pub(crate) async fn is_cached(client: &HFClient, repo: &HubRepo<'_>) -> Result<bool> {
-    Ok(cached_path(client, repo, "model.safetensors")
-        .await?
-        .is_some())
+    let weights = "model.safetensors";
+    let file = match repo.files {
+        [only] => *only,
+        _ => weights,
+    };
+    Ok(cached_path(client, repo, file).await?.is_some())
 }
 
 pub(crate) fn read(path: &Path) -> Result<String> {
