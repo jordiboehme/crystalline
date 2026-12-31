@@ -291,7 +291,7 @@ export const FOOTPRINTS: Footprints = {
     "steel-skeleton": [{ width: 0.8, depth: 0.5 }],
     "arm-case": [{ width: 0.5, depth: 0.5 }],
     "sphere-ship": [{ width: 9.0, depth: 9.0 }],
-    "recruit-fighter": [{ width: 12.5, depth: 12.5 }],
+    "recruit-fighter": [{ width: 10.0, depth: 12.5 }],
   },
 };
 
@@ -605,9 +605,42 @@ export function heroFootprint(h: Hero, depth?: number): Box {
 }
 
 /**
- * What the player collides with: `heroFootprint`, or null for a flush
- * hero and for one that hovers over the player's head (`heroLift` at
- * least `HERO_WALK_UNDER`, C5).
+ * The heroes that stand on a few legs with room to walk between them: the
+ * parts of each that come down lower than `HERO_WALK_UNDER`, as rectangles
+ * in its own terms (`turnedBox`), which block in place of its footprint. Its
+ * footprint still keeps the furniture out from under it. The recruit's
+ * fighter: its two lower engines and the low corner of the rim beside each.
+ */
+const HERO_SOLIDS: Partial<
+  Record<
+    HeroKind,
+    readonly { a0: number; a1: number; d0: number; d1: number }[]
+  >
+> = {
+  "recruit-fighter": [
+    { a0: -3.55, a1: -1.9, d0: -4.9, d1: 0.75 },
+    { a0: 1.9, a1: 3.55, d0: -4.9, d1: 0.75 },
+    { a0: -4.35, a1: -3.5, d0: -4.9, d1: -1.4 },
+    { a0: 3.5, a1: 4.35, d0: -4.9, d1: -1.4 },
+  ],
+};
+
+/**
+ * What the player collides with: the parts of a hero a player walks under
+ * (`HERO_SOLIDS`), else its one box (`heroBlocker`), if it has one.
+ */
+export function heroBlockers(h: Hero): Box[] {
+  const solids = HERO_SOLIDS[h.kind];
+  if (solids !== undefined)
+    return solids.map((r) => turnedBox(h.x, h.y, h.turn, r));
+  const box = heroBlocker(h);
+  return box === null ? [] : [box];
+}
+
+/**
+ * The floor a hero takes from the player as a whole: `heroFootprint`, or
+ * null for a flush hero and for one that hovers over the player's head
+ * (`heroLift` at least `HERO_WALK_UNDER`, C5).
  */
 export function heroBlocker(h: Hero): Box | null {
   if (HERO_FOOTING[h.kind] === "flush") return null;

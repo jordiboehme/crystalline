@@ -414,6 +414,8 @@ const APPROVED_PICTURES = new Set([
   // The wider N of the crate's stencil and the flask's stand, a letter's shape.
   "WIDE_N",
   "DRUM_DOTS",
+  // The star on the recruit's fighter's rims.
+  "RIM_STAR",
   // The wider K of the disk's label, a letter's shape.
   "WIDE_K",
   // The wider M of the flask's stand, a letter's shape.

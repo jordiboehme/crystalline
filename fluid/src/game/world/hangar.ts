@@ -174,9 +174,10 @@ export type ShipKind = Extract<HeroKind, "sphere-ship" | "recruit-fighter">;
 
 /**
  * A hangar's heroes with `ships[i]` on pad `i` (null for a free pad): each
- * ship at its pad's centre, the fighter's nose to the bay door (north), the
- * sphere's hatch to the aisle between the pads, then the hanging figure at
- * the hall's centre line, midway between the gantries, facing the entrance.
+ * ship at its pad's centre, the fighter's nose to the entrance (south), where
+ * its canopy and its wings show, the sphere's hatch to the aisle between the
+ * pads, then the hanging figure at the hall's centre line, midway between the
+ * gantries, facing the entrance.
  * Empty for a room that is no hangar. The canned hangar stands both ships
  * through it.
  */
@@ -197,7 +198,7 @@ export function padHeroes(
       variant: 0,
       x,
       y: (pad.y0 + pad.y1) / 2,
-      turn: kind === "recruit-fighter" ? 0 : x < middle ? 1 : 3,
+      turn: kind === "recruit-fighter" ? 2 : x < middle ? 1 : 3,
       seed: seedFor(room.seed, "pad-heroes", i),
     });
   });

@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { seedFor } from "../core/seed";
 import { CANNED_DECK, CANNED_HANGAR, cannedHangarRoom } from "./canned";
-import { blockersFor } from "./move";
+import { PLAYER_RADIUS, blockersFor } from "./move";
 import { reachedTargets, targetsOf } from "./reachChecks";
 import { curioBox } from "./curios";
 import { bayNumber, deckNumber } from "./decals";
@@ -500,9 +500,9 @@ describe("the hangar deck (M3 C13 to C18)", () => {
         expect(box.z0).toBeGreaterThanOrEqual(cz - pad.envelope.l / 2);
         expect(box.z1).toBeLessThanOrEqual(cz + pad.envelope.l / 2);
         expect(HERO_CATALOGUE[h.kind].top).toBeLessThanOrEqual(pad.envelope.h);
-        // The fighter's nose to the bay door, the sphere's hatch to the aisle.
+        // The fighter's nose to the entrance, the sphere's hatch to the aisle.
         expect(h.turn, h.kind).toBe(
-          h.kind === "recruit-fighter" ? 0 : n === 0 ? 1 : 3,
+          h.kind === "recruit-fighter" ? 2 : n === 0 ? 1 : 3,
         );
       }
       heroes.forEach((a, j) => {
@@ -595,6 +595,55 @@ describe("the hangar deck (M3 C13 to C18)", () => {
     expect(ships).toBeGreaterThan(0);
   }, 30_000);
 
+  it("lets the player walk round the fighter and under its belly, clear of all else in the hall", () => {
+    // Mutation caught: the whole ship blocking again, a crate or a curio
+    // under it, or its size grown into a gantry, the aisle or the apron.
+    let seen = 0;
+    for (const f of hangarFolders(60)) {
+      const room = generateDeck(hangarInput(f, 6), 0);
+      const ship = room.heroes.find((h) => h.kind === "recruit-fighter");
+      if (ship === undefined || room.hangar === undefined) continue;
+      seen++;
+      const foot = heroFootprint(ship);
+      const taken = [
+        ...gantryBeams(room),
+        ...gantryLegs(room),
+        bayDoorApron(room.hangar),
+        // The aisle between the pads, under the hanging figure.
+        { x0: 9 * CELL, x1: 11 * CELL, z0: 0, z1: HANGAR_DEPTH * CELL },
+        ...room.heroes.filter((h) => h !== ship).map((h) => heroFootprint(h)),
+        ...room.curios.map(curioBox),
+      ];
+      for (const b of taken) expect(overlaps(foot, b), f).toBe(false);
+      const blockers = blockersFor(room);
+      const free = (x: number, z: number) =>
+        !blockers.some((b) =>
+          overlaps(b, {
+            x0: x - PLAYER_RADIUS,
+            x1: x + PLAYER_RADIUS,
+            z0: z - PLAYER_RADIUS,
+            z1: z + PLAYER_RADIUS,
+          }),
+        );
+      const mid = (foot.x0 + foot.x1) / 2;
+      const out = 0.4;
+      for (let i = 0; i <= 40; i++) {
+        const x = foot.x0 - out + ((foot.x1 - foot.x0 + 2 * out) * i) / 40;
+        const z = foot.z0 - out + ((foot.z1 - foot.z0 + 2 * out) * i) / 40;
+        for (const [px, pz] of [
+          [x, foot.z0 - out],
+          [x, foot.z1 + out],
+          [foot.x0 - out, z],
+          [foot.x1 + out, z],
+          // Under the belly, from the nozzles to the nose.
+          [mid, z],
+        ] as const)
+          expect(free(px, pz), `${f} ${String(px)} ${String(pz)}`).toBe(true);
+      }
+    }
+    expect(seen).toBeGreaterThan(20);
+  }, 30_000);
+
   it("leaves a gap over whatever hero stands under the hanging figure", () => {
     // Mutation caught: the lift lowered, or a kind a hangar draws grown into
     // the figure over it.
@@ -640,7 +689,7 @@ describe("the hangar deck (M3 C13 to C18)", () => {
         variant: 0,
         x: 14.5,
         y: 7.5,
-        turn: 0,
+        turn: 2,
         seed: 7310274257328140,
       },
       {

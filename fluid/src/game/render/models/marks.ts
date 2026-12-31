@@ -285,6 +285,21 @@ export const SPACE_BADGE: readonly string[] = [
   ".o.....",
 ];
 
+/** The star in the black half round on the recruit's fighter's rims: four long points and four short ones between them. */
+export const RIM_STAR: readonly string[] = [
+  ".....#.....",
+  ".....#.....",
+  "..#..#..#..",
+  "...#####...",
+  "...#####...",
+  "###########",
+  "...#####...",
+  "...#####...",
+  "..#..#..#..",
+  ".....#.....",
+  ".....#.....",
+];
+
 /**
  * The desk computers' maker's logo, left of the word on the breadbin's
  * badge: `#` a thick C open to the right, with two short flags in its

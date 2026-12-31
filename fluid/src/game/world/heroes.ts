@@ -686,7 +686,7 @@ export const HERO_CATALOGUE = {
   "recruit-fighter": {
     placement: "set",
     variants: 1,
-    top: 3.6,
+    top: 7.3,
     edges: 1,
     surfaces: [],
     under: [],
